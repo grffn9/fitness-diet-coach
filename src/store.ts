@@ -1,0 +1,104 @@
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import type { CheckIn, DayPlan, Profile } from "./types.ts";
+
+interface Data {
+  version: 1;
+  profile: Profile | null;
+  plans: Record<string, DayPlan>;
+  checkIns: Record<string, CheckIn>;
+}
+
+const empty = (): Data => ({ version: 1, profile: null, plans: {}, checkIns: {} });
+
+/**
+ * The profile, plans and check-ins, kept in one JSON file (data/coach.json by default).
+ * Every call reads the file again, so the server and the `plan` command can both use it.
+ * Writes go to a temp file first, so a crash never leaves half a file. ":memory:" keeps none.
+ */
+export class Store {
+  private readonly file: string | null;
+  private memory = empty();
+
+  constructor(dataDir: string) {
+    this.file = dataDir === ":memory:" ? null : path.join(dataDir, "coach.json");
+    if (this.file) load(this.file); // Fail now, not on first use, if the file is broken.
+  }
+
+  private get data(): Data {
+    return this.file ? load(this.file) : this.memory;
+  }
+
+  private update(change: (data: Data) => void): void {
+    const data = this.data;
+    change(data);
+    if (!this.file) return;
+    mkdirSync(path.dirname(this.file), { recursive: true });
+    const temp = `${this.file}.${process.pid}.tmp`;
+    writeFileSync(temp, JSON.stringify(data, null, 2));
+    renameSync(temp, this.file);
+  }
+
+  get profile(): Profile | null {
+    return this.data.profile;
+  }
+
+  saveProfile(profile: Profile): void {
+    this.update((data) => {
+      data.profile = profile;
+    });
+  }
+
+  plan(date: string): DayPlan | null {
+    return this.data.plans[date] ?? null;
+  }
+
+  savePlan(plan: DayPlan): void {
+    this.update((data) => {
+      data.plans[plan.date] = plan;
+    });
+  }
+
+  /** Plans from `from` to `to`, inclusive, oldest first. */
+  plans(from: string, to: string): DayPlan[] {
+    return Object.values(this.data.plans)
+      .filter((p) => p.date >= from && p.date <= to)
+      .sort((a, b) => a.date.localeCompare(b.date));
+  }
+
+  saveCheckIn(checkIn: CheckIn): CheckIn {
+    let merged = checkIn;
+    this.update((data) => {
+      merged = { ...data.checkIns[checkIn.date], ...checkIn };
+      data.checkIns[checkIn.date] = merged;
+    });
+    return merged;
+  }
+
+  checkIn(date: string): CheckIn | null {
+    return this.data.checkIns[date] ?? null;
+  }
+
+  /** Check-ins from `from` to `to`, inclusive, oldest first. */
+  checkIns(from: string, to: string): CheckIn[] {
+    return Object.values(this.data.checkIns)
+      .filter((c) => c.date >= from && c.date <= to)
+      .sort((a, b) => a.date.localeCompare(b.date));
+  }
+}
+
+function load(file: string): Data {
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty();
+    throw error;
+  }
+  try {
+    const data = JSON.parse(text) as Partial<Data>;
+    return { ...empty(), ...data, version: 1 };
+  } catch {
+    throw new Error(`${file} is not valid JSON. Fix or move it, then start again.`);
+  }
+}

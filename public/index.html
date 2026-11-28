@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Fitness &amp; diet coach</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo" aria-hidden="true">◆</span>
+        <span>Daily coach</span>
+      </div>
+      <nav>
+        <button type="button" class="link" data-view="dashboard" hidden>Dashboard</button>
+        <button type="button" class="link" data-view="profile">Profile</button>
+      </nav>
+    </header>
+
+    <main>
+      <p id="loading" class="muted center">Loading…</p>
+
+      <!-- Profile -->
+      <section id="profile-view" hidden>
+        <div class="intro">
+          <h1 id="profile-title">Set up your profile</h1>
+          <p class="muted">
+            The exercise agent uses your training setup and medical history to pick a split and plan
+            each session. The diet agent uses your targets, constraints and favorite meals.
+            Everything stays on this computer except what is sent to your own models.
+          </p>
+        </div>
+        <form id="profile-form" novalidate>
+          <fieldset>
+            <legend>About you</legend>
+            <div class="grid">
+              <label>Name <input name="name" autocomplete="given-name" /></label>
+              <label
+                >Units
+                <select name="units">
+                  <option value="metric">Metric (kg, cm)</option>
+                  <option value="imperial">Imperial (lb, in)</option>
+                </select>
+              </label>
+              <label>Age <input name="age" type="number" min="13" max="100" required /></label>
+              <label
+                >Sex
+                <select name="sex" required>
+                  <option value="male">Male</option>
+                  <option value="female">Female</option>
+                  <option value="other">Other / prefer not to say</option>
+                </select>
+              </label>
+              <label
+                ><span data-unit="height">Height (cm)</span>
+                <input name="height" type="number" step="0.1" required />
+              </label>
+              <label
+                ><span data-unit="weight">Weight (kg)</span>
+                <input name="weight" type="number" step="0.1" required />
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset>
+            <legend>Goals</legend>
+            <div class="grid">
+              <label
+                >Main goal
+                <select name="goal" required>
+                  <option value="lose_fat">Lose fat</option>
+                  <option value="build_muscle">Build muscle</option>
+                  <option value="strength">Get stronger</option>
+                  <option value="recomposition">Recomposition (lose fat, keep muscle)</option>
+                  <option value="endurance">Endurance</option>
+                  <option value="general_health">General health</option>
+                </select>
+              </label>
+              <label
+                ><span data-unit="target">Target weight (kg, optional)</span>
+                <input name="targetWeight" type="number" step="0.1" />
+              </label>
+            </div>
+            <label
+              >Anything else about your goals
+              <textarea
+                name="goalNotes"
+                rows="2"
+                placeholder="e.g. run a 10K in March, bench 100 kg"
+              ></textarea>
+            </label>
+          </fieldset>
+
+          <fieldset>
+            <legend>Training</legend>
+            <div class="grid">
+              <label
+                >Experience
+                <select name="experience">
+                  <option value="beginner">Beginner (under 1 year)</option>
+                  <option value="intermediate">Intermediate (1-3 years)</option>
+                  <option value="advanced">Advanced (3+ years)</option>
+                </select>
+              </label>
+              <label
+                >Equipment
+                <select name="equipment">
+                  <option value="full_gym">Full gym</option>
+                  <option value="home_barbell">Home gym with barbell</option>
+                  <option value="dumbbells">Dumbbells</option>
+                  <option value="bands">Resistance bands</option>
+                  <option value="bodyweight">Bodyweight only</option>
+                </select>
+              </label>
+              <label
+                >Session length (minutes)
+                <input name="sessionMinutes" type="number" min="15" max="180" value="60" />
+              </label>
+              <label
+                >Activity outside training
+                <select name="activityLevel">
+                  <option value="sedentary">Sedentary (desk job)</option>
+                  <option value="light" selected>Light (some walking)</option>
+                  <option value="moderate">Moderate (on your feet)</option>
+                  <option value="active">Active (physical job)</option>
+                </select>
+              </label>
+              <label
+                >Training split
+                <select name="preferredSplit">
+                  <option value="auto">Let the coach choose</option>
+                  <option value="full_body">Full body</option>
+                  <option value="upper_lower">Upper / Lower</option>
+                  <option value="ppl">Push / Pull / Legs</option>
+                  <option value="ppl_upper_lower">PPL + Upper / Lower</option>
+                  <option value="ppl_x2">PPL twice a week</option>
+                  <option value="full_body_conditioning">Full body + conditioning</option>
+                </select>
+              </label>
+            </div>
+            <div class="field">
+              <span class="label">Training days</span>
+              <div class="chips" id="training-days"></div>
+            </div>
+          </fieldset>
+
+          <fieldset>
+            <legend>Medical</legend>
+            <p class="muted small">
+              The coach is not a doctor. It plans around what you list here and flags anything that
+              needs a clinician's go-ahead.
+            </p>
+            <div class="field">
+              <span class="label">Conditions</span>
+              <div class="chips" id="conditions"></div>
+            </div>
+            <label
+              >Injuries, past or current
+              <textarea
+                name="injuries"
+                rows="2"
+                placeholder="e.g. left knee ACL reconstruction 2023, occasional lower back tightness"
+              ></textarea>
+            </label>
+            <label
+              >Medications
+              <textarea
+                name="medications"
+                rows="2"
+                placeholder="e.g. lisinopril 10 mg, albuterol as needed"
+              ></textarea>
+            </label>
+            <label
+              >Medical records or notes
+              <textarea
+                name="medicalNotes"
+                rows="5"
+                placeholder="Paste notes from your records, physio plans or lab results"
+              ></textarea>
+            </label>
+            <label class="file"
+              >Or load a text file
+              <input type="file" id="records-file" accept=".txt,.md,.csv,.json,text/plain" />
+            </label>
+            <label class="check">
+              <input type="checkbox" name="doctorCleared" />
+              A clinician has cleared me for vigorous exercise
+            </label>
+          </fieldset>
+
+          <fieldset>
+            <legend>Diet</legend>
+            <div class="grid">
+              <label
+                >Diet style
+                <select name="dietStyle">
+                  <option value="omnivore">Omnivore</option>
+                  <option value="vegetarian">Vegetarian</option>
+                  <option value="vegan">Vegan</option>
+                  <option value="pescatarian">Pescatarian</option>
+                  <option value="mediterranean">Mediterranean</option>
+                  <option value="keto">Keto</option>
+                  <option value="paleo">Paleo</option>
+                </select>
+              </label>
+              <label
+                >Meals and snacks per day
+                <input name="mealsPerDay" type="number" min="2" max="6" value="3" />
+              </label>
+              <label
+                >Cooking time per day (minutes)
+                <input name="cookingMinutes" type="number" min="5" max="240" value="45" />
+              </label>
+            </div>
+            <div class="field">
+              <span class="label">Constraints</span>
+              <div class="chips" id="constraints"></div>
+            </div>
+            <div class="grid">
+              <label
+                >Allergies (comma-separated)
+                <input name="allergies" placeholder="e.g. sesame, kiwi" />
+              </label>
+              <label
+                >Foods you dislike
+                <input name="dislikes" placeholder="e.g. olives, tuna" />
+              </label>
+            </div>
+            <label
+              >Meals and cuisines you like right now
+              <textarea
+                name="favoriteMeals"
+                rows="2"
+                placeholder="e.g. Greek yogurt bowls, chicken burrito bowls, Thai curries"
+              ></textarea>
+            </label>
+            <label
+              >Other diet notes
+              <textarea
+                name="dietNotes"
+                rows="2"
+                placeholder="e.g. no breakfast on weekdays, budget-friendly"
+              ></textarea>
+            </label>
+          </fieldset>
+
+          <fieldset>
+            <legend>Schedule</legend>
+            <div class="grid">
+              <label
+                >When to plan
+                <select name="planMode">
+                  <option value="evening">Evening: plan tomorrow</option>
+                  <option value="morning">Morning: plan today</option>
+                </select>
+              </label>
+              <label
+                >At
+                <input name="planTime" type="time" value="20:00" />
+              </label>
+              <label
+                >Weeks of history to use
+                <select name="historyDays">
+                  <option value="14">2 weeks</option>
+                  <option value="21" selected>3 weeks</option>
+                  <option value="28">4 weeks</option>
+                  <option value="42">6 weeks</option>
+                </select>
+              </label>
+            </div>
+          </fieldset>
+
+          <p id="profile-errors" class="error" role="alert" hidden></p>
+          <div class="actions">
+            <button type="submit" class="primary">Save and go to dashboard</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Dashboard -->
+      <section id="dashboard-view" hidden>
+        <div class="dash-head">
+          <div>
+            <h1 id="greeting">Your plan</h1>
+            <p id="split-line" class="muted"></p>
+          </div>
+          <div class="day-switch" role="tablist">
+            <button type="button" role="tab" data-day="today">Today</button>
+            <button type="button" role="tab" data-day="tomorrow">Tomorrow</button>
+          </div>
+        </div>
+
+        <div id="clearance" class="banner warn" hidden>
+          Your profile lists a condition that needs a clinician's go-ahead before vigorous training.
+          Plans stay at moderate intensity until you tick "cleared" on your profile.
+        </div>
+
+        <div class="plan-bar">
+          <span id="plan-status" class="muted"></span>
+          <button type="button" id="build-plan" class="primary">Build plan</button>
+        </div>
+
+        <div class="dash-grid">
+          <article class="card" id="workout-card"></article>
+          <article class="card" id="meals-card"></article>
+
+          <aside class="side">
+            <article class="card">
+              <h2>Check in for <span id="checkin-date"></span></h2>
+              <form id="checkin-form" novalidate>
+                <div class="grid two">
+                  <label
+                    >Workout
+                    <select name="workout">
+                      <option value="">—</option>
+                      <option value="done">Done</option>
+                      <option value="partial">Partly done</option>
+                      <option value="skipped">Skipped</option>
+                      <option value="rest">Rest day</option>
+                    </select>
+                  </label>
+                  <label
+                    >How hard (RPE 1-10)
+                    <input name="rpe" type="number" min="1" max="10" />
+                  </label>
+                  <label
+                    >Soreness
+                    <select name="soreness">
+                      <option value="">—</option>
+                      <option value="0">None</option>
+                      <option value="1">Mild</option>
+                      <option value="2">Moderate</option>
+                      <option value="3">Severe</option>
+                    </select>
+                  </label>
+                  <label
+                    ><span data-unit="weight">Weight (kg)</span>
+                    <input name="weight" type="number" step="0.1" />
+                  </label>
+                  <label
+                    >Meals followed
+                    <select name="mealAdherence">
+                      <option value="">—</option>
+                      <option value="all">All</option>
+                      <option value="most">Most</option>
+                      <option value="some">Some</option>
+                      <option value="none">None</option>
+                    </select>
+                  </label>
+                  <label
+                    >Energy (1-5)
+                    <input name="energy" type="number" min="1" max="5" />
+                  </label>
+                  <label
+                    >Sleep (hours)
+                    <input name="sleepHours" type="number" min="0" max="16" step="0.5" />
+                  </label>
+                </div>
+                <label
+                  >Any pain? (not soreness)
+                  <input name="pain" placeholder="e.g. right shoulder pinch on overhead press" />
+                </label>
+                <label
+                  >Workout notes (loads, reps)
+                  <textarea
+                    name="workoutNotes"
+                    rows="2"
+                    placeholder="e.g. squat 3x8 @ 80 kg felt easy"
+                  ></textarea>
+                </label>
+                <label
+                  >Meal notes
+                  <textarea
+                    name="mealNotes"
+                    rows="2"
+                    placeholder="e.g. loved the curry, lunch was too big"
+                  ></textarea>
+                </label>
+                <p id="checkin-msg" class="muted small" role="status"></p>
+                <button type="submit">Save check-in</button>
+              </form>
+            </article>
+
+            <article class="card">
+              <h2>Weight</h2>
+              <div id="weight-chart"></div>
+            </article>
+
+            <article class="card">
+              <h2>Recent days</h2>
+              <ol id="history" class="history"></ol>
+            </article>
+          </aside>
+        </div>
+
+        <footer class="footer muted small">
+          <span id="models-line"></span>
+          <span>Not medical advice. Stop and see a clinician if something hurts.</span>
+        </footer>
+      </section>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,50 @@
+# AGENTS.md
+
+Instructions for every AI coding agent in this repo: Claude Code, GitHub Copilot and Gemini/Antigravity. The tool-specific files (`CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`) only point here, so this is the one file to keep current.
+
+## Project
+
+A local exercise and diet coach: an exercise agent and a diet agent plan each day from the user's profile (goals, medical history, diet constraints) and the last few weeks of check-ins, served as a loopback web UI with a nightly/morning scheduler. Models are reached through the `model-backends` package. TypeScript on Node 24+ with no build step; the UI is plain HTML/JS in `public/`.
+
+## Commands
+
+- Install: `npm ci`
+- Run locally: `npm start` (UI on http://localhost:4317), `npm run plan`, `npm start -- status`
+- Test: `npm test`
+- Lint / typecheck: `npm run lint` and `npm run typecheck`
+
+## Workflow
+
+- Never commit directly to `main`. Work on a branch named `<engine>/<issue>-<slug>`, e.g. `claude/12-add-login` or `copilot/7-fix-export`.
+- Work in a git worktree, never the main checkout, so parallel agents don't collide (`git worktree add ../<repo>-<slug> -b <branch>`; Claude Code uses `.claude/worktrees/`).
+- One issue per branch and PR. Put `Closes #<issue>` in the PR body.
+- Stay inside the issue's scope. Mention unrelated problems in the PR description instead of fixing them.
+- Commit in small, logical steps with imperative messages ("Add login form", not "added stuff").
+
+## Definition of done
+
+- Install, test, lint and typecheck commands above all pass.
+- New behavior has a test, or the PR says exactly how it was verified.
+- Every acceptance criterion in the issue is checked off or explained.
+- The PR template is filled in, including anything left undone. Fill in every section; write "None" rather than deleting one.
+
+## Rules
+
+- Never commit secrets. Config goes in `.env` (gitignored); add every new variable to `.env.example` with a placeholder.
+- Don't change `.github/workflows/` unless the issue asks for it.
+- Don't add a dependency without a one-line reason in the PR.
+- Code must work on Windows, macOS and Linux: use path helpers, not hard-coded separators or shell-specific scripts.
+- TypeScript must stay erasable (no enums or parameter properties), because Node runs `src/` directly.
+- Reach models only through `model-backends`. A fix to an adapter, the CLI flags or usage reading belongs in that package, not here, so every app gets it.
+- Keep any server loopback-only, and API keys out of CLI and MCP child environments (`withoutSecrets`).
+- CLI backends run tool-free in the empty sandbox folder. The one exception is agent mode, `--folder` / `ask({ folder })`: only CLI backends run there, inside that folder, with tools on.
+- Never store prompt text in the usage database.
+- Never show a guessed limit or usage figure as data, in the UI or the shipped config: show the provider's real numbers, a cap the user set (labelled as theirs), or say there are no numbers and why.
+
+## Learned conventions
+
+- Model text reaches the page only through `textContent` (the `h()` / `fill()` helpers in `public/app.js`), never `innerHTML`.
+- The CSP blocks inline styles: set dynamic styles through `el.style`, not a `style` attribute.
+- Profile, medical notes and check-ins stay in `data/` (gitignored); never log them or put them in test fixtures from a real person.
+
+<!-- When an agent gets something wrong in this repo, add a one-line rule here so no agent repeats it. -->

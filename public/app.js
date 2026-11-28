@@ -1,0 +1,725 @@
+// The profile page and dashboard. Model text is always set with textContent, never as HTML.
+
+const $ = (selector) => document.querySelector(selector);
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const CONDITIONS = {
+  hypertension: "High blood pressure",
+  heart_condition: "Heart condition",
+  type1_diabetes: "Type 1 diabetes",
+  type2_diabetes: "Type 2 diabetes",
+  asthma: "Asthma",
+  osteoporosis: "Osteoporosis",
+  arthritis: "Arthritis",
+  pregnancy: "Pregnancy",
+  lower_back_pain: "Lower back pain",
+  recent_surgery: "Recent surgery",
+};
+const CONSTRAINTS = {
+  gluten_free: "Gluten-free",
+  dairy_free: "Dairy-free",
+  nut_free: "Tree-nut-free",
+  peanut_free: "Peanut-free",
+  egg_free: "Egg-free",
+  soy_free: "Soy-free",
+  shellfish_free: "Shellfish-free",
+  fish_free: "Fish-free",
+  pork_free: "Pork-free",
+  low_sodium: "Low sodium",
+  low_fodmap: "Low FODMAP",
+  halal: "Halal",
+  kosher: "Kosher",
+};
+const KG_PER_LB = 0.45359237;
+const CM_PER_IN = 2.54;
+
+let state = null;
+let selectedDay = "today";
+
+/** Builds an element. Children may be strings (as text), nodes, or falsy (skipped). */
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value === false || value === null || value === undefined) continue;
+    if (key === "class") el.className = value;
+    else if (key.startsWith("on")) el.addEventListener(key.slice(2), value);
+    else el.setAttribute(key, value === true ? "" : value);
+  }
+  for (const child of children.flat()) {
+    if (child === null || child === undefined || child === false) continue;
+    el.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return el;
+}
+
+/** Replaces an element's children, flattening arrays and skipping null, as h() does. */
+function fill(el, ...children) {
+  el.replaceChildren(...h("div", {}, ...children).childNodes);
+}
+
+async function api(method, url, body) {
+  const res = await fetch(url, {
+    method,
+    headers: body ? { "content-type": "application/json" } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const error = new Error(data.error || `Request failed (${res.status})`);
+    error.problems = data.problems;
+    throw error;
+  }
+  return data;
+}
+
+const imperial = () => (state?.profile?.units ?? $("#profile-form").units.value) === "imperial";
+const showWeight = (kg) => (imperial() ? kg / KG_PER_LB : kg);
+const toKg = (value) => (imperial() ? value * KG_PER_LB : value);
+const round1 = (n) => Math.round(n * 10) / 10;
+const label = (id) => id.replace(/_/g, " ");
+
+function setUnitLabels() {
+  const imp = imperial();
+  document.querySelectorAll('[data-unit="height"]').forEach((el) => {
+    el.textContent = imp ? "Height (in)" : "Height (cm)";
+  });
+  document.querySelectorAll('[data-unit="weight"]').forEach((el) => {
+    el.textContent = imp ? "Weight (lb)" : "Weight (kg)";
+  });
+  document.querySelectorAll('[data-unit="target"]').forEach((el) => {
+    el.textContent = imp ? "Target weight (lb, optional)" : "Target weight (kg, optional)";
+  });
+}
+
+function show(view) {
+  $("#loading").hidden = true;
+  $("#profile-view").hidden = view !== "profile";
+  $("#dashboard-view").hidden = view !== "dashboard";
+  document.querySelector('[data-view="dashboard"]').hidden = !state?.profile;
+  document.querySelectorAll("nav [data-view]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.view === view);
+  });
+  window.scrollTo(0, 0);
+}
+
+// ---------- Profile ----------
+
+function chips(container, name, options, selected) {
+  container.replaceChildren(
+    ...Object.entries(options).map(([value, text]) =>
+      h(
+        "label",
+        { class: "chip" },
+        h("input", {
+          type: "checkbox",
+          name,
+          value,
+          checked: selected.includes(isNaN(Number(value)) ? value : Number(value)),
+        }),
+        h("span", {}, text),
+      ),
+    ),
+  );
+}
+
+function fillProfile(p) {
+  const f = $("#profile-form");
+  const days = p?.trainingDays ?? [1, 3, 5];
+  chips(
+    $("#training-days"),
+    "trainingDays",
+    Object.fromEntries(WEEKDAYS.map((d, i) => [i, d])),
+    days,
+  );
+  chips($("#conditions"), "conditions", CONDITIONS, p?.conditions ?? []);
+  chips($("#constraints"), "constraints", CONSTRAINTS, p?.constraints ?? []);
+  $("#profile-title").textContent = p ? "Your profile" : "Set up your profile";
+  if (!p) {
+    setUnitLabels();
+    return;
+  }
+  for (const key of [
+    "name",
+    "units",
+    "age",
+    "sex",
+    "goal",
+    "goalNotes",
+    "experience",
+    "equipment",
+    "sessionMinutes",
+    "activityLevel",
+    "preferredSplit",
+    "injuries",
+    "medications",
+    "medicalNotes",
+    "dietStyle",
+    "mealsPerDay",
+    "cookingMinutes",
+    "allergies",
+    "dislikes",
+    "favoriteMeals",
+    "dietNotes",
+    "planMode",
+    "planTime",
+    "historyDays",
+  ]) {
+    if (f[key] && p[key] !== undefined && p[key] !== null) f[key].value = p[key];
+  }
+  const imp = p.units === "imperial";
+  f.height.value = round1(imp ? p.heightCm / CM_PER_IN : p.heightCm);
+  f.weight.value = round1(imp ? p.weightKg / KG_PER_LB : p.weightKg);
+  f.targetWeight.value = p.targetWeightKg
+    ? round1(imp ? p.targetWeightKg / KG_PER_LB : p.targetWeightKg)
+    : "";
+  f.doctorCleared.checked = p.doctorCleared;
+  setUnitLabels();
+}
+
+function readProfile() {
+  const f = $("#profile-form");
+  const imp = f.units.value === "imperial";
+  const n = (v) => (v === "" ? "" : Number(v));
+  const checked = (name) =>
+    [...f.querySelectorAll(`input[name="${name}"]:checked`)].map((i) => i.value);
+  const height = n(f.height.value);
+  const weight = n(f.weight.value);
+  const target = n(f.targetWeight.value);
+  return {
+    name: f.name.value,
+    units: f.units.value,
+    age: n(f.age.value),
+    sex: f.sex.value,
+    heightCm: height === "" ? "" : round1(imp ? height * CM_PER_IN : height),
+    weightKg: weight === "" ? "" : round1(imp ? weight * KG_PER_LB : weight),
+    goal: f.goal.value,
+    targetWeightKg: target === "" ? "" : round1(imp ? target * KG_PER_LB : target),
+    goalNotes: f.goalNotes.value,
+    experience: f.experience.value,
+    trainingDays: checked("trainingDays").map(Number),
+    sessionMinutes: n(f.sessionMinutes.value),
+    equipment: f.equipment.value,
+    preferredSplit: f.preferredSplit.value,
+    activityLevel: f.activityLevel.value,
+    conditions: checked("conditions"),
+    injuries: f.injuries.value,
+    medications: f.medications.value,
+    medicalNotes: f.medicalNotes.value,
+    doctorCleared: f.doctorCleared.checked,
+    dietStyle: f.dietStyle.value,
+    constraints: checked("constraints"),
+    allergies: f.allergies.value,
+    dislikes: f.dislikes.value,
+    favoriteMeals: f.favoriteMeals.value,
+    mealsPerDay: n(f.mealsPerDay.value),
+    cookingMinutes: n(f.cookingMinutes.value),
+    dietNotes: f.dietNotes.value,
+    planMode: f.planMode.value,
+    planTime: f.planTime.value,
+    historyDays: n(f.historyDays.value),
+  };
+}
+
+async function saveProfile(event) {
+  event.preventDefault();
+  const errors = $("#profile-errors");
+  errors.hidden = true;
+  const button = event.submitter;
+  button.disabled = true;
+  try {
+    const first = !state?.profile;
+    state = await api("PUT", "/api/profile", readProfile());
+    selectedDay = state.next === state.today ? "today" : "tomorrow";
+    renderDashboard();
+    show("dashboard");
+    if (first) buildPlan();
+  } catch (error) {
+    fill(
+      errors,
+      error.problems?.length
+        ? h(
+            "ul",
+            {},
+            error.problems.map((p) => h("li", {}, p)),
+          )
+        : error.message,
+    );
+    errors.hidden = false;
+    errors.scrollIntoView({ behavior: "smooth", block: "center" });
+  } finally {
+    button.disabled = false;
+  }
+}
+
+// ---------- Dashboard ----------
+
+const dayDate = () => (selectedDay === "today" ? state.today : state.tomorrow);
+const currentPlan = () => state.plans?.[dayDate()] ?? null;
+
+function renderDashboard() {
+  const p = state.profile;
+  const date = new Date(`${dayDate()}T12:00:00`);
+  const pretty = date.toLocaleDateString(undefined, {
+    weekday: "long",
+    month: "short",
+    day: "numeric",
+  });
+  $("#greeting").textContent = `${p.name ? `${p.name}, here's` : "Here's"} ${pretty}`;
+  const plan = currentPlan();
+  const split = plan?.split ?? state.split;
+  $("#split-line").textContent = `${split.label} · ${split.why}`;
+  $("#clearance").hidden = !state.needsClearance;
+  document.querySelectorAll(".day-switch [data-day]").forEach((b) => {
+    b.setAttribute("aria-selected", String(b.dataset.day === selectedDay));
+  });
+
+  const planning = state.planning?.includes(dayDate());
+  $("#plan-status").textContent = planning
+    ? "Planning… the agents are writing this day."
+    : plan
+      ? `Planned ${new Date(plan.createdAt).toLocaleString()} · next automatic plan ${
+          p.planMode === "evening" ? "tonight" : "tomorrow morning"
+        } at ${p.planTime}`
+      : `No plan yet. One is built automatically ${
+          p.planMode === "evening" ? "each evening for the next day" : "each morning"
+        } at ${p.planTime}, or build it now.`;
+  $("#build-plan").textContent = plan ? "Rebuild" : "Build plan";
+  $("#build-plan").disabled = Boolean(planning);
+
+  renderWorkout(plan);
+  renderMeals(plan);
+  renderCheckIn();
+  renderWeight();
+  renderHistory();
+  if (state.planning?.length && !building) pollWhilePlanning();
+}
+
+let building = false;
+let polling = null;
+
+/** A scheduled plan may be building on the server: refresh until it's done. */
+function pollWhilePlanning() {
+  if (polling) return;
+  polling = setInterval(async () => {
+    const next = await api("GET", "/api/state").catch(() => null);
+    if (!next) return;
+    if (!next.planning?.length) {
+      clearInterval(polling);
+      polling = null;
+    }
+    state = next;
+    if (!$("#dashboard-view").hidden) renderDashboard();
+  }, 5000);
+}
+
+function list(items, cls) {
+  return items.length
+    ? h(
+        "ul",
+        { class: cls },
+        items.map((i) => h("li", {}, i)),
+      )
+    : null;
+}
+
+function renderWorkout(plan) {
+  const card = $("#workout-card");
+  if (!plan) {
+    fill(card, h("h2", {}, "Workout"), h("p", { class: "muted" }, "Your session will show here."));
+    return;
+  }
+  const w = plan.workout;
+  fill(
+    card,
+    h(
+      "div",
+      { class: "card-head" },
+      h(
+        "div",
+        {},
+        h("p", { class: "eyebrow" }, w.rest ? "Recovery" : label(w.sessionType)),
+        h("h2", {}, w.title),
+      ),
+      w.durationMinutes ? h("span", { class: "pill" }, `${w.durationMinutes} min`) : null,
+    ),
+    plan.flags.length
+      ? h(
+          "div",
+          { class: "flags" },
+          plan.flags.map((f) => h("span", { class: "flag" }, label(f.split(":")[0]))),
+        )
+      : null,
+    w.warmup.length ? h("h3", {}, "Warm-up") : null,
+    list(w.warmup, "plain"),
+    w.exercises.length
+      ? h(
+          "table",
+          { class: "exercises" },
+          h(
+            "thead",
+            {},
+            h(
+              "tr",
+              {},
+              ["Exercise", "Sets × reps", "Intensity", "Rest"].map((t) => h("th", {}, t)),
+            ),
+          ),
+          h(
+            "tbody",
+            {},
+            w.exercises.map((e) =>
+              h(
+                "tr",
+                {},
+                h(
+                  "td",
+                  {},
+                  h("strong", {}, e.name),
+                  e.notes ? h("div", { class: "muted small" }, e.notes) : null,
+                ),
+                h("td", {}, `${e.sets} × ${e.reps}`),
+                h("td", {}, e.intensity),
+                h("td", {}, e.rest),
+              ),
+            ),
+          ),
+        )
+      : null,
+    w.cooldown.length ? h("h3", {}, "Cool-down") : null,
+    list(w.cooldown, "plain"),
+    w.cautions.length ? h("div", { class: "banner warn" }, list(w.cautions, "plain")) : null,
+    w.rationale ? h("p", { class: "why" }, w.rationale) : null,
+    h("p", { class: "muted small" }, `Written by ${plan.models.exercise}`),
+  );
+}
+
+function macroBar(name, value, target, unit) {
+  const pct = target ? Math.min(130, Math.round((value / target) * 100)) : 0;
+  const off = target && Math.abs(value - target) / target > 0.1;
+  const fill = h("span", { class: off ? "off" : "" });
+  fill.style.width = `${Math.min(100, pct)}%`; // CSSOM, which the CSP allows; a style attribute isn't
+  return h(
+    "div",
+    { class: "macro" },
+    h(
+      "div",
+      { class: "macro-top" },
+      h("span", {}, name),
+      h("span", {}, `${value} / ${target} ${unit}`),
+    ),
+    h("div", { class: "bar" }, fill),
+  );
+}
+
+function renderMeals(plan) {
+  const card = $("#meals-card");
+  if (!plan) {
+    const t = state.targets;
+    fill(
+      card,
+      h("h2", {}, "Meals"),
+      h(
+        "p",
+        { class: "muted" },
+        `Next target: ${t.calories} kcal · ${t.proteinG} g protein · ${t.carbsG} g carbs · ${t.fatG} g fat`,
+      ),
+      list(t.why, "muted small plain"),
+    );
+    return;
+  }
+  const m = plan.meals;
+  const sum = (key) => m.meals.reduce((s, meal) => s + (meal[key] || 0), 0);
+  fill(
+    card,
+    h(
+      "div",
+      { class: "card-head" },
+      h("div", {}, h("p", { class: "eyebrow" }, "Nutrition"), h("h2", {}, "Meals")),
+      h("span", { class: "pill" }, `${m.targets.calories} kcal`),
+    ),
+    h(
+      "div",
+      { class: "macros" },
+      macroBar("Calories", sum("calories"), m.targets.calories, "kcal"),
+      macroBar("Protein", sum("proteinG"), m.targets.proteinG, "g"),
+      macroBar("Carbs", sum("carbsG"), m.targets.carbsG, "g"),
+      macroBar("Fat", sum("fatG"), m.targets.fatG, "g"),
+    ),
+    m.warnings.length
+      ? h(
+          "div",
+          { class: "banner danger" },
+          h("strong", {}, "Check these against your constraints:"),
+          list(m.warnings, "plain"),
+        )
+      : null,
+    m.meals.map((meal) =>
+      h(
+        "div",
+        { class: "meal" },
+        h(
+          "div",
+          { class: "meal-head" },
+          h("div", {}, h("p", { class: "eyebrow" }, meal.slot), h("h3", {}, meal.title)),
+          h(
+            "span",
+            { class: "muted small" },
+            `${meal.calories} kcal · ${meal.proteinG}P ${meal.carbsG}C ${meal.fatG}F · ${meal.prepMinutes} min`,
+          ),
+        ),
+        h(
+          "details",
+          {},
+          h("summary", {}, `${meal.ingredients.length} ingredients`),
+          list(meal.ingredients, "ingredients"),
+          meal.instructions ? h("p", {}, meal.instructions) : null,
+        ),
+      ),
+    ),
+    m.groceryList.length
+      ? h(
+          "details",
+          { class: "grocery" },
+          h("summary", {}, "Grocery list"),
+          list(m.groceryList, "ingredients"),
+        )
+      : null,
+    m.hydration ? h("p", { class: "muted small" }, `Hydration: ${m.hydration}`) : null,
+    m.rationale ? h("p", { class: "why" }, m.rationale) : null,
+    h(
+      "details",
+      { class: "small muted" },
+      h("summary", {}, "How the targets were set"),
+      list(m.targets.why, "plain"),
+    ),
+    h("p", { class: "muted small" }, `Written by ${plan.models.diet}`),
+  );
+}
+
+function renderCheckIn() {
+  const f = $("#checkin-form");
+  $("#checkin-date").textContent = "today";
+  const existing = state.checkIns.find((c) => c.date === state.today) ?? {};
+  for (const key of [
+    "workout",
+    "rpe",
+    "soreness",
+    "mealAdherence",
+    "energy",
+    "sleepHours",
+    "pain",
+    "workoutNotes",
+    "mealNotes",
+  ]) {
+    f[key].value = existing[key] ?? "";
+  }
+  f.weight.value = existing.weightKg ? round1(showWeight(existing.weightKg)) : "";
+  setUnitLabels();
+}
+
+async function saveCheckIn(event) {
+  event.preventDefault();
+  const f = $("#checkin-form");
+  const msg = $("#checkin-msg");
+  const body = { date: state.today };
+  for (const key of ["workout", "mealAdherence", "pain", "workoutNotes", "mealNotes"]) {
+    if (f[key].value) body[key] = f[key].value;
+  }
+  for (const key of ["rpe", "soreness", "energy", "sleepHours"]) {
+    if (f[key].value !== "") body[key] = Number(f[key].value);
+  }
+  if (f.weight.value !== "") body.weightKg = round1(toKg(Number(f.weight.value)));
+  try {
+    await api("POST", "/api/checkin", body);
+    msg.textContent = "Saved. The next plan will use it.";
+    msg.className = "small ok";
+    state = await api("GET", "/api/state");
+    renderWeight();
+    renderHistory();
+  } catch (error) {
+    msg.textContent = error.problems?.join("; ") || error.message;
+    msg.className = "small error";
+  }
+}
+
+function renderWeight() {
+  const box = $("#weight-chart");
+  const points = state.trend.points;
+  const unit = imperial() ? "lb" : "kg";
+  if (points.length < 2) {
+    fill(box, h("p", { class: "muted small" }, "Log your weight in check-ins to see a trend."));
+    return;
+  }
+  const W = 300,
+    H = 110,
+    pad = 8;
+  const ys = points.map((p) => showWeight(p.kg));
+  const min = Math.min(...ys) - 0.5,
+    max = Math.max(...ys) + 0.5;
+  const t0 = Date.parse(points[0].date),
+    t1 = Date.parse(points.at(-1).date) || t0 + 1;
+  const x = (d) => pad + ((Date.parse(d) - t0) / (t1 - t0 || 1)) * (W - 2 * pad);
+  const y = (v) => H - pad - ((v - min) / (max - min)) * (H - 2 * pad);
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("class", "spark");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", `Weight from ${round1(ys[0])} to ${round1(ys.at(-1))} ${unit}`);
+  const line = document.createElementNS(ns, "polyline");
+  line.setAttribute("points", points.map((p, i) => `${x(p.date)},${y(ys[i])}`).join(" "));
+  svg.append(line);
+  points.forEach((p, i) => {
+    const dot = document.createElementNS(ns, "circle");
+    dot.setAttribute("cx", x(p.date));
+    dot.setAttribute("cy", y(ys[i]));
+    dot.setAttribute("r", "2.5");
+    const title = document.createElementNS(ns, "title");
+    title.textContent = `${p.date}: ${round1(ys[i])} ${unit}`;
+    dot.append(title);
+    svg.append(dot);
+  });
+  const rate = state.trend.kgPerWeek;
+  fill(
+    box,
+    h(
+      "p",
+      { class: "stat" },
+      `${round1(ys.at(-1))} ${unit}`,
+      rate === null
+        ? null
+        : h(
+            "span",
+            { class: "muted small" },
+            ` ${rate > 0 ? "+" : ""}${round1(showWeight(rate))} ${unit}/week`,
+          ),
+    ),
+    svg,
+  );
+}
+
+function renderHistory() {
+  const items = [...state.history].reverse().slice(0, 14);
+  $("#history").replaceChildren(
+    ...(items.length
+      ? items.map((d) =>
+          h(
+            "li",
+            {},
+            h(
+              "span",
+              { class: "date" },
+              new Date(`${d.date}T12:00:00`).toLocaleDateString(undefined, {
+                weekday: "short",
+                month: "short",
+                day: "numeric",
+              }),
+            ),
+            h("span", {}, d.title),
+            h("span", { class: `status ${d.status ?? "none"}` }, d.status ?? "no check-in"),
+          ),
+        )
+      : [
+          h(
+            "li",
+            { class: "muted small" },
+            "Plans and check-ins from the last few weeks show here.",
+          ),
+        ]),
+  );
+}
+
+async function buildPlan() {
+  const date = dayDate();
+  building = true;
+  state.planning = [...(state.planning ?? []), date];
+  renderDashboard();
+  try {
+    const plan = await api("POST", "/api/plan", { date });
+    state = await api("GET", "/api/state");
+    state.plans[date] = plan;
+  } catch (error) {
+    state = await api("GET", "/api/state");
+    renderDashboard();
+    $("#plan-status").textContent = `Couldn't build the plan: ${error.message}`;
+    $("#plan-status").className = "error";
+    return;
+  } finally {
+    building = false;
+  }
+  $("#plan-status").className = "muted";
+  renderDashboard();
+}
+
+async function loadModels() {
+  try {
+    const accounts = await api("GET", "/api/models");
+    const linked = accounts.filter((a) => a.linked);
+    $("#models-line").textContent = linked.length
+      ? `Models: ${linked.map((a) => a.label).join(", ")}`
+      : "No model linked. Run `npm start -- status` to see how to link one.";
+  } catch {
+    $("#models-line").textContent = "";
+  }
+}
+
+// ---------- Start ----------
+
+async function start() {
+  $("#profile-form").addEventListener("submit", saveProfile);
+  $("#profile-form").units.addEventListener("change", () => {
+    const f = $("#profile-form");
+    const toImp = f.units.value === "imperial";
+    const conv = (input, factor) => {
+      if (input.value !== "")
+        input.value = round1(toImp ? input.value / factor : input.value * factor);
+    };
+    conv(f.height, CM_PER_IN);
+    conv(f.weight, KG_PER_LB);
+    conv(f.targetWeight, KG_PER_LB);
+    setUnitLabels();
+  });
+  $("#records-file").addEventListener("change", async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (file.size > 200_000) {
+      alert("That file is over 200 KB. Paste the relevant parts instead.");
+      return;
+    }
+    const area = $("#profile-form").medicalNotes;
+    area.value = [area.value.trim(), `--- ${file.name} ---\n${await file.text()}`]
+      .filter(Boolean)
+      .join("\n\n");
+  });
+  $("#checkin-form").addEventListener("submit", saveCheckIn);
+  $("#build-plan").addEventListener("click", buildPlan);
+  document.querySelectorAll(".day-switch [data-day]").forEach((b) =>
+    b.addEventListener("click", () => {
+      selectedDay = b.dataset.day;
+      renderDashboard();
+    }),
+  );
+  document.querySelectorAll("nav [data-view]").forEach((b) =>
+    b.addEventListener("click", () => {
+      if (b.dataset.view === "profile") fillProfile(state.profile);
+      else renderDashboard();
+      show(b.dataset.view);
+    }),
+  );
+
+  state = await api("GET", "/api/state");
+  if (!state.profile) {
+    fillProfile(null);
+    show("profile");
+    return;
+  }
+  // The next scheduled day, unless only today has a plan so far.
+  const day = !state.plans[state.next] && state.plans[state.today] ? state.today : state.next;
+  selectedDay = day === state.today ? "today" : "tomorrow";
+  renderDashboard();
+  show("dashboard");
+  loadModels();
+}
+
+start().catch((error) => {
+  $("#loading").textContent = `Couldn't load: ${error.message}`;
+});

@@ -1,0 +1,30 @@
+{
+  "name": "fitness-diet-coach",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local exercise and diet agents that plan each day from your profile, medical notes and the last few weeks of check-ins.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/main.ts",
+    "serve": "node --env-file-if-exists=.env src/main.ts serve",
+    "plan": "node --env-file-if-exists=.env src/main.ts plan",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "lint": "eslint . && prettier --check .",
+    "format": "prettier --write .",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "model-backends": "github:grffn9/model-backends#v0.1.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "26.6.6",
+    "eslint": "10.15.0",
+    "prettier": "3.10.1",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.74.0"
+  }
+}

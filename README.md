@@ -1,0 +1,90 @@
+# fitness-diet-coach
+
+A local exercise and diet coach. Every evening it plans tomorrow, or every morning it plans today: a workout from an **exercise agent** and a day of meals from a **diet agent**. Both read your profile and the last few weeks of check-ins, so each plan follows from what you actually did.
+
+- **Profile page first.** Age, height, weight, goals, training days, equipment, medical conditions, injuries, medications, pasted medical records, diet style, constraints (gluten-free, dairy-free, halal and more), allergies, dislikes, favorite meals and when to plan.
+- **Exercise agent.** Picks the training split (full body, upper/lower, push/pull/legs, PPL + upper/lower, PPL ×2, or full body + conditioning) from your days, experience, goal and medical flags. It rotates sessions, so a skipped leg day comes back, and progresses from logged loads and RPE. It also turns conditions and injuries into hard rules (knee, shoulder, back, high blood pressure, heart, pregnancy and others). A condition that needs a clinician's go-ahead holds you to moderate full-body sessions until you mark yourself cleared.
+- **Diet agent.** Calorie and macro targets come from Mifflin-St Jeor and your goal, adjusted for training or rest day and for your weight trend: a stalled cut drops 150 kcal, and losing too fast adds it back. The app checks every ingredient against your constraints, allergies and dislikes. If a meal breaks one, the agent is asked again, and anything still left is flagged on the dashboard.
+- **Dashboard.** Today's and tomorrow's plan, macro bars, a daily check-in (workout done, RPE, soreness, pain, weight, meal adherence, sleep, energy), a weight chart and recent history.
+
+It is built on [agent-app-template](https://github.com/grffn9/agent-app-template), so plans run on whatever AI you already pay for through [model-backends](https://github.com/grffn9/model-backends). That can be a subscription CLI (Claude Code, Copilot, Codex, Antigravity), an API key, or an OpenAI-compatible host. Each request falls back to the next account on a limit or outage.
+
+> Not medical advice. The coach plans around what you tell it, but it is not a clinician. Stop and see one if something hurts.
+
+## Install
+
+Needs Node 24+ and at least one model account that model-backends can reach.
+
+```bash
+git clone https://github.com/grffn9/fitness-diet-coach.git
+cd fitness-diet-coach
+npm ci
+cp .env.example .env
+npm start -- status
+```
+
+`status` lists each account in `config/connections.yaml`, whether it's linked and how to link it. Delete the accounts you don't have.
+
+## Use
+
+```bash
+npm start
+```
+
+Open http://localhost:4317, fill in the profile and save. The dashboard opens and builds the first plan. While the server runs, it builds the next plan at your plan time:
+
+- **Evening mode** at 20:00 plans tomorrow.
+- **Morning mode** at 06:30 plans today.
+
+If the server was off at plan time, it catches up when it starts. Check in at the end of each day; the next plan uses it.
+
+To plan without the server running, for example from cron or launchd:
+
+```bash
+npm run plan                    # the next scheduled day
+npm run plan -- --today --force # rebuild today's plan
+```
+
+```text
+# 2026-11-27: Upper Body – Controlled Strength + Aerobic Finish
+Split: Upper / Lower (4 training days: upper/lower trains each muscle twice a week with room to recover.)
+Flags: hypertension, knee
+
+## Workout · upper · ~60 min
+- Flat Dumbbell Bench Press: 3 × 8-10 @ RPE 6-7, rest 2-3 min (Exhale as you press…)
+- Chest-Supported Dumbbell Row (incline bench): 3 × 10-12 @ RPE 7, rest 2 min
+…
+! No breath holding or Valsalva on any lift: exhale during the effort…
+
+## Meals · target 2090 kcal, 172 g protein, 204 g carbs, 65 g fat
+- Breakfast: Blueberry Chia Protein Overnight Oats (495 kcal, 40 g protein, 5 min)
+…
+Written by Claude Code · Opus 5.5 (exercise) and Claude Code · Opus 5.5 (diet).
+```
+
+A crontab line for 8 pm every night:
+
+```text
+0 20 * * * cd /path/to/fitness-diet-coach && npm run plan >> data/plan.log 2>&1
+```
+
+### Your data
+
+Everything lives in `data/coach.json` (gitignored), or in the folder `APP_DATA_DIR` names. That covers the profile, medical notes, plans and check-ins. Nothing leaves your machine except the prompts sent to your own model accounts, and the server answers only on 127.0.0.1. The history window (2–6 weeks, 3 by default) sets how far back the agents look.
+
+## How a plan is built
+
+1. `training.ts` turns conditions and medical free text into flags, picks the split, and works out the next session in the rotation from recent plans and check-ins. It also adds recovery flags: pain, severe soreness, two RPE 9+ sessions (deload), low sleep and skipped sessions.
+2. `nutrition.ts` sets the day's targets from the profile and the weight trend.
+3. `agents.ts` sends each agent a JSON brief and asks for JSON back. It checks the answer: a missing session, rule-breaking ingredients, or calories or protein more than 10% off the targets. On a problem it asks once more with the problems listed.
+4. `planner.ts` runs both agents in parallel and saves the plan.
+
+## Develop
+
+```bash
+npm test
+npm run lint
+npm run typecheck
+```
+
+Tests use a scripted model, so they need no account. To update the connection layer, bump the `model-backends` tag in `package.json` and run `npm install`. The committed `.npmrc` sets `allow-git=root`, because npm 12 refuses git dependencies by default.
