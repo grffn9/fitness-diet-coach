@@ -8,6 +8,7 @@ import { ImageBackendUnavailableError, type App } from "./app.ts";
 import { AuthError, type AuthStore } from "./auth.ts";
 import {
   computeDiningContext,
+  InvalidMenuImageError,
   parseDiningRequest,
   recommendDining,
   TripRequiredError,
@@ -623,6 +624,14 @@ export function createServer(deps: ServerDeps): http.Server {
       }
       if (error instanceof AuthError) {
         return sendJson(res, error.status, { error: error.message }, cors);
+      }
+      if (error instanceof InvalidMenuImageError) {
+        return sendJson(
+          res,
+          error.status,
+          { error: error.message, code: "MENU_IMAGE_INVALID" },
+          cors,
+        );
       }
       if (error instanceof TripRequiredError) {
         return sendJson(res, error.status, { error: error.message }, cors);

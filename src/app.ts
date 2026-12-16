@@ -76,23 +76,42 @@ export class ImageBackendUnavailableError extends Error {
   }
 }
 
-const TEXT_ONLY_MODEL =
-  /^(?:deepseek-(?:chat|reasoner|flash|coder)\b|gpt-3\.5|o1-mini\b|o3-mini\b|text-)/i;
-export const IMAGE_REJECTION =
-  /cannot read attachments|no backend is available|image[- ]?url|vision|multimodal|image inputs?|attachments?.*not supported|does not support (?:images?|attachments?|vision)|unsupported (?:image|media|content)[ _-]?type|content.*expected (?:a )?string|content.*must be (?:a )?string/i;
+/**
+ * A backend's rejection of an attachment because the model reads only text, such as "This model
+ * only accepts text" or DeepSeek's "unknown variant `image_url`, expected `text`". These become a
+ * paste-the-menu-text prompt. Deliberately narrow: a bare mention of an image is not enough.
+ */
+export const TEXT_ONLY_REJECTION =
+  /\b(?:only|just) (?:accepts?|supports?|takes?|handles?|allows?|reads?) text\b|\btext[- ]only\b|\b(?:does ?n[o']t|do ?n[o']t|cannot|can't|unable to) (?:support|accept|read|handle|process|take) (?:images?|image[_ ]?urls?|image inputs?|attachments?|vision|multimodal|multi-modal)\b|\b(?:images?|image[_ ]?urls?|image inputs?|attachments?|vision|multimodal(?: inputs?)?) (?:is |are )?(?:not supported|unsupported|not (?:enabled|allowed|available))\b|\bnot a (?:vision|multimodal|multi-modal)(?:[- ]capable)? model\b|\bno (?:vision|image) (?:support|capability)\b|unknown variant `?image_url`?|\bexpected (?:a )?`?(?:text|string)`?\b.*\bimage|\bimage.*\bexpected (?:a )?`?(?:text|string)`?|\bcontent.*\bmust be (?:a )?string\b|\bno backend is available\b/i;
 
-/** True when a backend is non-CLI and not a known text-only model or endpoint. */
+/**
+ * A backend's rejection of the image itself (corrupt, undecodable, wrong format or too large).
+ * The model could read images, so this is a bad request, not a reason to ask for menu text.
+ */
+export const INVALID_IMAGE =
+  /\bcorrupt(?:ed)?\b|\bmalformed\b|\btruncated\b|\bdamaged\b|\b(?:could ?n[o']t|cannot|can't|unable to|failed to) (?:decode|parse|process|load|open|read) (?:the |this |your )?(?:provided |uploaded )?image\b|\binvalid (?:base64|image (?:data|file|format|content|encoding))\b|\bimage (?:data |file )?(?:is )?(?:invalid|too large|exceeds)\b/i;
+
+/**
+ * True when a backend error means the model cannot take image attachments at all, so the user
+ * should paste the menu text instead. False for corrupt or invalid images, which are bad requests.
+ */
+export function isTextOnlyRejection(message: string): boolean {
+  return TEXT_ONLY_REJECTION.test(message) && !INVALID_IMAGE.test(message);
+}
+
+/** True when a backend error says the attached image itself is corrupt or invalid. */
+export function isInvalidImageError(message: string): boolean {
+  return INVALID_IMAGE.test(message);
+}
+
+/**
+ * True when a backend may be sent image attachments. Only CLI backends are skipped upfront: they
+ * run tool-free and cannot read attachments. Model names are not guessed at (an alias such as
+ * text-vision can be a working vision model), so a text-only API model is found by its rejection,
+ * which isTextOnlyRejection() turns into a paste-menu-text prompt.
+ */
 export function backendAcceptsImages(backend: Backend): boolean {
-  if (CLI_ADAPTERS.includes(backend.adapter)) return false;
-  if (
-    backend.baseUrl &&
-    /api\.deepseek\.com/i.test(backend.baseUrl) &&
-    !/vl/i.test(backend.model)
-  ) {
-    return false;
-  }
-  if (TEXT_ONLY_MODEL.test(backend.model)) return false;
-  return true;
+  return !CLI_ADAPTERS.includes(backend.adapter);
 }
 
 /** Where an account's usage numbers come from, or why it has none. */
@@ -154,7 +173,7 @@ export class App {
     return backends;
   }
 
-  /** True when at least one non-CLI backend that accepts image attachments is available. */
+  /** True when at least one non-CLI backend, which may take image attachments, is available. */
   hasImageBackend(): boolean {
     const hasCommand = lookupOnce(this.hasCommand);
     return this.connections.backends.some(
@@ -177,6 +196,8 @@ export class App {
     await this.live.refresh(accounts);
     const attachments = options.attachments ?? [];
     let attempted = 0;
+    // A backend that read the image and found it corrupt outranks a later text-only refusal.
+    let invalidImage: BackendError | null = null;
     try {
       for await (const event of runWithFallback({
         backends,
@@ -197,9 +218,18 @@ export class App {
         },
       })) {
         if (event.type === "attempt") attempted++;
+        if (
+          event.type === "fallback" &&
+          attachments.length &&
+          !invalidImage &&
+          isInvalidImageError(event.reason)
+        ) {
+          invalidImage = new BackendError("bad_request", event.reason);
+        }
         yield event;
       }
     } catch (error) {
+      if (invalidImage) throw invalidImage;
       if (
         attachments.length &&
         error instanceof BackendError &&
@@ -207,7 +237,7 @@ export class App {
           ((error.kind === "bad_request" ||
             error.kind === "unavailable" ||
             error.kind === "refused") &&
-            IMAGE_REJECTION.test(error.message)))
+            isTextOnlyRejection(error.message)))
       ) {
         throw new ImageBackendUnavailableError();
       }

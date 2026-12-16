@@ -12,7 +12,7 @@ import {
   type Check,
   type Progress,
 } from "./agents.ts";
-import { IMAGE_REJECTION, ImageBackendUnavailableError } from "./app.ts";
+import { ImageBackendUnavailableError, isInvalidImageError, isTextOnlyRejection } from "./app.ts";
 import {
   dailyTargets,
   dietRules,
@@ -38,6 +38,16 @@ export const MAX_MENU_IMAGE_BYTES = 4 * 1024 * 1024;
 export const ALLOWED_IMAGE_MIMES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+
+/** Raised when a model backend rejects the uploaded menu photo itself as corrupt or invalid. */
+export class InvalidMenuImageError extends Error {
+  readonly status = 400;
+
+  constructor(message: string) {
+    super(`The menu photo could not be read: ${message}`);
+    this.name = "InvalidMenuImageError";
+  }
+}
 
 /** Raised when a dining request asks to link an active trip but none exists. */
 export class TripRequiredError extends Error {
@@ -649,18 +659,20 @@ function excludeHardViolations(
   };
 }
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : typeof error === "string" ? error : "";
+}
+
+/** True when the error means no backend could take the photo, so the user should paste text. */
 function isImageUnavailableError(error: unknown): boolean {
   if (error instanceof ImageBackendUnavailableError) return true;
   if (error instanceof BackendError) {
     if (error.kind === "bad_request" || error.kind === "unavailable" || error.kind === "refused") {
-      return IMAGE_REJECTION.test(error.message);
+      return isTextOnlyRejection(error.message);
     }
     return false;
   }
-  if (error instanceof Error) {
-    return IMAGE_REJECTION.test(error.message);
-  }
-  return false;
+  return isTextOnlyRejection(errorMessage(error));
 }
 
 function summarizeMenu(req: DiningRequest): string {
@@ -719,6 +731,9 @@ export async function recommendDining(
   } catch (error) {
     if (attachments.length && isImageUnavailableError(error)) {
       throw new ImageBackendUnavailableError();
+    }
+    if (attachments.length && isInvalidImageError(errorMessage(error))) {
+      throw new InvalidMenuImageError(errorMessage(error));
     }
     throw error;
   }
