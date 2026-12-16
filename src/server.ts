@@ -8,6 +8,7 @@ import { AuthError, type AuthStore } from "./auth.ts";
 import { dailyTargets, weightTrend } from "./nutrition.ts";
 import { planDue, Planner, targetDate } from "./planner.ts";
 import { parseCheckIn, parseProfile, ValidationError } from "./profile.ts";
+import { buildShoppingList, DEFAULT_SHOPPING_DAYS, MAX_SHOPPING_DAYS } from "./shopping.ts";
 import type { Store } from "./store.ts";
 import {
   addDays,
@@ -419,6 +420,62 @@ export function createServer(deps: ServerDeps): http.Server {
           const { store } = requireUserContext(req);
           const checkIn = store.saveCheckIn(parseCheckIn(await readJson(req)));
           return sendJson(res, 200, checkIn, cors);
+        }
+        case "GET /api/shopping-list": {
+          const { store } = requireUserContext(req);
+          const startDate = url.searchParams.get("startDate") ?? "";
+          if (!DATE.test(startDate)) throw new HttpError(400, "startDate must be YYYY-MM-DD");
+          return sendJson(res, 200, store.shoppingList(startDate), cors);
+        }
+        case "POST /api/shopping-list":
+        case "POST /api/shopping-list/generate": {
+          const { store, planner } = requireUserContext(req);
+          const profile = store.profile;
+          if (!profile) throw new HttpError(409, "Fill in your profile first");
+          const body = (await readJson(req)) as { startDate?: unknown; days?: unknown };
+          const now = (deps.now ?? (() => new Date()))();
+          const startDate =
+            body?.startDate === undefined ? targetDate(profile, now) : body.startDate;
+          if (typeof startDate !== "string" || !DATE.test(startDate)) {
+            throw new HttpError(400, "startDate must be YYYY-MM-DD");
+          }
+          const days = body?.days === undefined ? DEFAULT_SHOPPING_DAYS : body.days;
+          if (
+            typeof days !== "number" ||
+            !Number.isInteger(days) ||
+            days < 1 ||
+            days > MAX_SHOPPING_DAYS
+          ) {
+            throw new HttpError(400, `days must be a whole number from 1 to ${MAX_SHOPPING_DAYS}`);
+          }
+          const plans = await planner.planRange(startDate, days, (m) => log(m));
+          const list = buildShoppingList(
+            profile,
+            plans,
+            startDate,
+            days,
+            store.shoppingList(startDate),
+            now,
+          );
+          store.saveShoppingList(list);
+          return sendJson(res, 200, list, cors);
+        }
+        case "PUT /api/shopping-list/check": {
+          const { store } = requireUserContext(req);
+          const body = (await readJson(req)) as {
+            startDate?: unknown;
+            key?: unknown;
+            checked?: unknown;
+          };
+          if (typeof body?.startDate !== "string" || !DATE.test(body.startDate)) {
+            throw new HttpError(400, "startDate must be YYYY-MM-DD");
+          }
+          if (typeof body.key !== "string" || typeof body.checked !== "boolean") {
+            throw new HttpError(400, "key must be text and checked true or false");
+          }
+          const list = store.setShoppingItemChecked(body.startDate, body.key, body.checked);
+          if (!list) throw new HttpError(404, "No such shopping list item");
+          return sendJson(res, 200, list, cors);
         }
         case "GET /api/models": {
           requireUserContext(req);
