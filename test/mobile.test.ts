@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
@@ -182,6 +182,21 @@ test("Capacitor config, native projects, and web bundle sync script are valid", 
 
   const iosPlist = readFileSync(path.join(ROOT, "ios", "App", "App", "Info.plist"), "utf8");
   assert.match(iosPlist, /NSAppTransportSecurity/);
+
+  if (process.platform !== "win32") accessSync(path.join(ROOT, "android/gradlew"), constants.X_OK);
+  const gradle = readFileSync(path.join(ROOT, "android/app/build.gradle"), "utf8");
+  assert.equal(gradle.match(/applicationId\s+"([^"]+)"/)?.[1], capConfig.appId);
+  const androidTest = readFileSync(
+    path.join(
+      ROOT,
+      "android/app/src/androidTest/java/com/getcapacitor/myapp/ExampleInstrumentedTest.java",
+    ),
+    "utf8",
+  );
+  assert.equal(
+    androidTest.match(/assertEquals\("([^"]+)",\s*appContext\.getPackageName\(\)/)?.[1],
+    capConfig.appId,
+  );
 
   // Running the web bundle sync script populates both native public asset directories
   if (process.platform === "win32") {
