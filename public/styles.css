@@ -102,6 +102,44 @@ h3 {
 nav {
   display: flex;
   gap: 0.25rem;
+  align-items: center;
+}
+.user-badge {
+  margin-right: 0.4rem;
+}
+
+/* Auth */
+#auth-view {
+  max-width: 420px;
+  margin: 2rem auto;
+}
+.auth-card h1 {
+  margin-top: 0.75rem;
+}
+.auth-tabs {
+  display: flex;
+  gap: 0.25rem;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 3px;
+}
+.auth-tabs button {
+  flex: 1;
+  border: none;
+  background: none;
+}
+.auth-tabs button[aria-selected="true"] {
+  background: var(--accent);
+  color: var(--surface);
+  font-weight: 600;
+}
+#auth-form .actions {
+  margin-top: 1rem;
+}
+#auth-error ul {
+  margin: 0.5rem 0 0;
+  padding-left: 1.2rem;
 }
 
 button {

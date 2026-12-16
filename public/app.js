@@ -33,6 +33,8 @@ const KG_PER_LB = 0.45359237;
 const CM_PER_IN = 2.54;
 
 let state = null;
+let currentUser = null;
+let authMode = "login";
 let selectedDay = "today";
 
 /** Builds an element. Children may be strings (as text), nodes, or falsy (skipped). */
@@ -64,8 +66,14 @@ async function api(method, url, body) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401 && url !== "/api/auth/login" && url !== "/api/auth/register") {
+      resetUserState();
+      show("auth");
+      showAuthError(data.error || "Please sign in to continue.");
+    }
     const error = new Error(data.error || `Request failed (${res.status})`);
     error.problems = data.problems;
+    error.status = res.status;
     throw error;
   }
   return data;
@@ -92,13 +100,107 @@ function setUnitLabels() {
 
 function show(view) {
   $("#loading").hidden = true;
+  $("#auth-view").hidden = view !== "auth";
   $("#profile-view").hidden = view !== "profile";
   $("#dashboard-view").hidden = view !== "dashboard";
-  document.querySelector('[data-view="dashboard"]').hidden = !state?.profile;
+  const authed = view !== "auth";
+  document.querySelector('[data-view="dashboard"]').hidden = !authed || !state?.profile;
+  document.querySelector('[data-view="profile"]').hidden = !authed;
+  $("#sign-out").hidden = !authed || !currentUser;
+  $("#user-badge").hidden = !authed || !currentUser;
+  $("#user-badge").textContent = currentUser ? `Signed in as ${currentUser.username}` : "";
   document.querySelectorAll("nav [data-view]").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === view);
   });
   window.scrollTo(0, 0);
+}
+
+// ---------- Auth ----------
+
+function setAuthMode(mode) {
+  authMode = mode;
+  const isRegister = mode === "register";
+  document.querySelectorAll(".auth-tabs [data-auth-mode]").forEach((b) => {
+    b.setAttribute("aria-selected", String(b.dataset.authMode === mode));
+  });
+  $("#auth-title").textContent = isRegister ? "Create account" : "Sign in";
+  $("#auth-submit").textContent = isRegister ? "Create account" : "Sign in";
+  $("#auth-form").password.setAttribute(
+    "autocomplete",
+    isRegister ? "new-password" : "current-password",
+  );
+  $("#auth-error").hidden = true;
+}
+
+function showAuthError(error) {
+  const box = $("#auth-error");
+  const problems = typeof error === "string" ? null : error.problems;
+  const message = typeof error === "string" ? error : error.message;
+  fill(
+    box,
+    problems?.length
+      ? h(
+          "ul",
+          {},
+          problems.map((p) => h("li", {}, p)),
+        )
+      : message,
+  );
+  box.hidden = false;
+}
+
+function resetUserState() {
+  if (polling) {
+    clearInterval(polling);
+    polling = null;
+  }
+  state = null;
+  currentUser = null;
+  selectedDay = "today";
+  building = false;
+  $("#profile-form").reset();
+  $("#checkin-form").reset();
+  $("#profile-errors").hidden = true;
+  $("#checkin-msg").textContent = "";
+  $("#models-line").textContent = "";
+  fill($("#workout-card"));
+  fill($("#meals-card"));
+  fill($("#weight-chart"));
+  fill($("#history"));
+}
+
+async function submitAuth(event) {
+  event.preventDefault();
+  const f = $("#auth-form");
+  const errorBox = $("#auth-error");
+  errorBox.hidden = true;
+  const button = $("#auth-submit");
+  button.disabled = true;
+  try {
+    const endpoint = authMode === "register" ? "/api/auth/register" : "/api/auth/login";
+    const data = await api("POST", endpoint, {
+      username: f.username.value,
+      password: f.password.value,
+    });
+    f.password.value = "";
+    currentUser = data.user ?? null;
+    await loadInitialView();
+  } catch (error) {
+    showAuthError(error);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function signOutUser() {
+  try {
+    await api("POST", "/api/auth/logout", {});
+  } catch {
+    // Clear client state even if session already expired.
+  }
+  resetUserState();
+  setAuthMode("login");
+  show("auth");
 }
 
 // ---------- Profile ----------
@@ -134,6 +236,7 @@ function fillProfile(p) {
   chips($("#constraints"), "constraints", CONSTRAINTS, p?.constraints ?? []);
   $("#profile-title").textContent = p ? "Your profile" : "Set up your profile";
   if (!p) {
+    f.reset();
     setUnitLabels();
     return;
   }
@@ -664,7 +767,28 @@ async function loadModels() {
 
 // ---------- Start ----------
 
+async function loadInitialView() {
+  state = await api("GET", "/api/state");
+  if (state.user) currentUser = state.user;
+  if (!state.profile) {
+    fillProfile(null);
+    show("profile");
+    return;
+  }
+  // The next scheduled day, unless only today has a plan so far.
+  const day = !state.plans[state.next] && state.plans[state.today] ? state.today : state.next;
+  selectedDay = day === state.today ? "today" : "tomorrow";
+  renderDashboard();
+  show("dashboard");
+  loadModels();
+}
+
 async function start() {
+  $("#auth-form").addEventListener("submit", submitAuth);
+  document
+    .querySelectorAll(".auth-tabs [data-auth-mode]")
+    .forEach((b) => b.addEventListener("click", () => setAuthMode(b.dataset.authMode)));
+  $("#sign-out").addEventListener("click", signOutUser);
   $("#profile-form").addEventListener("submit", saveProfile);
   $("#profile-form").units.addEventListener("change", () => {
     const f = $("#profile-form");
@@ -700,24 +824,25 @@ async function start() {
   );
   document.querySelectorAll("nav [data-view]").forEach((b) =>
     b.addEventListener("click", () => {
-      if (b.dataset.view === "profile") fillProfile(state.profile);
+      if (b.dataset.view === "profile") fillProfile(state?.profile ?? null);
       else renderDashboard();
       show(b.dataset.view);
     }),
   );
 
-  state = await api("GET", "/api/state");
-  if (!state.profile) {
-    fillProfile(null);
-    show("profile");
-    return;
+  try {
+    const session = await api("GET", "/api/auth/session");
+    if (!session.authenticated) {
+      setAuthMode("login");
+      show("auth");
+      return;
+    }
+    currentUser = session.user ?? null;
+  } catch (error) {
+    if (error.status !== 404) throw error;
   }
-  // The next scheduled day, unless only today has a plan so far.
-  const day = !state.plans[state.next] && state.plans[state.today] ? state.today : state.next;
-  selectedDay = day === state.today ? "today" : "tomorrow";
-  renderDashboard();
-  show("dashboard");
-  loadModels();
+
+  await loadInitialView();
 }
 
 start().catch((error) => {

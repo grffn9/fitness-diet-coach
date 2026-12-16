@@ -14,13 +14,59 @@
         <span>Daily coach</span>
       </div>
       <nav>
+        <span id="user-badge" class="user-badge muted small" hidden></span>
         <button type="button" class="link" data-view="dashboard" hidden>Dashboard</button>
-        <button type="button" class="link" data-view="profile">Profile</button>
+        <button type="button" class="link" data-view="profile" hidden>Profile</button>
+        <button type="button" id="sign-out" class="link" hidden>Sign out</button>
       </nav>
     </header>
 
     <main>
       <p id="loading" class="muted center">Loading…</p>
+
+      <!-- Sign in / Register -->
+      <section id="auth-view" hidden>
+        <div class="auth-card card">
+          <div class="auth-tabs" role="tablist">
+            <button type="button" role="tab" data-auth-mode="login" aria-selected="true">
+              Sign in
+            </button>
+            <button type="button" role="tab" data-auth-mode="register" aria-selected="false">
+              Create account
+            </button>
+          </div>
+          <h1 id="auth-title">Sign in</h1>
+          <p id="auth-subtitle" class="muted">
+            Each account keeps its own profile, plans, check-ins, and history.
+          </p>
+          <form id="auth-form" novalidate>
+            <label>
+              Username
+              <input
+                name="username"
+                autocomplete="username"
+                minlength="2"
+                maxlength="64"
+                required
+              />
+            </label>
+            <label>
+              Password
+              <input
+                name="password"
+                type="password"
+                autocomplete="current-password"
+                minlength="8"
+                required
+              />
+            </label>
+            <p id="auth-error" class="error" role="alert" hidden></p>
+            <div class="actions">
+              <button type="submit" id="auth-submit" class="primary">Sign in</button>
+            </div>
+          </form>
+        </div>
+      </section>
 
       <!-- Profile -->
       <section id="profile-view" hidden>
