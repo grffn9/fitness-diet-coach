@@ -151,7 +151,15 @@
                 </select>
               </label>
               <label
-                >Equipment
+                >Where you train
+                <select name="trainingLocation">
+                  <option value="gym">Gym</option>
+                  <option value="home">Home</option>
+                  <option value="both">Both gym and home</option>
+                </select>
+              </label>
+              <label
+                >Primary equipment
                 <select name="equipment">
                   <option value="full_gym">Full gym</option>
                   <option value="home_barbell">Home gym with barbell</option>
@@ -161,7 +169,7 @@
                 </select>
               </label>
               <label
-                >Session length (minutes)
+                >Workout time limit (minutes)
                 <input name="sessionMinutes" type="number" min="15" max="180" value="60" />
               </label>
               <label
@@ -184,6 +192,24 @@
                   <option value="ppl_x2">PPL twice a week</option>
                   <option value="full_body_conditioning">Full body + conditioning</option>
                 </select>
+              </label>
+            </div>
+            <div class="grid">
+              <label
+                >Home equipment
+                <textarea
+                  name="homeEquipment"
+                  rows="2"
+                  placeholder="e.g. adjustable dumbbells, pull-up bar, bench"
+                ></textarea>
+              </label>
+              <label
+                >Gym equipment
+                <textarea
+                  name="gymEquipment"
+                  rows="2"
+                  placeholder="e.g. squat racks, cable machines, kettlebells"
+                ></textarea>
               </label>
             </div>
             <div class="field">
@@ -237,7 +263,40 @@
           </fieldset>
 
           <fieldset>
-            <legend>Diet</legend>
+            <legend>OT / PT care</legend>
+            <label class="check">
+              <input type="checkbox" name="otPtEnrolled" />
+              Currently enrolled in occupational or physical therapy (OT/PT)
+            </label>
+            <div id="ot-pt-details">
+              <label
+                >Condition or reason for OT/PT
+                <input
+                  name="otPtCondition"
+                  placeholder="e.g. post-ACL rehab, rotator cuff tendinopathy"
+                />
+              </label>
+              <label
+                >Recommended exercises or routines
+                <textarea
+                  name="otPtRecommendedExercises"
+                  rows="2"
+                  placeholder="e.g. terminal knee extensions, band external rotations 3x15"
+                ></textarea>
+              </label>
+              <label
+                >Clinician restrictions
+                <textarea
+                  name="otPtClinicianRestrictions"
+                  rows="2"
+                  placeholder="e.g. no deep squats below 90 degrees, no overhead pressing"
+                ></textarea>
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset>
+            <legend>Diet, budget &amp; drinking</legend>
             <div class="grid">
               <label
                 >Diet style
@@ -259,7 +318,37 @@
                 >Cooking time per day (minutes)
                 <input name="cookingMinutes" type="number" min="5" max="240" value="45" />
               </label>
+              <label
+                >Eating time per meal (minutes)
+                <input name="eatingMinutes" type="number" min="5" max="240" value="30" />
+              </label>
+              <label
+                >Food budget (optional)
+                <input
+                  name="foodBudgetAmount"
+                  type="number"
+                  min="0"
+                  max="10000"
+                  step="1"
+                  placeholder="e.g. 120"
+                />
+              </label>
+              <label
+                >Budget period
+                <select name="foodBudgetPeriod">
+                  <option value="weekly" selected>Per week</option>
+                  <option value="daily">Per day</option>
+                  <option value="monthly">Per month</option>
+                </select>
+              </label>
             </div>
+            <label
+              >Food budget restrictions or notes
+              <input
+                name="foodBudgetNotes"
+                placeholder="e.g. store brands, bulk staples, avoid expensive specialty items"
+              />
+            </label>
             <div class="field">
               <span class="label">Constraints</span>
               <div class="chips" id="constraints"></div>
@@ -282,12 +371,42 @@
                 placeholder="e.g. Greek yogurt bowls, chicken burrito bowls, Thai curries"
               ></textarea>
             </label>
+            <div class="grid">
+              <label
+                >Drinking preference (alcohol)
+                <select name="drinkingLevel">
+                  <option value="none">None</option>
+                  <option value="occasional">Occasional</option>
+                  <option value="moderate">Moderate</option>
+                  <option value="regular">Regular</option>
+                </select>
+              </label>
+              <label
+                >Drinks per week (optional)
+                <input
+                  name="drinksPerWeek"
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="1"
+                  placeholder="e.g. 2"
+                />
+              </label>
+            </div>
+            <label
+              >Beverage &amp; drinking notes
+              <textarea
+                name="drinkingNotes"
+                rows="2"
+                placeholder="e.g. black coffee, sparkling water, green tea; avoid sugary sodas"
+              ></textarea>
+            </label>
             <label
               >Other diet notes
               <textarea
                 name="dietNotes"
                 rows="2"
-                placeholder="e.g. no breakfast on weekdays, budget-friendly"
+                placeholder="e.g. no breakfast on weekdays, meal-prep friendly"
               ></textarea>
             </label>
           </fieldset>

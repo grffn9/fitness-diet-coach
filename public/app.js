@@ -223,6 +223,11 @@ function chips(container, name, options, selected) {
   );
 }
 
+function syncOtPtVisibility() {
+  const details = $("#ot-pt-details");
+  if (details) details.style.display = $("#profile-form").otPtEnrolled.checked ? "" : "none";
+}
+
 function fillProfile(p) {
   const f = $("#profile-form");
   const days = p?.trainingDays ?? [1, 3, 5];
@@ -238,6 +243,7 @@ function fillProfile(p) {
   if (!p) {
     f.reset();
     setUnitLabels();
+    syncOtPtVisibility();
     return;
   }
   for (const key of [
@@ -248,7 +254,10 @@ function fillProfile(p) {
     "goal",
     "goalNotes",
     "experience",
+    "trainingLocation",
     "equipment",
+    "homeEquipment",
+    "gymEquipment",
     "sessionMinutes",
     "activityLevel",
     "preferredSplit",
@@ -258,6 +267,11 @@ function fillProfile(p) {
     "dietStyle",
     "mealsPerDay",
     "cookingMinutes",
+    "eatingMinutes",
+    "foodBudgetPeriod",
+    "foodBudgetNotes",
+    "drinkingLevel",
+    "drinkingNotes",
     "allergies",
     "dislikes",
     "favoriteMeals",
@@ -274,7 +288,15 @@ function fillProfile(p) {
   f.targetWeight.value = p.targetWeightKg
     ? round1(imp ? p.targetWeightKg / KG_PER_LB : p.targetWeightKg)
     : "";
+  f.foodBudgetAmount.value = p.foodBudgetAmount ?? "";
+  f.drinksPerWeek.value = p.drinksPerWeek ?? "";
   f.doctorCleared.checked = p.doctorCleared;
+  const otPt = p.otPt ?? {};
+  f.otPtEnrolled.checked = Boolean(otPt.enrolled);
+  f.otPtCondition.value = otPt.condition ?? "";
+  f.otPtRecommendedExercises.value = otPt.recommendedExercises ?? "";
+  f.otPtClinicianRestrictions.value = otPt.clinicianRestrictions ?? "";
+  syncOtPtVisibility();
   setUnitLabels();
 }
 
@@ -300,7 +322,10 @@ function readProfile() {
     experience: f.experience.value,
     trainingDays: checked("trainingDays").map(Number),
     sessionMinutes: n(f.sessionMinutes.value),
+    trainingLocation: f.trainingLocation.value,
     equipment: f.equipment.value,
+    homeEquipment: f.homeEquipment.value,
+    gymEquipment: f.gymEquipment.value,
     preferredSplit: f.preferredSplit.value,
     activityLevel: f.activityLevel.value,
     conditions: checked("conditions"),
@@ -308,6 +333,12 @@ function readProfile() {
     medications: f.medications.value,
     medicalNotes: f.medicalNotes.value,
     doctorCleared: f.doctorCleared.checked,
+    otPt: {
+      enrolled: f.otPtEnrolled.checked,
+      condition: f.otPtCondition.value,
+      recommendedExercises: f.otPtRecommendedExercises.value,
+      clinicianRestrictions: f.otPtClinicianRestrictions.value,
+    },
     dietStyle: f.dietStyle.value,
     constraints: checked("constraints"),
     allergies: f.allergies.value,
@@ -315,6 +346,13 @@ function readProfile() {
     favoriteMeals: f.favoriteMeals.value,
     mealsPerDay: n(f.mealsPerDay.value),
     cookingMinutes: n(f.cookingMinutes.value),
+    eatingMinutes: n(f.eatingMinutes.value),
+    foodBudgetAmount: n(f.foodBudgetAmount.value),
+    foodBudgetPeriod: f.foodBudgetPeriod.value,
+    foodBudgetNotes: f.foodBudgetNotes.value,
+    drinkingLevel: f.drinkingLevel.value,
+    drinksPerWeek: n(f.drinksPerWeek.value),
+    drinkingNotes: f.drinkingNotes.value,
     dietNotes: f.dietNotes.value,
     planMode: f.planMode.value,
     planTime: f.planTime.value,
@@ -790,6 +828,7 @@ async function start() {
     .forEach((b) => b.addEventListener("click", () => setAuthMode(b.dataset.authMode)));
   $("#sign-out").addEventListener("click", signOutUser);
   $("#profile-form").addEventListener("submit", saveProfile);
+  $("#profile-form").otPtEnrolled.addEventListener("change", syncOtPtVisibility);
   $("#profile-form").units.addEventListener("change", () => {
     const f = $("#profile-form");
     const toImp = f.units.value === "imperial";
