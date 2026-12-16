@@ -56,6 +56,7 @@ let state = null;
 let currentUser = null;
 let authMode = "login";
 let selectedDay = "today";
+let sessionEpoch = 0;
 
 /** Builds an element. Children may be strings (as text), nodes, or falsy (skipped). */
 function h(tag, attrs = {}, ...children) {
@@ -272,6 +273,7 @@ function showAuthError(error) {
 }
 
 function resetUserState() {
+  sessionEpoch += 1;
   if (polling) {
     clearInterval(polling);
     polling = null;
@@ -303,7 +305,9 @@ function resetUserState() {
   diningImage = null;
   diningSubmitting = false;
   activeDiningRecord = null;
+  if ($("#dining-submit")) $("#dining-submit").disabled = false;
   $("#dining-form").reset();
+  clearDiningImage();
   $("#dining-status").textContent = "";
   $("#dining-prompt").hidden = true;
   $("#dining-prompt").textContent = "";
@@ -1439,8 +1443,11 @@ function renderDining() {
 }
 
 async function loadDining() {
+  const epoch = sessionEpoch;
   try {
-    dining = await api("GET", "/api/dining");
+    const data = await api("GET", "/api/dining");
+    if (epoch !== sessionEpoch || !state?.profile) return;
+    dining = data;
     if (!activeDiningRecord && dining.records?.length) {
       activeDiningRecord = dining.records[0];
     }
@@ -1449,9 +1456,10 @@ async function loadDining() {
       $("#dining-link-travel").checked = true;
     }
   } catch {
+    if (epoch !== sessionEpoch) return;
     dining = null;
   }
-  renderDining();
+  if (epoch === sessionEpoch) renderDining();
 }
 
 function clearDiningImage() {
@@ -1480,8 +1488,10 @@ function readDiningImage(event) {
     clearDiningImage();
     return;
   }
+  const epoch = sessionEpoch;
   const reader = new FileReader();
   reader.onload = () => {
+    if (epoch !== sessionEpoch) return;
     const result = String(reader.result ?? "");
     const comma = result.indexOf(",");
     const data = comma >= 0 ? result.slice(comma + 1) : result;
@@ -1492,6 +1502,7 @@ function readDiningImage(event) {
     $("#dining-prompt").hidden = true;
   };
   reader.onerror = () => {
+    if (epoch !== sessionEpoch) return;
     $("#dining-status").textContent = "Could not read that image file.";
     $("#dining-status").className = "error small";
     clearDiningImage();
@@ -1502,6 +1513,7 @@ function readDiningImage(event) {
 async function submitDining(event) {
   event.preventDefault();
   if (diningSubmitting) return;
+  const epoch = sessionEpoch;
   const f = $("#dining-form");
   const status = $("#dining-status");
   const promptBox = $("#dining-prompt");
@@ -1532,13 +1544,18 @@ async function submitDining(event) {
       linkTravel: trip ? Boolean($("#dining-link-travel").checked) : false,
     };
     const record = await api("POST", "/api/dining", body);
+    if (epoch !== sessionEpoch) return;
     activeDiningRecord = record;
-    dining = await api("GET", "/api/dining");
+    const refreshed = await api("GET", "/api/dining");
+    if (epoch !== sessionEpoch) return;
+    dining = refreshed;
     status.textContent = "Recommendations ready.";
     status.className = "ok small";
     renderDining();
   } catch (error) {
+    if (epoch !== sessionEpoch) return;
     if (error.requiresMenuText) {
+      clearDiningImage();
       promptBox.textContent = error.message;
       promptBox.hidden = false;
       status.textContent = "";
@@ -1548,8 +1565,10 @@ async function submitDining(event) {
       status.className = "error small";
     }
   } finally {
-    diningSubmitting = false;
-    button.disabled = false;
+    if (epoch === sessionEpoch) {
+      diningSubmitting = false;
+      button.disabled = false;
+    }
   }
 }
 
@@ -1636,12 +1655,16 @@ function renderShopping() {
 }
 
 async function loadShopping() {
+  const epoch = sessionEpoch;
   try {
-    shopping = await api("GET", `/api/shopping-list?startDate=${shoppingStart()}`);
+    const nextShopping = await api("GET", `/api/shopping-list?startDate=${shoppingStart()}`);
+    if (epoch !== sessionEpoch || !state?.profile) return;
+    shopping = nextShopping;
   } catch {
+    if (epoch !== sessionEpoch) return;
     shopping = null;
   }
-  renderShopping();
+  if (epoch === sessionEpoch) renderShopping();
 }
 
 async function buildShopping() {
@@ -1677,21 +1700,26 @@ async function toggleShoppingItem(key, checked, box) {
 }
 
 async function loadModels() {
+  const epoch = sessionEpoch;
   try {
     const accounts = await api("GET", "/api/models");
+    if (epoch !== sessionEpoch) return;
     const linked = accounts.filter((a) => a.linked);
     $("#models-line").textContent = linked.length
       ? `Models: ${linked.map((a) => a.label).join(", ")}`
       : "No model linked. Run `npm start -- status` to see how to link one.";
   } catch {
-    $("#models-line").textContent = "";
+    if (epoch === sessionEpoch) $("#models-line").textContent = "";
   }
 }
 
 // ---------- Start ----------
 
 async function loadInitialView() {
-  state = await api("GET", "/api/state");
+  const epoch = ++sessionEpoch;
+  const nextState = await api("GET", "/api/state");
+  if (epoch !== sessionEpoch) return;
+  state = nextState;
   if (state.user) currentUser = state.user;
   if (!state.profile) {
     fillProfile(null);
