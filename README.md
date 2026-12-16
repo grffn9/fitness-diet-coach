@@ -143,9 +143,13 @@ Added Capacitor devDependencies (excluded from production Docker images via `npm
 - `@capacitor/android`: Android platform template and Gradle library for building sideloadable debug APKs.
 - `@capacitor/ios`: iOS platform template and Swift Package Manager integration for Xcode sideloading.
 
+### Weekly shopping list
+
+The dashboard's "Weekly shopping list" card sums every ingredient in seven days of meals (planning any day that has no plan yet) into one list, compares the meals' cost estimates with your food budget, and flags ingredients that may break your diet rules. Ticking an item saves it per account. API: `POST /api/shopping-list` (`{startDate, days}`), `GET /api/shopping-list?startDate=`, `PUT /api/shopping-list/check` (`{startDate, key, checked}`).
+
 ### Your data
 
-Everything lives in `data/coach.json` (gitignored), or in the folder `APP_DATA_DIR` names. That covers the profile, medical notes, plans and check-ins. Nothing leaves your machine except the prompts sent to your own model accounts, and the server answers only on 127.0.0.1. The history window (2–6 weeks, 3 by default) sets how far back the agents look.
+Everything lives in `data/coach.json` (gitignored), or in the folder `APP_DATA_DIR` names. That covers the profile, medical notes, plans, check-ins and shopping lists. Nothing leaves your machine except the prompts sent to your own model accounts, and the server answers only on 127.0.0.1. The history window (2–6 weeks, 3 by default) sets how far back the agents look.
 
 ## How a plan is built
 
