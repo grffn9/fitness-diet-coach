@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  availableEquipment,
+  checkWorkoutSafety,
   chooseSplit,
   medicalFlags,
   needsClearance,
   nextSessionType,
   recoveryFlags,
   splitById,
+  workoutGuardrails,
 } from "../src/training.ts";
-import { profile } from "./helpers.ts";
+import { profile, WORKOUT } from "./helpers.ts";
 
 test("the split follows training days and experience", () => {
   assert.equal(chooseSplit(profile({ trainingDays: [1, 3, 5] })).id, "full_body");
@@ -78,4 +81,158 @@ test("recovery flags catch pain, hard sessions and poor sleep", () => {
   assert.ok(flags.includes("severe_soreness"));
   assert.ok(flags.some((f) => f.startsWith("deload")));
   assert.ok(flags.some((f) => f.startsWith("low_sleep")));
+});
+
+test("medicalFlags includes active OT/PT enrollment and condition/restriction flags", () => {
+  const p = profile({
+    otPt: {
+      enrolled: true,
+      condition: "Right shoulder rotator cuff tendinitis",
+      recommendedExercises: "band external rotations, scapular wall slides",
+      clinicianRestrictions: "No overhead pressing",
+    },
+  });
+  const flags = medicalFlags(p);
+  assert.ok(flags.includes("ot_pt"));
+  assert.ok(flags.includes("shoulder"));
+});
+
+test("availableEquipment adapts to gym vs. home location and equipment notes", () => {
+  const homeDb = availableEquipment(
+    profile({
+      trainingLocation: "home",
+      equipment: "dumbbells",
+      homeEquipment: "adjustable dumbbells, resistance bands",
+    }),
+  );
+  assert.equal(homeDb.disallowed.has("barbell"), true);
+  assert.equal(homeDb.disallowed.has("cable"), true);
+  assert.equal(homeDb.disallowed.has("machine"), true);
+  assert.equal(homeDb.disallowed.has("dumbbell"), false);
+  assert.equal(homeDb.disallowed.has("band"), false);
+
+  const homeFull = availableEquipment(
+    profile({ trainingLocation: "home", equipment: "full_gym", homeEquipment: "squat rack" }),
+  );
+  assert.equal(homeFull.disallowed.has("barbell"), false);
+  assert.equal(homeFull.disallowed.has("machine"), true);
+});
+
+test("workoutGuardrails enforces clearance holds, deloads, and progression bounds", () => {
+  const clearance = workoutGuardrails(
+    profile({ conditions: ["heart_condition"], doctorCleared: false }),
+    ["heart_condition", "needs_clearance"],
+    [],
+  );
+  assert.equal(clearance.clearanceHold, true);
+  assert.equal(clearance.maxRpe, 6);
+  assert.equal(clearance.maxSetsPerExercise, 3);
+
+  const deload = workoutGuardrails(
+    profile({ sessionMinutes: 60 }),
+    ["deload: two or more of the last three sessions at RPE 9+"],
+    [],
+  );
+  assert.equal(deload.deload, true);
+  assert.equal(deload.maxRpe, 7);
+  assert.equal(deload.maxSetsPerExercise, 3);
+  assert.ok(deload.maxTotalSets <= 12);
+
+  const progression = workoutGuardrails(
+    profile(),
+    [],
+    [
+      {
+        date: "2026-11-28",
+        plan: {
+          date: "2026-11-28",
+          createdAt: "2026-11-28T00:00:00.000Z",
+          split: splitById("full_body", ""),
+          flags: [],
+          workout: {
+            ...WORKOUT,
+            exercises: [
+              {
+                name: "Bench press",
+                sets: 3,
+                reps: "8",
+                rest: "2 min",
+                intensity: "60 kg",
+                notes: "",
+              },
+            ],
+          },
+          meals: {
+            targets: { calories: 2000, proteinG: 150, carbsG: 200, fatG: 60, why: [] },
+            meals: [],
+            hydration: "",
+            groceryList: [],
+            rationale: "",
+            warnings: [],
+          },
+          models: { exercise: "fake", diet: "fake" },
+        },
+        checkIn: { date: "2026-11-28", workout: "done", rpe: 7 },
+      },
+    ],
+  );
+  assert.equal(progression.holdOrReduce, false);
+  assert.deepEqual(progression.recentLoads.get("bench press"), { value: 60, unit: "kg", sets: 3 });
+});
+
+test("checkWorkoutSafety validates OT/PT, restrictions, equipment, time, and guardrails", () => {
+  const p = profile({
+    trainingLocation: "home",
+    equipment: "dumbbells",
+    sessionMinutes: 30,
+    otPt: {
+      enrolled: true,
+      condition: "shoulder impingement",
+      recommendedExercises: "band external rotations, scapular wall slides",
+      clinicianRestrictions: "No overhead pressing",
+    },
+  });
+  const bad = checkWorkoutSafety(
+    p,
+    {
+      ...WORKOUT,
+      durationMinutes: 45,
+      exercises: [
+        {
+          name: "Barbell overhead press",
+          sets: 4,
+          reps: "8",
+          rest: "2 min",
+          intensity: "RPE 8",
+          notes: "",
+        },
+      ],
+    },
+    { trainingDay: true, flags: ["ot_pt", "shoulder"], recent: [] },
+  );
+  assert.ok(bad.some((m) => m.includes("exceeds available workout time")));
+  assert.ok(bad.some((m) => m.includes("requires barbell")));
+  assert.ok(bad.some((m) => m.includes("missing active OT/PT")));
+  assert.ok(bad.some((m) => m.includes("clinician/injury restriction")));
+
+  const good = checkWorkoutSafety(
+    p,
+    {
+      ...WORKOUT,
+      durationMinutes: 25,
+      warmup: ["Band external rotations", "Scapular wall slides"],
+      exercises: [
+        {
+          name: "Dumbbell floor press",
+          sets: 3,
+          reps: "10",
+          rest: "90s",
+          intensity: "RPE 7",
+          notes: "",
+        },
+      ],
+    },
+    { trainingDay: true, flags: ["ot_pt", "shoulder"], recent: [] },
+  );
+  assert.deepEqual(good, []);
 });

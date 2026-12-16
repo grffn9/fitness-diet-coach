@@ -124,3 +124,96 @@ test("evening mode plans tomorrow after plan time; morning mode plans today", ()
   const morning = profile({ planMode: "morning", planTime: "06:30" });
   assert.equal(planDue(morning, store, new Date(2026, 10, 30, 7, 0)), "2026-11-30");
 });
+
+test("exercise agent receives OT/PT, equipment, time, and guardrails and retries violations", async () => {
+  const { store, targets } = setup({
+    trainingLocation: "home",
+    equipment: "dumbbells",
+    homeEquipment: "adjustable dumbbells, resistance band",
+    sessionMinutes: 35,
+    otPt: {
+      enrolled: true,
+      condition: "shoulder rehab",
+      recommendedExercises: "band external rotations",
+      clinicianRestrictions: "No overhead pressing",
+    },
+  });
+  const { asker, calls } = scriptedAsker((agent, attempt) => {
+    if (agent === "diet") return meals(targets.calories, targets.proteinG);
+    return attempt === 1
+      ? {
+          ...WORKOUT,
+          durationMinutes: 55,
+          exercises: [
+            {
+              name: "Barbell overhead press",
+              sets: 4,
+              reps: "6",
+              rest: "2 min",
+              intensity: "RPE 8",
+              notes: "",
+            },
+          ],
+        }
+      : {
+          ...WORKOUT,
+          durationMinutes: 30,
+          warmup: ["5 min brisk walk", "Band external rotations"],
+          exercises: [
+            {
+              name: "Dumbbell floor press",
+              sets: 3,
+              reps: "10",
+              rest: "90s",
+              intensity: "RPE 7",
+              notes: "",
+            },
+          ],
+        };
+  });
+
+  const plan = await new Planner(asker, store).plan(MONDAY);
+  const exerciseCalls = calls.filter((c) => c.agent === "exercise");
+  assert.equal(exerciseCalls.length, 2);
+  const prompt = JSON.parse(exerciseCalls[0]?.messages[0]?.content ?? "");
+  assert.equal(prompt.athlete.trainingLocation, "home");
+  assert.equal(prompt.athlete.sessionMinutes, 35);
+  assert.equal(prompt.medical.otPt.enrolled, true);
+  assert.ok(prompt.guardrails.rules.length >= 1);
+  assert.match(exerciseCalls[1]?.messages.at(-1)?.content ?? "", /missing active OT\/PT/);
+  assert.deepEqual(plan.workout.cautions, []);
+  assert.equal(plan.workout.exercises[0]?.name, "Dumbbell floor press");
+});
+
+test("unfixed safety guardrail violations stay on the workout as cautions", async () => {
+  const { store, targets } = setup({
+    conditions: ["heart_condition"],
+    doctorCleared: false,
+  });
+  store.saveCheckIn({ date: "2026-11-28", workout: "done", rpe: 9.5 });
+  store.saveCheckIn({ date: "2026-11-29", workout: "done", rpe: 9.5 });
+
+  const { asker, calls } = scriptedAsker((agent) =>
+    agent === "diet"
+      ? meals(targets.calories, targets.proteinG)
+      : {
+          ...WORKOUT,
+          exercises: [
+            {
+              name: "Bench press",
+              sets: 4,
+              reps: "6",
+              rest: "2 min",
+              intensity: "RPE 9",
+              notes: "",
+            },
+          ],
+        },
+  );
+
+  const plan = await new Planner(asker, store).plan(MONDAY);
+  const exerciseCalls = calls.filter((c) => c.agent === "exercise");
+  assert.equal(exerciseCalls.length, 2);
+  assert.ok(plan.flags.includes("needs_clearance"));
+  assert.ok(plan.workout.cautions.some((c) => c.includes("clinician-clearance hold")));
+});
