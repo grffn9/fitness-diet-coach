@@ -35,19 +35,39 @@ export const WORKOUT = {
   rationale: "Push is next in the rotation.",
 };
 
-export function meals(calories: number, protein: number, ingredients: string[] = ["rice"]) {
+/**
+ * A scripted diet answer of three meals that hit the calorie and protein targets, with the fat
+ * and carbs dailyTargets would give, eating times, recipes and costs. `overrides` is merged into
+ * every meal, or into one meal by index when it is a function.
+ */
+export function meals(
+  calories: number,
+  protein: number,
+  ingredients: string[] = ["rice"],
+  overrides: Record<string, unknown> | ((i: number) => Record<string, unknown>) = {},
+) {
   const per = (n: number) => Math.round(n / 3);
+  const fat = Math.round((calories * 0.28) / 9);
+  const carbs = Math.max(0, Math.round((calories - protein * 4 - fat * 9) / 4));
+  const times = ["07:30", "12:30", "18:30"];
   return {
     meals: ["Breakfast", "Lunch", "Dinner"].map((slot, i) => ({
       slot,
+      suggestedTime: times[i] ?? "12:00",
       title: `${slot} bowl`,
       ingredients: i === 1 ? ingredients : ["150 g chicken breast", "1 cup cooked rice"],
       instructions: "Cook and eat.",
+      recipe: ["Cook the rice for 12 minutes.", "Pan-sear the chicken and serve over the rice."],
       prepMinutes: 15,
+      eatingMinutes: 20,
+      estimatedCost: 3.5,
+      drink: "Water",
+      alcoholDrinks: 0,
       calories: per(calories),
       proteinG: per(protein),
-      carbsG: 80,
-      fatG: 25,
+      carbsG: per(carbs),
+      fatG: per(fat),
+      ...(typeof overrides === "function" ? overrides(i) : overrides),
     })),
     hydration: "3 L water",
     groceryList: ["chicken", "rice"],

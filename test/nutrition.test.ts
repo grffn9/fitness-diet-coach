@@ -4,16 +4,28 @@ import { bmr, checkMeals, dailyTargets, weightTrend } from "../src/nutrition.ts"
 import type { CheckIn, Meal } from "../src/types.ts";
 import { profile } from "./helpers.ts";
 
-const meal = (slot: string, title: string, ingredients: string[]): Meal => ({
+const meal = (
+  slot: string,
+  title: string,
+  ingredients: string[],
+  extra: Partial<Meal> = {},
+): Meal => ({
   slot,
   title,
+  suggestedTime: "12:00",
   ingredients,
   instructions: "",
+  recipe: ["Prep the ingredients.", "Cook and serve."],
   prepMinutes: 10,
+  eatingMinutes: 20,
+  estimatedCost: null,
+  drink: "",
+  alcoholDrinks: 0,
   calories: 500,
   proteinG: 30,
   carbsG: 50,
   fatG: 15,
+  ...extra,
 });
 
 test("BMR uses Mifflin-St Jeor", () => {

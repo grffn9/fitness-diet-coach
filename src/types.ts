@@ -184,13 +184,52 @@ export interface WorkoutPlan {
 export interface Meal {
   slot: string;
   title: string;
+  /** When to eat it, as 24-hour "HH:MM". Empty only on plans made before eating times. */
+  suggestedTime: string;
   ingredients: string[];
+  /** A short summary of how to make it. */
   instructions: string;
+  /** Step-by-step recipe. Empty for no-prep meals, such as a piece of fruit. */
+  recipe: string[];
   prepMinutes: number;
+  /** How long the meal takes to eat, within the profile's eatingMinutes. */
+  eatingMinutes: number;
+  /** The model's estimate of the ingredients' cost, in the user's budget currency. */
+  estimatedCost: number | null;
+  /** What to drink with it, such as "Sparkling water" or "1 glass red wine (150 ml)". */
+  drink: string;
+  /** Standard alcoholic drinks in this meal, counted toward the drinking allowance. */
+  alcoholDrinks: number;
   calories: number;
   proteinG: number;
   carbsG: number;
   fatG: number;
+}
+
+/** The day's food budget, time and drinking limits the meals are planned and checked against. */
+export interface MealLimits {
+  /** Daily food spend from the profile budget, or null when the user set none. */
+  dailyBudget: number | null;
+  /** How the daily budget was worked out, such as "80 weekly ÷ 7". Empty when none is set. */
+  budgetNote: string;
+  /** Total cooking and prep minutes for the day. */
+  cookingMinutes: number;
+  /** Most minutes any one meal should take to eat. */
+  eatingMinutes: number;
+  /** Most standard alcoholic drinks allowed in today's plan. */
+  maxDrinks: number;
+  /** Plain words on the drinking limit and why. */
+  drinkingNote: string;
+}
+
+/** The day's totals against its limits, shown with the meals. */
+export interface MealGuidance extends MealLimits {
+  /** Sum of the meals' cost estimates, or null when any meal has none. */
+  estimatedCost: number | null;
+  /** Sum of the meals' prep minutes. */
+  totalPrepMinutes: number;
+  /** Standard alcoholic drinks in the plan. */
+  drinks: number;
 }
 
 export interface Targets {
@@ -209,6 +248,10 @@ export interface MealPlan {
   rationale: string;
   /** Ingredients that may break a constraint, from the app's own check, not the model's. */
   warnings: string[];
+  /** Budget, time, drinking, eating time and recipe limits. Missing on older plans. */
+  guidance?: MealGuidance;
+  /** Budget, time, drinking, timing or recipe problems the model didn't fix, from the app's check. */
+  issues?: string[];
 }
 
 export interface UserAccount {
