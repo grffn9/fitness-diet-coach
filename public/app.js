@@ -911,6 +911,9 @@ function renderReadiness() {
           { class: "small" },
           h("strong", {}, `Readiness: ${READINESS_LABELS[report.status]}. `),
           sleep ? `Last logged sleep: ${sleep.hours} h (${sleep.date}). ` : null,
+          report.externalLoad > 0
+            ? `Recent external workout load: ${report.externalLoad} moderate-equivalent minutes. `
+            : null,
           report.reasons.join(" "),
         )
       : null,

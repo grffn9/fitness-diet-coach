@@ -260,6 +260,24 @@ test("multi-user server enforces session auth, isolates user data, and serves he
     );
     assert.ok(aliceReloaded.plans[aliceState.tomorrow]);
 
+    // The readiness endpoint needs a session and reports each user's own logs
+    const readinessFor = (cookie?: string, query = "") =>
+      fetch(`${base}/api/readiness${query}`, cookie ? { headers: { cookie } } : {});
+    assert.equal((await readinessFor()).status, 401);
+    const aliceReadiness = await (await readinessFor(aliceCookie2)).json();
+    assert.equal(aliceReadiness.date, aliceState.today);
+    assert.equal(aliceReadiness.readiness.status, "recovery");
+    assert.equal(aliceReadiness.readiness.latestSleep.hours, 5.5);
+    assert.equal(aliceReadiness.readiness.externalWorkouts[0].type, "Soccer");
+    assert.equal(
+      aliceReadiness.targets.calories,
+      aliceReloaded.targetsByDate[aliceState.today].calories,
+    );
+    const bobReadiness = await (await readinessFor(bobCookie)).json();
+    assert.equal(bobReadiness.readiness.status, "unlogged");
+    assert.deepEqual(bobReadiness.readiness.externalWorkouts, []);
+    assert.equal((await readinessFor(aliceCookie2, "?date=soon")).status, 400);
+
     const removed = await fetch(`${base}/api/checkin`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie: aliceCookie2 },

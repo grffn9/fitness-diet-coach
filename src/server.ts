@@ -269,6 +269,37 @@ export function dashboardState(deps: DashboardDeps) {
   };
 }
 
+/**
+ * A day's readiness from logged sleep and external workouts, with the session and the
+ * calorie and macro targets the planner would use for it.
+ */
+export function readinessState(store: Store, date: string) {
+  const profile = store.profile;
+  if (!profile) return null;
+  const from = addDays(date, -profile.historyDays);
+  const checkIns = store.checkIns(from, date);
+  const flags = medicalFlags(profile);
+  const training = trainingForDay(
+    profile,
+    date,
+    chooseSplit(profile, flags),
+    checkIns,
+    store.plans(from, addDays(date, -1)),
+  );
+  return {
+    date,
+    readiness: training.readiness,
+    sessionType: training.sessionType,
+    recovery: training.recovery ?? null,
+    rotationNote: training.rotationNote,
+    targets: dailyTargets(profile, checkIns, {
+      date,
+      trainingDay: training.trainingDay,
+      pregnancy: flags.includes("pregnancy"),
+    }),
+  };
+}
+
 /** The Travel mode options and the user's current and past trips. */
 export function travelState(store: Store, today: string) {
   return {
@@ -498,6 +529,14 @@ export function createServer(deps: ServerDeps): http.Server {
           const { store } = requireUserContext(req);
           const checkIn = store.saveCheckIn(parseCheckIn(await readJson(req)));
           return sendJson(res, 200, checkIn, cors);
+        }
+        case "GET /api/readiness": {
+          const { store } = requireUserContext(req);
+          const date = url.searchParams.get("date") ?? isoDate((deps.now ?? (() => new Date()))());
+          if (!DATE.test(date)) throw new HttpError(400, "date must be YYYY-MM-DD");
+          const report = readinessState(store, date);
+          if (!report) throw new HttpError(409, "Fill in your profile first");
+          return sendJson(res, 200, report, cors);
         }
         case "GET /api/shopping-list": {
           const { store } = requireUserContext(req);

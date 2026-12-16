@@ -162,7 +162,7 @@ Everything lives in `data/coach.json` (gitignored), or in the folder `APP_DATA_D
 3. `agents.ts` sends each agent a JSON brief and asks for JSON back. It checks the answer: a missing session, rule-breaking ingredients, or calories or protein more than 10% off the targets. On a problem it asks once more with the problems listed.
 4. `planner.ts` runs both agents in parallel and saves the plan.
 
-Log sleep and any outside activities under **Check in for today**. Each activity takes a type, duration in minutes, and low, moderate, or high intensity. Saving updates the readiness estimate immediately. Use **Rebuild** on an existing plan to apply the latest check-in.
+Log sleep and any outside activities under **Check in for today**. Each activity takes a type, duration in minutes, and low, moderate, or high intensity. Saving updates the readiness estimate immediately. Use **Rebuild** on an existing plan to apply the latest check-in. API: `POST /api/checkin` (`{date, sleepHours, externalWorkouts: [{type, durationMinutes, intensity}]}`; a supplied list replaces that day's list) and `GET /api/readiness?date=` (readiness, the session the planner would pick, and that day's calorie and macro targets). Both need a signed-in session in LAN mode and only see your own logs.
 
 ## Develop
 
