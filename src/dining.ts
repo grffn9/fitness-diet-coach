@@ -1,0 +1,547 @@
+import { randomUUID } from "node:crypto";
+import { BackendError, type Attachment } from "model-backends";
+import {
+  askChecked,
+  CONSTRAINT_TEXT,
+  num,
+  obj,
+  SAFETY,
+  str,
+  strings,
+  type Asker,
+  type Check,
+  type Progress,
+} from "./agents.ts";
+import { ImageBackendUnavailableError } from "./app.ts";
+import {
+  checkMeals,
+  dailyTargets,
+  drinkingAllowance,
+  mealDrinks,
+  mentionsAlcohol,
+} from "./nutrition.ts";
+import { Reader, ValidationError } from "./profile.ts";
+import type { Store } from "./store.ts";
+import { addDays, isoDate, isTrainingDay, medicalFlags } from "./training.ts";
+import { dietTravelPrompt, planTravel } from "./travel.ts";
+import type {
+  DiningRecommendation,
+  DiningRecommendationItem,
+  DiningRecord,
+  MacroRemaining,
+  Meal,
+  Profile,
+  Trip,
+} from "./types.ts";
+
+export const MAX_MENU_TEXT_CHARS = 20_000;
+export const MAX_MENU_IMAGE_BYTES = 4 * 1024 * 1024;
+export const ALLOWED_IMAGE_MIMES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+
+/** Raised when a dining request asks to link an active trip but none exists. */
+export class TripRequiredError extends Error {
+  readonly status = 409;
+
+  constructor(message = "No trip is active") {
+    super(message);
+    this.name = "TripRequiredError";
+  }
+}
+
+export interface EatenInput {
+  calories?: number;
+  proteinG?: number;
+  carbsG?: number;
+  fatG?: number;
+  drinks?: number;
+}
+
+export interface DiningRequest {
+  venue: string;
+  date: string;
+  menuText: string;
+  menuImage: Attachment | null;
+  eaten: EatenInput;
+  remainingMacros: Partial<MacroRemaining> | null;
+  consumedSlots: string[];
+  /** true requires active trip; false forces standalone; undefined uses active trip if any. */
+  linkTravel: boolean | undefined;
+}
+
+function parseMacroMap(
+  raw: unknown,
+  label: string,
+  allowDrinks: boolean,
+  problems: string[],
+): Record<string, number> {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    problems.push(`${label} must be an object`);
+    return {};
+  }
+  const r = new Reader(raw as Record<string, unknown>);
+  const out: Record<string, number> = {};
+  const fields: [string, string, number][] = [
+    ["calories", `${label} calories`, 10_000],
+    ["proteinG", `${label} protein`, 1000],
+    ["carbsG", `${label} carbs`, 2000],
+    ["fatG", `${label} fat`, 1000],
+  ];
+  if (allowDrinks) fields.push(["drinks", `${label} drinks`, 20]);
+  for (const [key, fieldLabel, max] of fields) {
+    const val = r.optionalNumber(key, fieldLabel, 0, max);
+    if (val !== null) out[key] = val;
+  }
+  problems.push(...r.problems);
+  return out;
+}
+
+function parseMenuImage(raw: unknown, problems: string[]): Attachment | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw === "string") {
+    const match = /^data:([^;]+);base64,(.+)$/is.exec(raw.trim());
+    if (!match) {
+      problems.push("Menu image must be a base64 data URL or { mime, data } object");
+      return null;
+    }
+    return parseMenuImage({ mime: match[1], data: match[2] }, problems);
+  }
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    problems.push("Menu image must be an object");
+    return null;
+  }
+  const img = raw as Record<string, unknown>;
+  const rawMime = typeof img.mime === "string" ? img.mime.trim().toLowerCase() : "";
+  const mime = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
+  if (!ALLOWED_IMAGE_MIMES.has(mime)) {
+    problems.push("Menu image must be JPEG, PNG, GIF, or WebP");
+    return null;
+  }
+  const rawData = typeof img.data === "string" ? img.data.trim() : "";
+  const stripped = rawData.replace(/^data:[^;]+;base64,/i, "").replace(/\s+/g, "");
+  if (!stripped || stripped.length % 4 !== 0 || !BASE64_RE.test(stripped)) {
+    problems.push("Menu image data must be valid base64");
+    return null;
+  }
+  const decoded = Buffer.from(stripped, "base64");
+  if (!decoded.length) {
+    problems.push("Menu image is empty");
+    return null;
+  }
+  if (decoded.length > MAX_MENU_IMAGE_BYTES) {
+    problems.push(
+      `Menu image is too large (max ${Math.round(MAX_MENU_IMAGE_BYTES / (1024 * 1024))} MB)`,
+    );
+    return null;
+  }
+  const rawName = typeof img.name === "string" ? img.name.trim().slice(0, 120) : "";
+  return { name: rawName || "menu-photo", mime, data: stripped };
+}
+
+/** Validates and normalizes a Going Out to Eat menu recommendation request. */
+export function parseDiningRequest(input: unknown, today: string): DiningRequest {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new ValidationError(["Dining request must be an object"]);
+  }
+  const raw = input as Record<string, unknown>;
+  const r = new Reader(raw);
+  const venue = r.text("venue", 120) || r.text("restaurant", 120);
+  const date = r.text("date", 20) || today;
+  if (!DATE_RE.test(date)) r.problems.push("date must be YYYY-MM-DD");
+  const menuText = r.text("menuText", MAX_MENU_TEXT_CHARS);
+  const menuImage = parseMenuImage(raw.menuImage, r.problems);
+  if (!menuText && !menuImage && !r.problems.length) {
+    r.problems.push("Paste menu text or upload a menu photo");
+  }
+  const eaten = parseMacroMap(raw.eaten, "Eaten", true, r.problems) as EatenInput;
+  const remaining = raw.remainingMacros
+    ? (parseMacroMap(
+        raw.remainingMacros,
+        "Remaining",
+        false,
+        r.problems,
+      ) as Partial<MacroRemaining>)
+    : null;
+
+  let consumedSlots: string[] = [];
+  if (raw.consumedSlots !== undefined && raw.consumedSlots !== null) {
+    if (!Array.isArray(raw.consumedSlots)) {
+      r.problems.push("consumedSlots must be a list");
+    } else {
+      consumedSlots = raw.consumedSlots
+        .filter((s): s is string => typeof s === "string")
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+  }
+
+  let linkTravel: boolean | undefined;
+  const rawLink = raw.linkTravel ?? raw.fromTravel;
+  if (rawLink !== undefined && rawLink !== null) {
+    if (typeof rawLink !== "boolean") r.problems.push("linkTravel must be true or false");
+    else linkTravel = rawLink;
+  }
+
+  if (r.problems.length) throw new ValidationError(r.problems);
+  return {
+    venue,
+    date,
+    menuText,
+    menuImage,
+    eaten,
+    remainingMacros: remaining,
+    consumedSlots,
+    linkTravel,
+  };
+}
+
+export interface DiningContext {
+  date: string;
+  targets: MacroRemaining;
+  remainingMacros: MacroRemaining;
+  maxDrinksToday: number;
+  drinkingNote: string;
+  drinksUsedToday: number;
+}
+
+/** Works out remaining daily macros and alcoholic drink allowance for the dining date. */
+export function computeDiningContext(
+  profile: Profile,
+  store: Store,
+  req: Pick<DiningRequest, "date" | "eaten" | "remainingMacros" | "consumedSlots">,
+): DiningContext {
+  const from = addDays(req.date, -profile.historyDays);
+  const checkIns = store.checkIns(from, req.date);
+  const flags = medicalFlags(profile);
+  const pregnancy = flags.includes("pregnancy");
+  const plan = store.plan(req.date);
+  const baseTargets =
+    plan?.meals.targets ??
+    dailyTargets(profile, checkIns, {
+      trainingDay: isTrainingDay(profile, req.date),
+      pregnancy,
+    });
+
+  const targets: MacroRemaining = {
+    calories: baseTargets.calories,
+    proteinG: baseTargets.proteinG,
+    carbsG: baseTargets.carbsG,
+    fatG: baseTargets.fatG,
+  };
+
+  let slotCalories = 0;
+  let slotProtein = 0;
+  let slotCarbs = 0;
+  let slotFat = 0;
+  let slotDrinks = 0;
+  if (plan && req.consumedSlots.length) {
+    const wanted = new Set(req.consumedSlots.map((s) => s.toLowerCase()));
+    for (const meal of plan.meals.meals) {
+      if (wanted.has(meal.slot.toLowerCase()) || wanted.has(meal.title.toLowerCase())) {
+        slotCalories += meal.calories;
+        slotProtein += meal.proteinG;
+        slotCarbs += meal.carbsG;
+        slotFat += meal.fatG;
+        slotDrinks += mealDrinks(meal);
+      }
+    }
+  }
+
+  const remainingMacros: MacroRemaining = {
+    calories: Math.max(
+      0,
+      Math.round(
+        req.remainingMacros?.calories ??
+          targets.calories - slotCalories - (req.eaten.calories ?? 0),
+      ),
+    ),
+    proteinG: Math.max(
+      0,
+      Math.round(
+        req.remainingMacros?.proteinG ?? targets.proteinG - slotProtein - (req.eaten.proteinG ?? 0),
+      ),
+    ),
+    carbsG: Math.max(
+      0,
+      Math.round(
+        req.remainingMacros?.carbsG ?? targets.carbsG - slotCarbs - (req.eaten.carbsG ?? 0),
+      ),
+    ),
+    fatG: Math.max(
+      0,
+      Math.round(req.remainingMacros?.fatG ?? targets.fatG - slotFat - (req.eaten.fatG ?? 0)),
+    ),
+  };
+
+  const drinksUsedToday = Math.max(0, slotDrinks + (req.eaten.drinks ?? 0));
+  const recentPlans = store.plans(addDays(req.date, -6), addDays(req.date, -1));
+  const recentPlanDrinks = recentPlans
+    .flatMap((p) => p.meals.meals)
+    .reduce((sum, meal) => sum + mealDrinks(meal), 0);
+  const allowance = drinkingAllowance(profile, {
+    pregnancy,
+    recentDrinks: recentPlanDrinks + drinksUsedToday,
+  });
+  const dailyCap = profile.sex === "male" ? 2 : 1;
+  const maxDrinksToday = Math.max(
+    0,
+    Math.min(allowance.maxDrinks, Math.floor(dailyCap - drinksUsedToday)),
+  );
+  const drinkingNote =
+    drinksUsedToday > 0 && maxDrinksToday < allowance.maxDrinks
+      ? `Up to ${maxDrinksToday} standard drink${maxDrinksToday === 1 ? "" : "s"} left today (${drinksUsedToday} already had today).`
+      : allowance.note;
+
+  return {
+    date: req.date,
+    targets,
+    remainingMacros,
+    maxDrinksToday,
+    drinkingNote,
+    drinksUsedToday,
+  };
+}
+
+export const DINING_INSTRUCTIONS = `You are a registered-dietitian-level dining coach helping a user order from a restaurant or cafe menu.
+${SAFETY}
+Every allergy, dietary constraint, diet style, medical condition, and medication interaction is a hard rule: never recommend a dish or drink that breaks one. Avoid the user's dislikes.
+Rank meals (best fit first, rank 1, 2, 3...) and drinks (rank 1, 2, 3...) tailored to the user's remaining daily macros: prioritize hitting remaining protein without exceeding remaining calories, carbs, or fat.
+Include practical ordering modifications (such as sauce or dressing on the side, swap fries for steamed vegetables, no croutons, grilled instead of fried) so the dish fits safely.
+Respect drinking preferences and maxAlcoholicDrinksToday: when maxAlcoholicDrinksToday is 0, recommend ONLY non-alcoholic drinks (alcoholDrinks: 0) that match the user's drinking notes; when maxAlcoholicDrinksToday > 0, include at most that many standard alcoholic drinks in any recommended drink alongside great non-alcoholic options, and count drink calories/carbs toward remaining macros.
+When a travel section is present, the user is away from home: factor in the trip location, food source, and food notes.
+When a menu photo is attached, read the dishes, descriptions, and drinks directly from the attached image.
+Reply with one JSON object only, no prose, in this shape:
+{"meals": [{"rank": number, "name": string, "description": string, "modifications": [string], "ingredients": [string], "calories": number, "proteinG": number, "carbsG": number, "fatG": number, "why": string}],
+ "drinks": [{"rank": number, "name": string, "description": string, "modifications": [string], "ingredients": [string], "calories": number, "proteinG": number, "carbsG": number, "fatG": number, "alcoholDrinks": number, "why": string}],
+ "notes": string}`;
+
+/** Builds the structured prompt sent to the model for dining recommendations. */
+export function diningPrompt(
+  profile: Profile,
+  req: Pick<DiningRequest, "venue" | "date" | "menuText" | "menuImage">,
+  ctx: DiningContext,
+  trip: Trip | null,
+): string {
+  return JSON.stringify(
+    {
+      task: req.menuImage
+        ? "Read the attached menu photo (and any pasted menu text below) and return ranked meal and drink recommendations."
+        : "Analyze the menu text below and return ranked meal and drink recommendations.",
+      date: req.date,
+      ...(req.venue ? { venue: req.venue } : {}),
+      goal: profile.goal,
+      remainingDailyMacros: ctx.remainingMacros,
+      dailyTargets: ctx.targets,
+      hardRules: {
+        dietStyle: profile.dietStyle,
+        constraints: profile.constraints.map((c) => CONSTRAINT_TEXT[c] ?? c),
+        allergies: profile.allergies,
+        medicalConditions: profile.conditions,
+        medications: profile.medications,
+      },
+      preferences: {
+        dislikes: profile.dislikes,
+        favoriteMeals: profile.favoriteMeals,
+        dietNotes: profile.dietNotes,
+      },
+      drinking: {
+        level: profile.drinkingLevel,
+        drinksPerWeek: profile.drinksPerWeek,
+        maxAlcoholicDrinksToday: ctx.maxDrinksToday,
+        rule: ctx.drinkingNote,
+        notes: profile.drinkingNotes,
+      },
+      ...(trip ? { travel: dietTravelPrompt(trip) } : {}),
+      menu: {
+        hasImage: Boolean(req.menuImage),
+        ...(req.menuImage ? { imageName: req.menuImage.name } : {}),
+        text: req.menuText || "(See attached menu image)",
+      },
+    },
+    null,
+    2,
+  );
+}
+
+function parseItems(rawList: unknown, category: "meal" | "drink"): DiningRecommendationItem[] {
+  if (!Array.isArray(rawList)) return [];
+  const parsed: DiningRecommendationItem[] = [];
+  for (const [index, entry] of rawList.entries()) {
+    const x = obj(entry);
+    const name = str(x.name || x.title);
+    if (!name) continue;
+    const rawRank = num(x.rank, index + 1);
+    const alcoholCount =
+      category === "drink"
+        ? Math.max(0, num(x.alcoholDrinks, mentionsAlcohol(name) ? 1 : 0))
+        : Math.max(0, num(x.alcoholDrinks, 0));
+    parsed.push({
+      rank: Math.max(1, Math.round(rawRank)),
+      name,
+      category,
+      description: str(x.description),
+      modifications: strings(x.modifications),
+      ingredients: strings(x.ingredients),
+      calories: Math.max(0, Math.round(num(x.calories))),
+      proteinG: Math.max(0, Math.round(num(x.proteinG))),
+      carbsG: Math.max(0, Math.round(num(x.carbsG))),
+      fatG: Math.max(0, Math.round(num(x.fatG))),
+      alcoholDrinks: alcoholCount,
+      why: str(x.why || x.reason || x.rationale),
+      warnings: [],
+    });
+  }
+  parsed.sort((a, b) => a.rank - b.rank);
+  return parsed.map((item, i) => ({ ...item, rank: i + 1 }));
+}
+
+function toMealShape(item: DiningRecommendationItem): Meal {
+  const slot = `${item.category === "meal" ? "Meal" : "Drink"} #${item.rank}`;
+  return {
+    slot,
+    title: item.name,
+    suggestedTime: "19:00",
+    ingredients: item.ingredients,
+    instructions: item.modifications.join("; "),
+    recipe: [],
+    prepMinutes: 0,
+    eatingMinutes: 30,
+    estimatedCost: null,
+    drink: item.category === "drink" ? item.name : "",
+    alcoholDrinks: item.alcoholDrinks,
+    calories: item.calories,
+    proteinG: item.proteinG,
+    carbsG: item.carbsG,
+    fatG: item.fatG,
+  };
+}
+
+/** Validates model dining JSON against allergies, diet rules, and drinking limits. */
+export function checkDiningRecommendations(
+  raw: unknown,
+  profile: Profile,
+  maxDrinksToday: number,
+  drinkingNote: string,
+): Check<DiningRecommendation> {
+  const o = obj(raw);
+  const meals = parseItems(o.meals, "meal");
+  const drinks = parseItems(o.drinks, "drink");
+  const problems: string[] = [];
+
+  if (!meals.length && !drinks.length) {
+    problems.push("Provide at least one recommended meal or drink");
+  }
+
+  for (const item of [...meals, ...drinks]) {
+    const itemWarnings: string[] = [];
+    const ruleBreaks = checkMeals(profile, [toMealShape(item)]);
+    for (const msg of ruleBreaks) {
+      itemWarnings.push(msg);
+      problems.push(`breaks the user's rules: ${msg}. Replace or fix it.`);
+    }
+    const alcoholTexts = [item.name, item.description, ...item.ingredients];
+    const hasAlcohol =
+      item.alcoholDrinks > 0 || alcoholTexts.some((t) => Boolean(t) && mentionsAlcohol(t));
+    if (maxDrinksToday === 0 && hasAlcohol) {
+      const msg = `${item.name} contains alcohol. ${drinkingNote}`;
+      itemWarnings.push(msg);
+      problems.push(msg);
+    } else if (maxDrinksToday > 0 && item.alcoholDrinks > maxDrinksToday) {
+      const msg = `${item.name} has ${item.alcoholDrinks} standard drinks, above today's limit of ${maxDrinksToday}`;
+      itemWarnings.push(msg);
+      problems.push(msg);
+    }
+    item.warnings = [...new Set(itemWarnings)];
+  }
+
+  const warnings = [...new Set([...meals, ...drinks].flatMap((item) => item.warnings))];
+  return {
+    value: { meals, drinks, warnings, notes: str(o.notes) },
+    problems: [...new Set(problems)],
+  };
+}
+
+function isImageUnavailableError(error: unknown): boolean {
+  if (error instanceof ImageBackendUnavailableError) return true;
+  if (error instanceof BackendError && error.kind === "unavailable") {
+    return /cannot read attachments|no backend is available|image-capable|cli/i.test(error.message);
+  }
+  if (error instanceof Error) {
+    return /cannot read attachments|no image-capable|no non-cli|paste.*menu text/i.test(
+      error.message,
+    );
+  }
+  return false;
+}
+
+function summarizeMenu(req: DiningRequest): string {
+  if (req.menuText) {
+    const singleLine = req.menuText.replace(/\s+/g, " ").trim();
+    return singleLine.length > 160 ? `${singleLine.slice(0, 157)}...` : singleLine;
+  }
+  return req.menuImage ? `Menu photo: ${req.menuImage.name}` : "";
+}
+
+/**
+ * Generates ranked meal and drink recommendations from pasted menu text or an uploaded menu photo,
+ * enforcing user dietary/allergy/drinking rules and persisting the record under the user's Store.
+ */
+export async function recommendDining(
+  asker: Asker,
+  store: Store,
+  req: DiningRequest,
+  options: { now?: () => Date; progress?: Progress } = {},
+): Promise<DiningRecord> {
+  const profile = store.profile;
+  if (!profile) throw new Error("Fill in your profile first");
+  const now = (options.now ?? (() => new Date()))();
+  const today = isoDate(now);
+  const activeTrip = store.activeTrip(today);
+  if (req.linkTravel === true && !activeTrip) {
+    throw new TripRequiredError("No trip is active");
+  }
+  const trip = req.linkTravel === false ? null : activeTrip;
+  const ctx = computeDiningContext(profile, store, req);
+  const prompt = diningPrompt(profile, req, ctx, trip);
+  const attachments: Attachment[] = req.menuImage ? [req.menuImage] : [];
+  const progress = options.progress ?? (() => {});
+
+  let result: { value: DiningRecommendation; problems: string[]; model: string };
+  try {
+    result = await askChecked(
+      asker,
+      prompt,
+      {
+        instructions: DINING_INSTRUCTIONS,
+        task: "dining-menu",
+        ...(attachments.length ? { attachments } : {}),
+      },
+      (raw) => checkDiningRecommendations(raw, profile, ctx.maxDrinksToday, ctx.drinkingNote),
+      (m) => progress(`dining agent: ${m}`),
+    );
+  } catch (error) {
+    if (attachments.length && isImageUnavailableError(error)) {
+      throw new ImageBackendUnavailableError();
+    }
+    throw error;
+  }
+
+  const record: DiningRecord = {
+    id: randomUUID(),
+    date: req.date,
+    createdAt: now.toISOString(),
+    venue: req.venue,
+    sourceType: req.menuImage ? "image" : "text",
+    menuSummary: summarizeMenu(req),
+    ...(req.menuImage ? { imageName: req.menuImage.name } : {}),
+    remainingMacros: ctx.remainingMacros,
+    maxDrinksToday: ctx.maxDrinksToday,
+    drinkingNote: ctx.drinkingNote,
+    ...(trip ? { travel: planTravel(trip) } : {}),
+    recommendations: result.value,
+    model: result.model,
+  };
+  return store.saveDiningRecord(record);
+}

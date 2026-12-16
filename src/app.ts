@@ -1,5 +1,7 @@
 import path from "node:path";
 import {
+  BackendError,
+  checkBackend,
   CLI_ADAPTERS,
   defaultAdapters,
   defaultReaders,
@@ -7,11 +9,13 @@ import {
   findCommand,
   LiveUsage,
   loadConnections,
+  lookupOnce,
   runWithFallback,
   UsageLedger,
 } from "model-backends";
 import type {
   Adapter,
+  Attachment,
   Backend,
   ChatMessage,
   LimitUsage,
@@ -55,9 +59,21 @@ export interface AskOptions {
   folder?: string;
   /** A system prompt. */
   instructions?: string;
+  /** Files attached to the prompt, such as menu photos. */
+  attachments?: Attachment[];
   /** A label for the usage ledger, such as "code". Never prompt text. */
   task?: string;
   signal?: AbortSignal;
+}
+
+/** Raised when an image prompt cannot run because only CLI or unlinked backends exist. */
+export class ImageBackendUnavailableError extends Error {
+  constructor(
+    message = "No image-capable model backend is available (CLI backends cannot read images). Paste the menu text instead.",
+  ) {
+    super(message);
+    this.name = "ImageBackendUnavailableError";
+  }
 }
 
 /** Where an account's usage numbers come from, or why it has none. */
@@ -102,7 +118,7 @@ export class App {
   }
 
   /** The backends a request may use, in the order they are tried. */
-  candidates(options: Pick<AskOptions, "backend" | "folder"> = {}): Backend[] {
+  candidates(options: Pick<AskOptions, "backend" | "folder" | "attachments"> = {}): Backend[] {
     let backends = this.connections.backends;
     if (options.backend) {
       backends = backends.filter((backend) => backend.id === options.backend);
@@ -112,33 +128,69 @@ export class App {
       backends = backends.filter((backend) => CLI_ADAPTERS.includes(backend.adapter));
       if (!backends.length) throw new Error("Agent mode needs a CLI backend");
     }
+    if (options.attachments?.length) {
+      backends = backends.filter((backend) => !CLI_ADAPTERS.includes(backend.adapter));
+      if (!backends.length) throw new ImageBackendUnavailableError();
+    }
     return backends;
+  }
+
+  /** True when at least one non-CLI backend that accepts image attachments is available. */
+  hasImageBackend(): boolean {
+    const hasCommand = lookupOnce(this.hasCommand);
+    return this.connections.backends.some(
+      (backend) =>
+        !CLI_ADAPTERS.includes(backend.adapter) &&
+        Boolean(this.adapters[backend.adapter]) &&
+        checkBackend(backend, this.env, hasCommand).available,
+    );
   }
 
   /** Runs a prompt, or a conversation, on the first backend that can take it. */
   async *ask(prompt: string | ChatMessage[], options: AskOptions = {}): AsyncGenerator<RunEvent> {
+    const backends = this.candidates(options);
     const messages: ChatMessage[] =
       typeof prompt === "string" ? [{ role: "user", content: prompt }] : prompt;
-    const accounts = [...this.connections.accounts.values()].filter((a) => a.liveUsage);
+    const candidateAccounts = new Set(backends.map((b) => b.account));
+    const accounts = [...this.connections.accounts.values()].filter(
+      (a) => a.liveUsage && candidateAccounts.has(a.id),
+    );
     await this.live.refresh(accounts);
-    yield* runWithFallback({
-      backends: this.candidates(options),
-      adapters: this.adapters,
-      accounts: this.connections.accounts,
-      ledger: this.ledger,
-      live: this.live,
-      task: options.task ?? (options.folder ? "agent" : "chat"),
-      env: this.env,
-      hasCommand: this.hasCommand,
-      now: this.now,
-      input: {
-        messages,
-        attachments: [],
-        ...(options.folder ? { folder: options.folder } : {}),
-        ...(options.instructions ? { instructions: options.instructions } : {}),
-        ...(options.signal ? { signal: options.signal } : {}),
-      },
-    });
+    const attachments = options.attachments ?? [];
+    let attempted = 0;
+    try {
+      for await (const event of runWithFallback({
+        backends,
+        adapters: this.adapters,
+        accounts: this.connections.accounts,
+        ledger: this.ledger,
+        live: this.live,
+        task: options.task ?? (options.folder ? "agent" : "chat"),
+        env: this.env,
+        hasCommand: this.hasCommand,
+        now: this.now,
+        input: {
+          messages,
+          attachments,
+          ...(options.folder ? { folder: options.folder } : {}),
+          ...(options.instructions ? { instructions: options.instructions } : {}),
+          ...(options.signal ? { signal: options.signal } : {}),
+        },
+      })) {
+        if (event.type === "attempt") attempted++;
+        yield event;
+      }
+    } catch (error) {
+      if (
+        attachments.length &&
+        attempted === 0 &&
+        error instanceof BackendError &&
+        error.kind === "unavailable"
+      ) {
+        throw new ImageBackendUnavailableError();
+      }
+      throw error;
+    }
   }
 
   /** Each account: whether it is linked, how to link it, and its real usage numbers if any. */

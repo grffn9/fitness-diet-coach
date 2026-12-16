@@ -371,3 +371,59 @@ export interface PlanTravel {
   equipment: Equipment;
   primaryFoodSource: FoodSource;
 }
+
+/** Remaining calorie and macro budget for the day before ordering out. */
+export interface MacroRemaining {
+  calories: number;
+  proteinG: number;
+  carbsG: number;
+  fatG: number;
+}
+
+/** One ranked meal or drink option recommended from a menu. */
+export interface DiningRecommendationItem {
+  rank: number;
+  name: string;
+  category: "meal" | "drink";
+  description: string;
+  /** Ordering tweaks to fit dietary rules or macros, such as "dressing on the side". */
+  modifications: string[];
+  /** Key ingredients or allergens to verify when ordering. */
+  ingredients: string[];
+  calories: number;
+  proteinG: number;
+  carbsG: number;
+  fatG: number;
+  /** Standard alcoholic drinks in this item (0 for meals and non-alcoholic drinks). */
+  alcoholDrinks: number;
+  why: string;
+  /** Dietary, allergy, or drinking-limit problems flagged by the app's own check. */
+  warnings: string[];
+}
+
+/** Ranked meal and drink recommendations for Going Out to Eat. */
+export interface DiningRecommendation {
+  meals: DiningRecommendationItem[];
+  drinks: DiningRecommendationItem[];
+  /** Deterministic warnings across all recommended items. */
+  warnings: string[];
+  notes: string;
+}
+
+/** One saved Going Out to Eat recommendation session, persisted per user. */
+export interface DiningRecord {
+  id: string;
+  date: string;
+  createdAt: string;
+  venue: string;
+  sourceType: "text" | "image";
+  menuSummary: string;
+  imageName?: string;
+  remainingMacros: MacroRemaining;
+  maxDrinksToday: number;
+  drinkingNote: string;
+  /** Active trip context when linked from Travel mode or ordered while travelling. */
+  travel?: PlanTravel;
+  recommendations: DiningRecommendation;
+  model: string;
+}

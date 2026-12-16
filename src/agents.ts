@@ -42,7 +42,7 @@ export interface Asker {
 
 export type Progress = (message: string) => void;
 
-type Check<T> = { value: T; problems: string[] } | { value: null; problems: string[] };
+export type Check<T> = { value: T; problems: string[] } | { value: null; problems: string[] };
 
 /** Runs a prompt and returns the full answer text and the model that wrote it. */
 export async function collectText(
@@ -78,7 +78,7 @@ export function extractJson(text: string): unknown {
  * Asks for JSON and checks it. On a parse failure or problems, asks once more with the
  * problems listed. Returns the last valid value with any problems that remain.
  */
-async function askChecked<T>(
+export async function askChecked<T>(
   app: Asker,
   prompt: string,
   options: AskOptions,
@@ -121,18 +121,18 @@ async function askChecked<T>(
   throw new Error(`The model did not return a usable plan: ${lastError}`);
 }
 
-const str = (v: unknown, fallback = ""): string =>
+export const str = (v: unknown, fallback = ""): string =>
   typeof v === "string" ? v.trim() : typeof v === "number" ? String(v) : fallback;
-const num = (v: unknown, fallback = 0): number => {
+export const num = (v: unknown, fallback = 0): number => {
   const n = typeof v === "string" ? Number.parseFloat(v) : v;
   return typeof n === "number" && Number.isFinite(n) ? n : fallback;
 };
-const strings = (v: unknown): string[] =>
+export const strings = (v: unknown): string[] =>
   Array.isArray(v) ? v.map((x) => str(x)).filter(Boolean) : [];
-const obj = (v: unknown): Record<string, unknown> =>
+export const obj = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 
-const SAFETY = `You are not a doctor. Never diagnose or change medications. Treat every listed medical rule as a hard limit, and when something in the medical notes is unclear, choose the safer option and say so in cautions.`;
+export const SAFETY = `You are not a doctor. Never diagnose or change medications. Treat every listed medical rule as a hard limit, and when something in the medical notes is unclear, choose the safer option and say so in cautions.`;
 
 export const EXERCISE_INSTRUCTIONS = `You are an expert strength and conditioning coach writing one day's training session.
 ${SAFETY}
@@ -372,7 +372,7 @@ export interface DietContext {
   trip?: Trip;
 }
 
-const CONSTRAINT_TEXT: Record<string, string> = {
+export const CONSTRAINT_TEXT: Record<string, string> = {
   gluten_free: "gluten-free (no wheat, barley, rye, regular soy sauce, regular pasta or bread)",
   dairy_free: "dairy-free",
   nut_free: "no tree nuts",
