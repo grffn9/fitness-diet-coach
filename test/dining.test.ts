@@ -4,7 +4,14 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
-import type { Adapter, ChatMessage, GenerateInput, RunEvent } from "model-backends";
+import vm from "node:vm";
+import {
+  BackendError,
+  type Adapter,
+  type ChatMessage,
+  type GenerateInput,
+  type RunEvent,
+} from "model-backends";
 import type { Asker } from "../src/agents.ts";
 import { App, ImageBackendUnavailableError, ROOT, type AskOptions } from "../src/app.ts";
 import { AuthStore } from "../src/auth.ts";
@@ -302,8 +309,89 @@ test("recommendDining checks allergies, constraints, and alcohol limits and retr
   assert.deepEqual(record.recommendations.warnings, []);
   assert.equal(store.diningRecords.length, 1);
 
-  // Unfixed rule breaks stay visible as warnings after retry.
-  const stubborn = diningAsker(() =>
+  // Unresolved hard-rule violations (allergies, dietary constraints, alcohol limits) are excluded
+  // from the returned ranking after retry, keeping only safe items re-ranked sequentially.
+  const stubbornMixed = diningAsker(() => ({
+    meals: [
+      {
+        rank: 1,
+        name: "Peanut Noodles",
+        description: "Noodles with peanuts",
+        modifications: [],
+        ingredients: ["peanuts", "wheat noodles"],
+        calories: 500,
+        proteinG: 20,
+        carbsG: 60,
+        fatG: 18,
+        why: "Quick.",
+      },
+      {
+        rank: 2,
+        name: "Grilled Salmon & Greens",
+        description: "Wild salmon fillet with broccoli",
+        modifications: ["No butter"],
+        ingredients: ["200 g salmon", "150 g broccoli"],
+        calories: 520,
+        proteinG: 45,
+        carbsG: 14,
+        fatG: 28,
+        why: "Safe and high protein.",
+      },
+    ],
+    drinks: [
+      {
+        rank: 1,
+        name: "Craft IPA",
+        description: "Beer",
+        modifications: [],
+        ingredients: ["beer"],
+        calories: 210,
+        proteinG: 2,
+        carbsG: 18,
+        fatG: 0,
+        alcoholDrinks: 1,
+        why: "House favorite.",
+      },
+      {
+        rank: 2,
+        name: "Sparkling water with lime",
+        description: "Zero-proof",
+        modifications: [],
+        ingredients: ["sparkling water", "lime"],
+        calories: 0,
+        proteinG: 0,
+        carbsG: 0,
+        fatG: 0,
+        alcoholDrinks: 0,
+        why: "Zero alcohol.",
+      },
+    ],
+    notes: "Ask kitchen to use a clean pan.",
+  }));
+  const filtered = await recommendDining(
+    stubbornMixed.asker,
+    store,
+    parseDiningRequest(
+      { menuText: "Peanut Noodles, Grilled Salmon, Craft IPA, Sparkling water" },
+      TODAY,
+    ),
+    { now: () => NOW },
+  );
+  assert.deepEqual(
+    filtered.recommendations.meals.map((m) => ({ rank: m.rank, name: m.name })),
+    [{ rank: 1, name: "Grilled Salmon & Greens" }],
+  );
+  assert.deepEqual(
+    filtered.recommendations.drinks.map((d) => ({ rank: d.rank, name: d.name })),
+    [{ rank: 1, name: "Sparkling water with lime" }],
+  );
+  assert.ok(
+    filtered.recommendations.warnings.some((w) => /Excluded meal "Peanut Noodles"/i.test(w)),
+  );
+  assert.ok(filtered.recommendations.warnings.some((w) => /Excluded drink "Craft IPA"/i.test(w)));
+
+  // When every meal returned breaks a hard rule, meals ends up empty rather than recommending unsafe dishes.
+  const allUnsafe = diningAsker(() =>
     goodDiningResponse({
       meals: [
         {
@@ -321,14 +409,16 @@ test("recommendDining checks allergies, constraints, and alcohol limits and retr
       ],
     }),
   );
-  const warned = await recommendDining(
-    stubborn.asker,
+  const noneSafe = await recommendDining(
+    allUnsafe.asker,
     store,
     parseDiningRequest({ menuText: "Peanut Noodles" }, TODAY),
     { now: () => NOW },
   );
-  assert.ok(warned.recommendations.warnings.some((w) => /peanuts/i.test(w)));
-  assert.ok(warned.recommendations.meals[0]?.warnings.some((w) => /peanuts/i.test(w)));
+  assert.deepEqual(noneSafe.recommendations.meals, []);
+  assert.ok(
+    noneSafe.recommendations.warnings.some((w) => /Excluded meal "Peanut Noodles"/i.test(w)),
+  );
 });
 
 test("POST /api/dining accepts menu image when non-CLI image-capable backend is available", async () => {
@@ -776,4 +866,550 @@ test("Going Out to Eat UI has standalone controls, Travel link, and no innerHTML
   assert.match(js, /requiresMenuText/);
   assert.doesNotMatch(js, /innerHTML/);
   assert.equal(/\sstyle=/.test(html), false);
+});
+
+test("skips text-only API models and turns attachment rejection into paste-text prompt", async () => {
+  const deepseekConfig = writeTempConfig(`
+accounts:
+  sub: { label: Copilot CLI, kind: subscription }
+  ds: { label: DeepSeek, kind: api }
+backends:
+  - { id: copilot-cli, account: sub, adapter: copilot, model: m }
+  - { id: deepseek-flash, account: ds, adapter: openai, baseUrl: https://api.deepseek.com, apiKeyEnv: DS_KEY, model: deepseek-flash }
+`);
+  let called = false;
+  const dsApp = new App({
+    configFile: deepseekConfig,
+    dataDir: ":memory:",
+    env: { DS_KEY: "test-key" },
+    adapters: {
+      copilot: async function* () {
+        called = true;
+        yield { type: "text", text: "{}" };
+      },
+      openai: async function* () {
+        called = true;
+        yield { type: "text", text: "{}" };
+      },
+    },
+    hasCommand: () => true,
+  });
+  try {
+    assert.equal(dsApp.hasImageBackend(), false);
+    const store = new Store(":memory:");
+    store.saveProfile(profile());
+    await assert.rejects(
+      recommendDining(
+        dsApp,
+        store,
+        parseDiningRequest({ menuImage: `data:image/png;base64,${TINY_PNG_BASE64}` }, TODAY),
+        { now: () => NOW },
+      ),
+      ImageBackendUnavailableError,
+    );
+    assert.equal(called, false, "Text-only DeepSeek model must not be sent image attachments");
+  } finally {
+    dsApp.close();
+  }
+
+  // Custom OpenAI-compatible text-only model rejecting image_url returns 422 paste-text prompt.
+  const customTextOnlyConfig = writeTempConfig(`
+accounts:
+  local: { label: Local OpenAI, kind: api }
+backends:
+  - { id: local-llm, account: local, adapter: openai, baseUrl: https://local.test/v1, apiKeyEnv: LOCAL_KEY, model: custom-text-model }
+`);
+  const textOnlyApp = new App({
+    configFile: customTextOnlyConfig,
+    dataDir: ":memory:",
+    env: { LOCAL_KEY: "test-key" },
+    adapters: {
+      openai: async function* (_backend, input) {
+        if (input.attachments.length) {
+          throw new BackendError("bad_request", "This model does not support image_url inputs");
+        }
+        yield { type: "text", text: JSON.stringify(goodDiningResponse()) };
+        yield { type: "usage", inputTokens: 1, outputTokens: 1 };
+      },
+    },
+    hasCommand: () => true,
+  });
+  const auth = new AuthStore(":memory:");
+  const server = createServer({
+    app: textOnlyApp,
+    auth,
+    asker: textOnlyApp,
+    publicDir: path.join(ROOT, "public"),
+    now: () => NOW,
+    log: () => {},
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const reg = await fetch(`${base}/api/auth/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "textonly", password: "textonly-password-123" }),
+    });
+    const { token } = (await reg.json()) as { token: string };
+    await fetch(`${base}/api/profile`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        name: "T",
+        age: 29,
+        sex: "male",
+        heightCm: 176,
+        weightKg: 75,
+        goal: "general_health",
+        experience: "beginner",
+        trainingDays: [1, 3],
+        equipment: "bodyweight",
+      }),
+    });
+    const res = await fetch(`${base}/api/dining`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ menuImage: `data:image/png;base64,${TINY_PNG_BASE64}` }),
+    });
+    assert.equal(res.status, 422);
+    const body = (await res.json()) as { requiresMenuText: boolean; error: string };
+    assert.equal(body.requiresMenuText, true);
+    assert.match(body.error, /paste.*menu text/i);
+  } finally {
+    textOnlyApp.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+interface MockNode {
+  tagName?: string;
+  className: string;
+  hidden: boolean;
+  disabled: boolean;
+  checked: boolean;
+  value: string;
+  textContent: string;
+  dataset: Record<string, string>;
+  style: Record<string, string>;
+  attrs: Record<string, string>;
+  childNodes: MockNode[];
+  files?: Array<{ name: string; type: string; size: number }>;
+  focused?: boolean;
+  focus(): void;
+  reset(): void;
+  setAttribute(k: string, v: string): void;
+  addEventListener(): void;
+  append(...children: unknown[]): void;
+  replaceChildren(...children: unknown[]): void;
+  querySelectorAll(): MockNode[];
+  classList: { toggle(): void };
+}
+
+function makeMockNode(extra: Partial<MockNode> = {}): MockNode {
+  const node: MockNode = {
+    className: "",
+    hidden: false,
+    disabled: false,
+    checked: false,
+    value: "",
+    textContent: "",
+    dataset: {},
+    style: {},
+    attrs: {},
+    childNodes: [],
+    focus() {
+      this.focused = true;
+    },
+    reset() {
+      this.value = "";
+    },
+    setAttribute(k: string, v: string) {
+      this.attrs[k] = v;
+      if (k === "hidden") this.hidden = true;
+      if (k === "value") this.value = v;
+      if (k === "checked") this.checked = true;
+    },
+    addEventListener() {},
+    append(...children: unknown[]) {
+      for (const c of children) {
+        if (typeof c === "string") {
+          this.childNodes.push(makeMockNode({ textContent: c }));
+        } else if (c && typeof c === "object") {
+          this.childNodes.push(c as MockNode);
+        }
+      }
+    },
+    replaceChildren(...children: unknown[]) {
+      this.childNodes = [];
+      this.append(...children);
+    },
+    querySelectorAll() {
+      return [];
+    },
+    classList: { toggle() {} },
+    ...extra,
+  };
+  return node;
+}
+
+function nodeText(node: MockNode): string {
+  return [node.textContent, ...node.childNodes.map(nodeText)].filter(Boolean).join(" ");
+}
+
+function createUiHarness(
+  fetcher: (url: string, options: RequestInit) => Promise<{ status: number; body: unknown }>,
+) {
+  const source = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
+  const diningVenue = makeMockNode();
+  const diningMenuText = makeMockNode();
+  const diningForm = makeMockNode({
+    reset() {
+      diningVenue.value = "";
+      diningMenuText.value = "";
+    },
+  }) as MockNode & {
+    venue: MockNode;
+    menuText: MockNode;
+  };
+  diningForm.venue = diningVenue;
+  diningForm.menuText = diningMenuText;
+
+  const elements = new Map<string, MockNode>([
+    ["#loading", makeMockNode()],
+    ["#auth-view", makeMockNode({ hidden: true })],
+    ["#profile-view", makeMockNode({ hidden: true })],
+    ["#dashboard-view", makeMockNode({ hidden: true })],
+    ['[data-view="dashboard"]', makeMockNode()],
+    ['[data-view="profile"]', makeMockNode()],
+    ["#sign-out", makeMockNode()],
+    ["#user-badge", makeMockNode()],
+    ["#auth-title", makeMockNode()],
+    ["#auth-submit", makeMockNode()],
+    ["#auth-error", makeMockNode({ hidden: true })],
+    [
+      "#auth-form",
+      Object.assign(makeMockNode(), {
+        username: makeMockNode(),
+        password: Object.assign(makeMockNode(), { setAttribute() {} }),
+      }),
+    ],
+    ["#profile-form", Object.assign(makeMockNode(), { units: makeMockNode({ value: "metric" }) })],
+    ["#checkin-form", makeMockNode()],
+    ["#profile-errors", makeMockNode({ hidden: true })],
+    ["#checkin-msg", makeMockNode()],
+    ["#models-line", makeMockNode()],
+    ["#workout-card", makeMockNode()],
+    ["#meals-card", makeMockNode()],
+    ["#weight-chart", makeMockNode()],
+    ["#history", makeMockNode()],
+    ["#shopping-items", makeMockNode()],
+    ["#shopping-summary", makeMockNode()],
+    ["#shopping-status", makeMockNode()],
+    ["#shopping-range", makeMockNode()],
+    ["#build-shopping", makeMockNode()],
+    ["#travel-form", makeMockNode()],
+    ["#travel-active", makeMockNode({ hidden: true })],
+    ["#travel-msg", makeMockNode()],
+    ["#travel-summary", makeMockNode()],
+    ["#travel-banner", makeMockNode({ hidden: true })],
+    ["#travel-plan", makeMockNode()],
+    ["#greeting", makeMockNode()],
+    ["#split-line", makeMockNode()],
+    ["#clearance", makeMockNode({ hidden: true })],
+    ["#plan-status", makeMockNode()],
+    ["#build-plan", makeMockNode()],
+    ["#checkin-date", makeMockNode()],
+    ["#dining-form", diningForm],
+    ["#dining-menu-text", diningMenuText],
+    ["#dining-image", makeMockNode()],
+    ["#dining-image-name", makeMockNode()],
+    ["#dining-image-meta", makeMockNode({ hidden: true })],
+    ["#dining-status", makeMockNode()],
+    ["#dining-prompt", makeMockNode({ hidden: true })],
+    ["#dining-image-note", makeMockNode({ hidden: true })],
+    ["#dining-trip-pill", makeMockNode({ hidden: true })],
+    ["#dining-travel-toggle", makeMockNode({ hidden: true })],
+    ["#dining-link-travel", makeMockNode()],
+    ["#dining-link-travel-label", makeMockNode()],
+    ["#dining-macros", makeMockNode()],
+    ["#dining-eaten-slots", makeMockNode({ hidden: true })],
+    ["#dining-results", makeMockNode()],
+    ["#dining-history", makeMockNode()],
+    ["#dining-submit", makeMockNode()],
+  ]);
+
+  const NodeCtor = class {};
+  class MockFileReader {
+    result: string | null = null;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    readAsDataURL() {
+      this.result = `data:image/png;base64,${TINY_PNG_BASE64}`;
+      this.onload?.();
+    }
+  }
+
+  const context = vm.createContext({
+    URL,
+    Node: NodeCtor,
+    FileReader: MockFileReader,
+    window: {
+      location: { protocol: "http:" },
+      scrollTo() {},
+    },
+    document: {
+      querySelector: (selector: string) => elements.get(selector) ?? null,
+      querySelectorAll: () => [],
+      createElement: (tag: string) => {
+        const el = makeMockNode({ tagName: tag.toUpperCase() });
+        Object.setPrototypeOf(el, NodeCtor.prototype);
+        return el;
+      },
+      createTextNode: (text: string) => {
+        const el = makeMockNode({ textContent: text });
+        Object.setPrototypeOf(el, NodeCtor.prototype);
+        return el;
+      },
+    },
+    localStorage: {
+      getItem: () => null,
+      setItem() {},
+      removeItem() {},
+    },
+    setInterval: () => 1,
+    clearInterval() {},
+    fetch: async (url: string, options: RequestInit = {}) => {
+      const res = await fetcher(url, options);
+      return new Response(JSON.stringify(res.body), {
+        status: res.status,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  });
+
+  vm.runInContext(source.slice(0, source.lastIndexOf("start().catch")), context);
+  // Skip rendering unrelated workout/meal/checkin/weight/shopping widgets during dining tests.
+  vm.runInContext(
+    "renderWorkout = () => {}; renderMeals = () => {}; renderCheckIn = () => {}; renderWeight = () => {}; renderHistory = () => {}; renderShopping = () => {}; renderTravel = () => {};",
+    context,
+  );
+  return {
+    elements,
+    diningForm,
+    diningMenuText,
+    ctx: context as {
+      loadInitialView: () => Promise<void>;
+      signOutUser: () => Promise<void>;
+      readDiningImage: (event: {
+        target: { files: Array<{ name: string; type: string; size: number }> };
+      }) => void;
+      submitDining: (event: { preventDefault(): void }) => Promise<void>;
+      loadDining: () => Promise<void>;
+    },
+  };
+}
+
+test("UI clears rejected photo on paste-text fallback and succeeds on text resubmit", async () => {
+  const requests: { url: string; body: Record<string, unknown> }[] = [];
+  const harness = createUiHarness(async (url, options) => {
+    const body = options.body ? (JSON.parse(String(options.body)) as Record<string, unknown>) : {};
+    if (url === "/api/dining" && options.method === "POST") {
+      requests.push({ url, body });
+      if (body.menuImage) {
+        return {
+          status: 422,
+          body: {
+            error: "No image-capable backend. Paste the menu text instead.",
+            code: "MENU_TEXT_REQUIRED",
+            requiresMenuText: true,
+          },
+        };
+      }
+      return {
+        status: 200,
+        body: {
+          id: "rec-1",
+          date: TODAY,
+          createdAt: NOW.toISOString(),
+          venue: "Harbor Grill",
+          sourceType: "text",
+          menuSummary: "Grilled salmon",
+          remainingMacros: { calories: 1800, proteinG: 140, carbsG: 180, fatG: 60 },
+          maxDrinksToday: 0,
+          drinkingNote: "No alcohol",
+          recommendations: goodDiningResponse(),
+          model: "Copilot",
+        },
+      };
+    }
+    if (url === "/api/dining") {
+      return {
+        status: 200,
+        body: {
+          records: [],
+          trip: null,
+          imageCapable: false,
+          targets: { calories: 2200, proteinG: 150, carbsG: 220, fatG: 70 },
+          maxDrinksToday: 0,
+          drinkingNote: "No alcohol",
+          todayPlanMeals: [],
+        },
+      };
+    }
+    if (url === "/api/state") {
+      return {
+        status: 200,
+        body: {
+          profile: profile(),
+          today: TODAY,
+          tomorrow: "2026-12-02",
+          next: TODAY,
+          plans: {},
+          planning: [],
+          split: { label: "Full body", why: "" },
+          needsClearance: false,
+          targets: { calories: 2200, proteinG: 150, carbsG: 220, fatG: 70, why: [] },
+          trend: { points: [], kgPerWeek: null },
+          checkIns: [],
+          history: [],
+        },
+      };
+    }
+    return { status: 200, body: [] };
+  });
+
+  await harness.ctx.loadInitialView();
+  harness.ctx.readDiningImage({
+    target: { files: [{ name: "menu.png", type: "image/png", size: 128 }] },
+  });
+  assert.equal(harness.elements.get("#dining-image-meta")?.hidden, false);
+
+  await harness.ctx.submitDining({ preventDefault() {} });
+  assert.equal(requests.length, 1);
+  assert.ok(requests[0]?.body.menuImage);
+  assert.equal(harness.elements.get("#dining-prompt")?.hidden, false);
+  assert.match(harness.elements.get("#dining-prompt")?.textContent ?? "", /paste/i);
+  assert.equal(harness.diningMenuText.focused, true);
+  assert.equal(harness.elements.get("#dining-image-meta")?.hidden, true);
+  assert.equal(harness.elements.get("#dining-image")?.value, "");
+
+  // Pasting text and resubmitting sends text only (no menuImage) and succeeds.
+  harness.diningMenuText.value = "Grilled Salmon $22";
+  await harness.ctx.submitDining({ preventDefault() {} });
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1]?.body.menuImage, undefined);
+  assert.equal(requests[1]?.body.menuText, "Grilled Salmon $22");
+  assert.match(nodeText(harness.elements.get("#dining-results")!), /Grilled Salmon & Greens/);
+});
+
+test("UI discards delayed dining responses from an earlier user session after sign-out", async () => {
+  const aliceSubmit = Promise.withResolvers<{ status: number; body: unknown }>();
+  const aliceReload = Promise.withResolvers<{ status: number; body: unknown }>();
+  let currentAccount = "alice";
+
+  const harness = createUiHarness(async (url, options) => {
+    if (url === "/api/auth/logout") return { status: 200, body: { ok: true } };
+    if (url === "/api/state") {
+      return {
+        status: 200,
+        body: {
+          user: { id: currentAccount, username: currentAccount },
+          profile: profile({ name: currentAccount }),
+          today: TODAY,
+          tomorrow: "2026-12-02",
+          next: TODAY,
+          plans: {},
+          planning: [],
+          split: { label: "Full body", why: "" },
+          needsClearance: false,
+          targets: { calories: 2200, proteinG: 150, carbsG: 220, fatG: 70, why: [] },
+          trend: { points: [], kgPerWeek: null },
+          checkIns: [],
+          history: [],
+        },
+      };
+    }
+    if (url === "/api/dining" && options.method === "POST") {
+      return aliceSubmit.promise;
+    }
+    if (url === "/api/dining") {
+      if (currentAccount === "alice") return aliceReload.promise;
+      return {
+        status: 200,
+        body: {
+          records: [],
+          trip: null,
+          imageCapable: true,
+          targets: { calories: 2000, proteinG: 140, carbsG: 200, fatG: 65 },
+          maxDrinksToday: 1,
+          drinkingNote: "Up to 1 drink",
+          todayPlanMeals: [],
+        },
+      };
+    }
+    return { status: 200, body: [] };
+  });
+
+  await harness.ctx.loadInitialView();
+  harness.diningMenuText.value = "Alice Secret Menu";
+  const pendingAliceSubmit = harness.ctx.submitDining({ preventDefault() {} });
+  const pendingAliceLoad = harness.ctx.loadDining();
+
+  // Alice signs out and Bob signs in before Alice's dining responses arrive.
+  await harness.ctx.signOutUser();
+  currentAccount = "bob";
+  await harness.ctx.loadInitialView();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  aliceSubmit.resolve({
+    status: 200,
+    body: {
+      id: "alice-rec",
+      date: TODAY,
+      createdAt: NOW.toISOString(),
+      venue: "Alice Secret Bistro",
+      sourceType: "text",
+      menuSummary: "Alice Secret Menu",
+      remainingMacros: { calories: 2200, proteinG: 150, carbsG: 220, fatG: 70 },
+      maxDrinksToday: 0,
+      drinkingNote: "No alcohol",
+      recommendations: goodDiningResponse(),
+      model: "Fake",
+    },
+  });
+  aliceReload.resolve({
+    status: 200,
+    body: {
+      records: [
+        {
+          id: "alice-rec",
+          date: TODAY,
+          createdAt: NOW.toISOString(),
+          venue: "Alice Secret Bistro",
+          sourceType: "text",
+          menuSummary: "Alice Secret Menu",
+          remainingMacros: { calories: 2200, proteinG: 150, carbsG: 220, fatG: 70 },
+          maxDrinksToday: 0,
+          drinkingNote: "No alcohol",
+          recommendations: goodDiningResponse(),
+          model: "Fake",
+        },
+      ],
+      trip: null,
+      imageCapable: true,
+      targets: { calories: 2200, proteinG: 150, carbsG: 220, fatG: 70 },
+      maxDrinksToday: 0,
+      drinkingNote: "No alcohol",
+      todayPlanMeals: [],
+    },
+  });
+
+  await pendingAliceSubmit;
+  await pendingAliceLoad;
+
+  assert.equal(harness.elements.get("#dining-submit")?.disabled, false);
+  assert.doesNotMatch(nodeText(harness.elements.get("#dining-results")!), /Alice Secret Bistro/);
+  assert.doesNotMatch(nodeText(harness.elements.get("#dining-history")!), /Alice Secret Bistro/);
+  assert.equal(harness.elements.get("#dining-status")?.textContent, "");
 });
