@@ -7,13 +7,23 @@ import { after, test } from "node:test";
 import vm from "node:vm";
 import {
   BackendError,
+  CLI_ADAPTERS,
   type Adapter,
+  type Backend,
   type ChatMessage,
   type GenerateInput,
   type RunEvent,
 } from "model-backends";
 import type { Asker } from "../src/agents.ts";
-import { App, ImageBackendUnavailableError, ROOT, type AskOptions } from "../src/app.ts";
+import {
+  App,
+  backendAcceptsImages,
+  ImageBackendUnavailableError,
+  isInvalidImageError,
+  isTextOnlyRejection,
+  ROOT,
+  type AskOptions,
+} from "../src/app.ts";
 import { AuthStore } from "../src/auth.ts";
 import {
   computeDiningContext,
@@ -961,6 +971,8 @@ test("Going Out to Eat UI has standalone controls, Travel link, and no innerHTML
 });
 
 test("skips text-only API models and turns attachment rejection into paste-text prompt", async () => {
+  // Only CLI backends are skipped upfront. A text-only API model (DeepSeek) is tried and its
+  // rejection of the image becomes the paste-menu-text prompt; the CLI backend never gets the image.
   const deepseekConfig = writeTempConfig(`
 accounts:
   sub: { label: Copilot CLI, kind: subscription }
@@ -969,25 +981,32 @@ backends:
   - { id: copilot-cli, account: sub, adapter: copilot, model: m }
   - { id: deepseek-flash, account: ds, adapter: openai, baseUrl: https://api.deepseek.com, apiKeyEnv: DS_KEY, model: deepseek-flash }
 `);
-  let called = false;
+  let cliCalled = false;
+  let deepseekImageCalls = 0;
   const dsApp = new App({
     configFile: deepseekConfig,
     dataDir: ":memory:",
     env: { DS_KEY: "test-key" },
     adapters: {
       copilot: async function* () {
-        called = true;
+        cliCalled = true;
         yield { type: "text", text: "{}" };
       },
-      openai: async function* () {
-        called = true;
+      openai: async function* (_backend, input) {
+        if (input.attachments.length) {
+          deepseekImageCalls++;
+          throw new BackendError(
+            "bad_request",
+            "Failed to deserialize the JSON body into the target type: messages[0]: unknown variant `image_url`, expected `text`",
+          );
+        }
         yield { type: "text", text: "{}" };
       },
     },
     hasCommand: () => true,
   });
   try {
-    assert.equal(dsApp.hasImageBackend(), false);
+    assert.equal(dsApp.hasImageBackend(), true, "a non-CLI backend is not judged by its name");
     const store = new Store(":memory:");
     store.saveProfile(profile());
     await assert.rejects(
@@ -999,7 +1018,9 @@ backends:
       ),
       ImageBackendUnavailableError,
     );
-    assert.equal(called, false, "Text-only DeepSeek model must not be sent image attachments");
+    assert.equal(cliCalled, false, "CLI backends must never be sent image attachments");
+    assert.equal(deepseekImageCalls, 1);
+    assert.equal(store.diningRecords.length, 0);
   } finally {
     dsApp.close();
   }
@@ -1692,4 +1713,376 @@ test("UI clears prior photo immediately when selecting a replacement and ignores
   await harness.ctx.submitDining({ preventDefault() {} });
   assert.equal(submittedImages.length, 1);
   assert.equal(submittedImages[0]?.name, "photoC.png");
+});
+
+test("backendAcceptsImages skips only CLI backends and never judges a model by a text-* name", () => {
+  const base = { account: "a", label: "x", price: { input: 0, output: 0 } };
+  assert.equal(
+    backendAcceptsImages({
+      ...base,
+      id: "v",
+      adapter: "openai",
+      model: "text-vision-1",
+    } as Backend),
+    true,
+  );
+  assert.equal(
+    backendAcceptsImages({
+      ...base,
+      id: "t",
+      adapter: "openai",
+      model: "text-davinci-003",
+    } as Backend),
+    true,
+  );
+  assert.equal(
+    backendAcceptsImages({
+      ...base,
+      id: "d",
+      adapter: "openai",
+      model: "deepseek-chat",
+    } as Backend),
+    true,
+  );
+  for (const adapter of CLI_ADAPTERS) {
+    assert.equal(
+      backendAcceptsImages({ ...base, id: adapter, adapter, model: "m" } as Backend),
+      false,
+      `${adapter} is a CLI adapter and must be skipped upfront`,
+    );
+  }
+});
+
+test("text-only rejections and corrupt-image errors are told apart", () => {
+  for (const message of [
+    "This model only accepts text",
+    "This model does not support image_url inputs",
+    "Image inputs are not supported by this model",
+    "messages[0]: unknown variant `image_url`, expected `text`",
+    "llama3 is not a vision model",
+    "Copilot CLI cannot read attachments",
+  ]) {
+    assert.equal(isTextOnlyRejection(message), true, message);
+    assert.equal(isInvalidImageError(message), false, message);
+  }
+  for (const message of [
+    "Invalid image_url: corrupt image",
+    "Could not process image: the data is malformed",
+    "Invalid base64 image data",
+    "Failed to decode image",
+  ]) {
+    assert.equal(isTextOnlyRejection(message), false, message);
+    assert.equal(isInvalidImageError(message), true, message);
+  }
+  for (const message of ["Prompt exceeds maximum context length", "Rate limit reached"]) {
+    assert.equal(isTextOnlyRejection(message), false, message);
+    assert.equal(isInvalidImageError(message), false, message);
+  }
+});
+
+async function startDiningServer(
+  yaml: string,
+  adapters: Record<string, Adapter>,
+  env: Record<string, string> = { LOCAL_KEY: "test-key" },
+) {
+  const app = new App({
+    configFile: writeTempConfig(yaml),
+    dataDir: ":memory:",
+    env,
+    adapters,
+    hasCommand: () => true,
+  });
+  const server = createServer({
+    app,
+    auth: new AuthStore(":memory:"),
+    asker: app,
+    publicDir: path.join(ROOT, "public"),
+    now: () => NOW,
+    log: () => {},
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const reg = await fetch(`${base}/api/auth/register`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username: "diner", password: "diner-password-123" }),
+  });
+  const { token } = (await reg.json()) as { token: string };
+  const headers = { "content-type": "application/json", authorization: `Bearer ${token}` };
+  const put = await fetch(`${base}/api/profile`, {
+    method: "PUT",
+    headers,
+    body: JSON.stringify({
+      name: "D",
+      age: 33,
+      sex: "female",
+      heightCm: 168,
+      weightKg: 64,
+      goal: "general_health",
+      experience: "intermediate",
+      trainingDays: [1, 3, 5],
+      equipment: "full_gym",
+    }),
+  });
+  assert.equal(put.status, 200);
+  return {
+    app,
+    postImage: () =>
+      fetch(`${base}/api/dining`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          menuImage: { name: "menu.png", mime: "image/png", data: TINY_PNG_BASE64 },
+        }),
+      }),
+    close: async () => {
+      app.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+test("a text-* named vision backend gets the photo; text-only refusals are 422 and corrupt images 400", async () => {
+  let mode: "ok" | "text-only" | "corrupt" = "ok";
+  const sent: number[] = [];
+  const srv = await startDiningServer(
+    `
+accounts:
+  local: { label: Local Vision, kind: api }
+backends:
+  - { id: text-vision, account: local, adapter: openai, baseUrl: https://local.test/v1, apiKeyEnv: LOCAL_KEY, model: text-vision-alias }
+`,
+    {
+      openai: async function* (_backend, input) {
+        sent.push(input.attachments.length);
+        if (mode === "text-only")
+          throw new BackendError("bad_request", "This model only accepts text");
+        if (mode === "corrupt") {
+          throw new BackendError("bad_request", "Invalid image_url: corrupt image");
+        }
+        yield { type: "text", text: JSON.stringify(goodDiningResponse()) };
+        yield { type: "usage", inputTokens: 1, outputTokens: 1 };
+      },
+    },
+  );
+  try {
+    assert.equal(srv.app.hasImageBackend(), true);
+    const ok = await srv.postImage();
+    assert.equal(ok.status, 200);
+    assert.equal(((await ok.json()) as DiningRecord).sourceType, "image");
+    assert.deepEqual(sent, [1], "the text-* named backend must receive the photo");
+
+    mode = "text-only";
+    const textOnly = await srv.postImage();
+    assert.equal(textOnly.status, 422);
+    const textOnlyBody = (await textOnly.json()) as {
+      code: string;
+      requiresMenuText: boolean;
+      error: string;
+    };
+    assert.equal(textOnlyBody.code, "MENU_TEXT_REQUIRED");
+    assert.equal(textOnlyBody.requiresMenuText, true);
+    assert.match(textOnlyBody.error, /paste.*menu text/i);
+
+    mode = "corrupt";
+    const corrupt = await srv.postImage();
+    assert.equal(corrupt.status, 400);
+    const corruptBody = (await corrupt.json()) as {
+      code?: string;
+      requiresMenuText?: boolean;
+      error: string;
+    };
+    assert.notEqual(corruptBody.code, "MENU_TEXT_REQUIRED");
+    assert.equal(corruptBody.requiresMenuText, undefined);
+    assert.match(corruptBody.error, /corrupt image/i);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("a corrupt-image error outranks a later backend's text-only refusal", async () => {
+  const srv = await startDiningServer(
+    `
+accounts:
+  local: { label: Local, kind: api }
+  other: { label: Other, kind: api }
+backends:
+  - { id: vision, account: local, adapter: vision, baseUrl: https://local.test/v1, apiKeyEnv: LOCAL_KEY, model: v }
+  - { id: text, account: other, adapter: text, baseUrl: https://other.test/v1, apiKeyEnv: LOCAL_KEY, model: t }
+`,
+    {
+      vision: async function* () {
+        yield* [];
+        throw new BackendError("bad_request", "Invalid image_url: corrupt image");
+      },
+      text: async function* () {
+        yield* [];
+        throw new BackendError("bad_request", "This model only accepts text");
+      },
+    },
+  );
+  try {
+    const res = await srv.postImage();
+    assert.equal(res.status, 400);
+    const body = (await res.json()) as { requiresMenuText?: boolean; error: string };
+    assert.equal(body.requiresMenuText, undefined);
+    assert.match(body.error, /corrupt image/i);
+  } finally {
+    await srv.close();
+  }
+});
+
+function uiStateBody() {
+  return {
+    profile: profile(),
+    today: TODAY,
+    tomorrow: "2026-12-02",
+    next: TODAY,
+    plans: {},
+    planning: [],
+    split: { label: "Full body", why: "" },
+    needsClearance: false,
+    targets: { calories: 2200, proteinG: 150, carbsG: 220, fatG: 70, why: [] },
+    trend: { points: [], kgPerWeek: null },
+    checkIns: [],
+    history: [],
+  };
+}
+
+function uiDiningBody(records: unknown[] = []) {
+  return {
+    records,
+    trip: null,
+    imageCapable: true,
+    targets: { calories: 2200, proteinG: 150, carbsG: 220, fatG: 70 },
+    maxDrinksToday: 0,
+    drinkingNote: "No alcohol",
+    todayPlanMeals: [],
+  };
+}
+
+function uiRecord(id: string, venue: string) {
+  return {
+    id,
+    date: TODAY,
+    createdAt: NOW.toISOString(),
+    venue,
+    sourceType: "text",
+    menuSummary: "Grilled salmon",
+    remainingMacros: { calories: 2200, proteinG: 150, carbsG: 220, fatG: 70 },
+    maxDrinksToday: 0,
+    drinkingNote: "No alcohol",
+    recommendations: goodDiningResponse(),
+    model: "Fake",
+  };
+}
+
+test("UI shows a saved recommendation even when the history refresh after POST fails", async () => {
+  let posted = false;
+  const harness = createUiHarness(async (url, options) => {
+    if (url === "/api/state") return { status: 200, body: uiStateBody() };
+    if (url === "/api/dining" && options.method === "POST") {
+      posted = true;
+      return { status: 200, body: uiRecord("rec-saved", "Saved Bistro") };
+    }
+    if (url === "/api/dining") {
+      if (posted) return { status: 503, body: { error: "History is temporarily unavailable" } };
+      return { status: 200, body: uiDiningBody() };
+    }
+    return { status: 200, body: [] };
+  });
+
+  await harness.ctx.loadInitialView();
+  harness.diningMenuText.value = "Grilled Salmon $22";
+  await harness.ctx.submitDining({ preventDefault() {} });
+
+  assert.equal(posted, true);
+  const status = harness.elements.get("#dining-status")!;
+  assert.equal(status.textContent, "Recommendations ready.");
+  assert.doesNotMatch(status.textContent, /Couldn't get recommendations/);
+  assert.match(nodeText(harness.elements.get("#dining-results")!), /Grilled Salmon & Greens/);
+  assert.match(nodeText(harness.elements.get("#dining-history")!), /Saved Bistro/);
+  assert.equal(harness.elements.get("#dining-submit")?.disabled, false);
+});
+
+test("UI keeps a photo selected after submission when the earlier photo gets 422 MENU_TEXT_REQUIRED", async () => {
+  const pendingPost = Promise.withResolvers<{ status: number; body: unknown }>();
+  let postResponse = pendingPost.promise;
+  const submitted: Array<{ name: string } | undefined> = [];
+  const harness = createUiHarness(async (url, options) => {
+    const body = options.body ? (JSON.parse(String(options.body)) as Record<string, unknown>) : {};
+    if (url === "/api/state") return { status: 200, body: uiStateBody() };
+    if (url === "/api/dining" && options.method === "POST") {
+      submitted.push(body.menuImage as { name: string } | undefined);
+      return postResponse;
+    }
+    if (url === "/api/dining") return { status: 200, body: uiDiningBody() };
+    return { status: 200, body: [] };
+  });
+
+  await harness.ctx.loadInitialView();
+  harness.ctx.readDiningImage({
+    target: { files: [{ name: "photoA.png", type: "image/png", size: 128 }] },
+  });
+  const submitting = harness.ctx.submitDining({ preventDefault() {} });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(submitted[0]?.name, "photoA.png");
+
+  // The user picks photo B while photo A's request is still running.
+  harness.ctx.readDiningImage({
+    target: { files: [{ name: "photoB.png", type: "image/png", size: 256 }] },
+  });
+  harness.elements.get("#dining-image")!.value = "C:\\fakepath\\photoB.png";
+  pendingPost.resolve({
+    status: 422,
+    body: {
+      error: "No image-capable model backend is available. Paste the menu text instead.",
+      code: "MENU_TEXT_REQUIRED",
+      requiresMenuText: true,
+    },
+  });
+  await submitting;
+
+  // Photo B stays selected; the paste-text prompt still shows and the text box gets focus.
+  assert.equal(harness.elements.get("#dining-image")?.value, "C:\\fakepath\\photoB.png");
+  assert.equal(harness.elements.get("#dining-image-meta")?.hidden, false);
+  assert.match(harness.elements.get("#dining-image-name")?.textContent ?? "", /photoB\.png/);
+  assert.equal(harness.elements.get("#dining-prompt")?.hidden, false);
+  assert.equal(harness.diningMenuText.focused, true);
+
+  // Submitting again sends photo B, not nothing.
+  postResponse = Promise.resolve({
+    status: 200,
+    body: { ...uiRecord("rec-b", "Photo B Grill"), sourceType: "image" },
+  });
+  await harness.ctx.submitDining({ preventDefault() {} });
+  assert.equal(submitted[1]?.name, "photoB.png");
+  assert.match(nodeText(harness.elements.get("#dining-results")!), /Grilled Salmon & Greens/);
+});
+
+test("UI clears the submitted photo on 422 MENU_TEXT_REQUIRED when it is still the selected one", async () => {
+  const harness = createUiHarness(async (url, options) => {
+    if (url === "/api/state") return { status: 200, body: uiStateBody() };
+    if (url === "/api/dining" && options.method === "POST") {
+      return {
+        status: 422,
+        body: {
+          error: "Paste the menu text instead.",
+          code: "MENU_TEXT_REQUIRED",
+          requiresMenuText: true,
+        },
+      };
+    }
+    if (url === "/api/dining") return { status: 200, body: uiDiningBody() };
+    return { status: 200, body: [] };
+  });
+  await harness.ctx.loadInitialView();
+  harness.ctx.readDiningImage({
+    target: { files: [{ name: "photoA.png", type: "image/png", size: 128 }] },
+  });
+  harness.elements.get("#dining-image")!.value = "C:\\fakepath\\photoA.png";
+  await harness.ctx.submitDining({ preventDefault() {} });
+  assert.equal(harness.elements.get("#dining-image")?.value, "");
+  assert.equal(harness.elements.get("#dining-image-meta")?.hidden, true);
+  assert.equal(harness.diningMenuText.focused, true);
 });
