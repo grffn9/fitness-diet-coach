@@ -14,12 +14,19 @@
     "test": "node --test \"test/**/*.test.ts\"",
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "mobile:sync": "cap sync",
+    "mobile:android": "cap sync android",
+    "mobile:ios": "cap sync ios"
   },
   "dependencies": {
     "model-backends": "github:grffn9/model-backends#v0.1.1"
   },
   "devDependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/cli": "^9.2.0",
+    "@capacitor/core": "^9.2.0",
+    "@capacitor/ios": "^9.2.0",
     "@eslint/js": "10.0.1",
     "@types/node": "26.6.6",
     "eslint": "10.15.0",

@@ -1,0 +1,15 @@
+{
+  "appId": "com.fitnessdietcoach.app",
+  "appName": "Daily coach",
+  "webDir": "public",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  },
+  "ios": {
+    "contentInset": "automatic"
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}
