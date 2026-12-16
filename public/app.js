@@ -30,7 +30,10 @@ const CONSTRAINTS = {
   kosher: "Kosher",
 };
 const SERVER_URL_KEY = "fdc_server_url";
-const SESSION_TOKEN_KEY = "fdc_session_token";
+// Switching servers reloads the bundle. Pending requests and their responses stay
+// bound to the server (and storage key) this document started with.
+const serverUrl = getServerUrl();
+const tokenKey = serverUrl ? `fdc_session_token:${serverUrl}` : "";
 const KG_PER_LB = 0.45359237;
 const CM_PER_IN = 2.54;
 
@@ -81,7 +84,7 @@ function isNativeShell() {
   const cap = window.Capacitor;
   if (cap && typeof cap.isNativePlatform === "function" && cap.isNativePlatform()) return true;
   const proto = window.location?.protocol ?? "";
-  return proto === "capacitor:" || proto === "ionic:" || proto === "file:";
+  return proto === "capacitor:" || proto === "ionic:";
 }
 
 function normalizeServerUrl(raw) {
@@ -100,19 +103,16 @@ function normalizeServerUrl(raw) {
 }
 
 function getServerUrl() {
-  const saved = readStorage(SERVER_URL_KEY);
-  const configured = saved || window.__FDC_SERVER_URL__ || "";
-  if (!configured) return "";
+  if (!isNativeShell()) return "";
   try {
-    return normalizeServerUrl(configured);
+    return normalizeServerUrl(readStorage(SERVER_URL_KEY) || window.__FDC_SERVER_URL__);
   } catch {
     return "";
   }
 }
 
 function resolveApiUrl(path) {
-  const base = getServerUrl();
-  return base ? `${base}${path}` : path;
+  return `${serverUrl}${path}`;
 }
 
 function showServerStatus(message, isError = false) {
@@ -128,40 +128,50 @@ function showServerStatus(message, isError = false) {
 }
 
 function syncServerUi() {
-  const current = getServerUrl();
+  const native = isNativeShell();
   const form = $("#server-form");
-  if (form) form.serverUrl.value = current;
+  if (form) form.serverUrl.value = serverUrl;
   const badge = $("#server-mode-badge");
-  if (badge) badge.textContent = current ? "Custom server" : "Same origin";
+  if (badge) badge.textContent = serverUrl ? "Configured" : "Not configured";
   const btn = $("#server-settings-btn");
-  if (btn) btn.textContent = current ? "Server (custom)" : "Server";
+  if (btn) {
+    btn.hidden = !native;
+    btn.textContent = serverUrl ? "Server (custom)" : "Server";
+  }
+  if (!native) {
+    const panel = $("#server-panel");
+    if (panel) panel.hidden = true;
+  }
 }
 
 function toggleServerPanel(open) {
   const panel = $("#server-panel");
   if (!panel) return;
+  if (open && !isNativeShell()) return;
   panel.hidden = !open;
   $("#server-settings-btn")?.classList.toggle("active", open);
   if (open) syncServerUi();
 }
 
 async function api(method, url, body) {
-  const serverUrl = getServerUrl();
   const headers = {};
   if (body) headers["content-type"] = "application/json";
-  const token = serverUrl ? readStorage(SESSION_TOKEN_KEY) : "";
+  const token = tokenKey ? readStorage(tokenKey) : "";
   if (token) headers.authorization = `Bearer ${token}`;
   const options = {
     method,
     headers,
     body: body ? JSON.stringify(body) : undefined,
   };
-  if (serverUrl) options.credentials = "include";
+  if (serverUrl) {
+    options.credentials = "omit";
+    options.redirect = "error";
+  }
   const res = await fetch(resolveApiUrl(url), options);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401 && url !== "/api/auth/login" && url !== "/api/auth/register") {
-      if (serverUrl) writeStorage(SESSION_TOKEN_KEY, "");
+      if (tokenKey && readStorage(tokenKey) === token) writeStorage(tokenKey, "");
       resetUserState();
       show("auth");
       showAuthError(data.error || "Please sign in to continue.");
@@ -278,7 +288,7 @@ async function submitAuth(event) {
       password: f.password.value,
     });
     f.password.value = "";
-    if (getServerUrl() && data.token) writeStorage(SESSION_TOKEN_KEY, data.token);
+    if (tokenKey && data.token) writeStorage(tokenKey, data.token);
     currentUser = data.user ?? null;
     await loadInitialView();
   } catch (error) {
@@ -294,7 +304,7 @@ async function signOutUser() {
   } catch {
     // Clear client state even if session already expired.
   }
-  writeStorage(SESSION_TOKEN_KEY, "");
+  if (tokenKey) writeStorage(tokenKey, "");
   resetUserState();
   setAuthMode("login");
   show("auth");
@@ -923,11 +933,10 @@ async function loadInitialView() {
 }
 
 async function initializeSession() {
-  if (isNativeShell() && !getServerUrl()) {
+  if (isNativeShell() && !serverUrl) {
+    $("#loading").hidden = true;
     toggleServerPanel(true);
     showServerStatus("Enter your coach server URL to connect.");
-    setAuthMode("login");
-    show("auth");
     return;
   }
 
@@ -940,12 +949,9 @@ async function initializeSession() {
     }
     currentUser = session.user ?? null;
   } catch (error) {
-    if (error.status === undefined) {
+    if (serverUrl && error.status === undefined) {
       toggleServerPanel(true);
-      showServerStatus(
-        `Couldn't reach server${getServerUrl() ? ` at ${getServerUrl()}` : ""}: ${error.message}`,
-        true,
-      );
+      showServerStatus(`Couldn't reach server at ${serverUrl}: ${error.message}`, true);
       setAuthMode("login");
       show("auth");
       return;
@@ -956,8 +962,15 @@ async function initializeSession() {
   await loadInitialView();
 }
 
+function selectServer(url) {
+  writeStorage(SERVER_URL_KEY, url);
+  if (readStorage(SERVER_URL_KEY) === url) window.location.reload();
+  else showServerStatus("The app could not save the server URL on this device.", true);
+}
+
 async function saveServerConfig(event) {
   event.preventDefault();
+  if (!isNativeShell()) return;
   const f = $("#server-form");
   const saveBtn = $("#server-save");
   showServerStatus("");
@@ -969,32 +982,23 @@ async function saveServerConfig(event) {
     return;
   }
   if (!normalized) {
-    writeStorage(SERVER_URL_KEY, "");
-    writeStorage(SESSION_TOKEN_KEY, "");
-    resetUserState();
-    syncServerUi();
-    toggleServerPanel(false);
-    await initializeSession();
+    selectServer("");
     return;
   }
   saveBtn.disabled = true;
+  $("#server-reset").disabled = true;
   try {
-    const res = await fetch(`${normalized}/api/health`, { credentials: "include" });
+    const res = await fetch(`${normalized}/api/health`, { credentials: "omit", redirect: "error" });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.ok) {
       throw new Error(data.error || `Health check returned ${res.status}`);
     }
-    writeStorage(SERVER_URL_KEY, normalized);
-    writeStorage(SESSION_TOKEN_KEY, "");
-    resetUserState();
-    syncServerUi();
-    showServerStatus(`Connected to ${normalized}`);
-    toggleServerPanel(false);
-    await initializeSession();
+    selectServer(normalized);
   } catch (error) {
     showServerStatus(`Couldn't connect to ${normalized}: ${error.message}`, true);
   } finally {
     saveBtn.disabled = false;
+    $("#server-reset").disabled = false;
   }
 }
 
@@ -1005,14 +1009,7 @@ async function start() {
   });
   $("#server-close").addEventListener("click", () => toggleServerPanel(false));
   $("#server-form").addEventListener("submit", saveServerConfig);
-  $("#server-reset").addEventListener("click", async () => {
-    writeStorage(SERVER_URL_KEY, "");
-    writeStorage(SESSION_TOKEN_KEY, "");
-    resetUserState();
-    syncServerUi();
-    showServerStatus("Reset to same-origin browser mode.");
-    await initializeSession();
-  });
+  $("#server-reset").addEventListener("click", () => selectServer(""));
   $("#auth-form").addEventListener("submit", submitAuth);
   document
     .querySelectorAll(".auth-tabs [data-auth-mode]")

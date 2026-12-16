@@ -26,7 +26,7 @@
         <span id="user-badge" class="user-badge muted small" hidden></span>
         <button type="button" class="link" data-view="dashboard" hidden>Dashboard</button>
         <button type="button" class="link" data-view="profile" hidden>Profile</button>
-        <button type="button" id="server-settings-btn" class="link">Server</button>
+        <button type="button" id="server-settings-btn" class="link" hidden>Server</button>
         <button type="button" id="sign-out" class="link" hidden>Sign out</button>
       </nav>
     </header>
@@ -34,18 +34,18 @@
     <main>
       <p id="loading" class="muted center">Loading…</p>
 
-      <!-- Server URL configuration (for sideloaded mobile builds or custom server) -->
+      <!-- Server URL configuration for sideloaded builds -->
       <section id="server-panel" class="card server-panel" hidden>
         <div class="card-head">
           <div>
             <p class="eyebrow">Connection</p>
             <h2>Server URL</h2>
           </div>
-          <span id="server-mode-badge" class="pill">Same origin</span>
+          <span id="server-mode-badge" class="pill">Not configured</span>
         </div>
         <p class="muted small">
-          Leave blank in a normal browser to use this server. For a sideloaded phone app, enter your
-          server URL (for example http://192.168.1.50:4317 or https://coach.example.com).
+          Enter your fitness-diet-coach server URL (for example http://192.168.1.50:4317 or
+          https://coach.example.com).
         </p>
         <form id="server-form" novalidate>
           <label>
@@ -61,7 +61,7 @@
           <p id="server-status" class="muted small" role="status" hidden></p>
           <div class="server-actions">
             <button type="submit" id="server-save" class="primary">Save server</button>
-            <button type="button" id="server-reset">Use same origin</button>
+            <button type="button" id="server-reset">Clear server</button>
             <button type="button" id="server-close" class="link">Close</button>
           </div>
         </form>

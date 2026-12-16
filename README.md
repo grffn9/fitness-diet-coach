@@ -100,8 +100,8 @@ The web UI in `public/` includes a responsive mobile layout and PWA manifest (`p
 
    By default the server allows CORS requests from Capacitor mobile origins (`capacitor://localhost`, `ionic://localhost`, `https://localhost`, `http://localhost`). Set `CORS_ORIGINS` in `.env` if you need extra origins.
 
-2. In a normal browser, leave the **Server** panel empty to use same-origin requests.
-3. In a sideloaded Capacitor app, tap **Server** (opened automatically on first launch), enter your server URL (such as `http://192.168.1.50:4317` or `https://coach.example.com`), and tap **Save server**. The app verifies `/api/health` and then signs in against that server.
+2. In a normal browser, the app uses same-origin requests automatically.
+3. In a sideloaded Capacitor app, tap **Server** (opened automatically on first launch), enter your server URL (such as `http://192.168.1.50:4317` or `https://coach.example.com`), and tap **Save server**. After checking `/api/health`, the app reloads and prompts you to sign in if needed. Each server URL has its own saved session. Use **Sign out** to end the session on the selected server.
 
 #### Sync the web bundle
 

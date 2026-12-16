@@ -80,7 +80,8 @@ test("PWA manifest, icons, mobile viewport metadata, and responsive CSS are vali
   assert.match(html, /<link\s+rel="apple-touch-icon"/);
   assert.equal(/\sstyle=/.test(html), false);
 
-  assert.match(html, /id="server-panel"/);
+  assert.match(html, /id="server-settings-btn"[^>]*hidden/);
+  assert.match(html, /id="server-panel"[^>]*hidden/);
   assert.match(html, /id="server-form"/);
   assert.match(html, /name="serverUrl"/);
 
@@ -91,66 +92,130 @@ test("PWA manifest, icons, mobile viewport metadata, and responsive CSS are vali
   assert.match(css, /env\(safe-area-inset-/);
 });
 
-test("app.js preserves same-origin defaults and supports configurable server URL", async () => {
-  const appSource = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
-  assert.equal(appSource.includes("innerHTML"), false);
-  assert.match(appSource, /normalizeServerUrl/);
-  assert.match(appSource, /resolveApiUrl/);
+type ClientRequest = { url: string; options: RequestInit };
 
-  // Evaluate pure URL helpers from app.js in an isolated VM without running start().
-  const helperSlice = appSource.slice(
-    appSource.indexOf("const SERVER_URL_KEY"),
-    appSource.indexOf("function showServerStatus"),
-  );
-  const storage = new Map<string, string>();
+function loadClient(
+  storage: Map<string, string>,
+  native: boolean,
+  respond: (url: string) => Promise<unknown> = async () => ({ ok: true }),
+) {
+  const source = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
+  assert.equal(source.includes("innerHTML"), false);
+  const serverButton = { hidden: true, classList: { toggle() {} } };
+  const serverPanel = { hidden: true };
+  const serverForm = { serverUrl: { value: "" } };
+  const elements = new Map<string, object>([
+    ["#server-settings-btn", serverButton],
+    ["#server-panel", serverPanel],
+    ["#server-form", serverForm],
+    ["#server-status", {}],
+    ["#server-save", {}],
+    ["#server-reset", {}],
+    ["#auth-form", { username: { value: "tester" }, password: { value: "test-password" } }],
+    ["#auth-submit", {}],
+    ["#auth-error", {}],
+  ]);
+  const requests: ClientRequest[] = [];
+  let reloads = 0;
   const context = vm.createContext({
     URL,
-    window: {},
+    window: {
+      Capacitor: { isNativePlatform: () => native },
+      location: { protocol: "http:", reload: () => reloads++ },
+    },
+    document: { querySelector: (selector: string) => elements.get(selector) },
     localStorage: {
-      getItem: (k: string) => storage.get(k) ?? null,
-      setItem: (k: string, v: string) => storage.set(k, v),
-      removeItem: (k: string) => storage.delete(k),
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    },
+    fetch: async (url: string, options: RequestInit) => {
+      requests.push({ url, options });
+      return Response.json(await respond(url));
     },
   });
-  vm.runInContext(
-    `${helperSlice}
-    globalThis.__exports = { normalizeServerUrl, getServerUrl, resolveApiUrl, isNativeShell, SERVER_URL_KEY };`,
-    context,
-  );
-  const helpers = (
-    context as {
-      __exports: {
-        normalizeServerUrl: (raw: string) => string;
-        getServerUrl: () => string;
-        resolveApiUrl: (p: string) => string;
-        isNativeShell: () => boolean;
-        SERVER_URL_KEY: string;
-      };
-    }
-  ).__exports;
+  // Exercise the shipped request and form handlers without mounting the dashboard.
+  vm.runInContext(source.slice(0, source.lastIndexOf("start().catch")), context);
+  vm.runInContext("loadInitialView = async () => {}; syncServerUi();", context);
+  const client = context as {
+    normalizeServerUrl: (raw: string) => string;
+    isNativeShell: () => boolean;
+    resolveApiUrl: (path: string) => string;
+    api: (method: string, path: string) => Promise<unknown>;
+    submitAuth: (event: { preventDefault(): void }) => Promise<void>;
+    saveServerConfig: (event: { preventDefault(): void }) => Promise<void>;
+    toggleServerPanel: (open: boolean) => void;
+  };
+  return { client, requests, serverButton, serverPanel, serverForm, reloads: () => reloads };
+}
 
-  // Same-origin default when unconfigured
-  assert.equal(helpers.getServerUrl(), "");
-  assert.equal(helpers.resolveApiUrl("/api/state"), "/api/state");
-  assert.equal(helpers.isNativeShell(), false);
+test("app.js preserves same-origin browser defaults and supports a configured native server", async () => {
+  const storage = new Map([["fdc_server_url", "http://192.168.1.50:4317/"]]);
+  const browser = loadClient(storage, false);
+  assert.equal(browser.client.isNativeShell(), false);
+  assert.equal(browser.client.resolveApiUrl("/api/state"), "/api/state");
+  browser.client.toggleServerPanel(true);
+  assert.equal(browser.serverButton.hidden, true);
+  assert.equal(browser.serverPanel.hidden, true);
+  await browser.client.api("GET", "/api/state");
+  assert.equal(browser.requests[0]?.url, "/api/state");
+  assert.equal(new Headers(browser.requests[0]?.options.headers).has("authorization"), false);
+  assert.equal(browser.requests[0]?.options.credentials ?? "same-origin", "same-origin");
 
-  // Normalization & validation
+  const native = loadClient(storage, true);
+  assert.equal(native.client.isNativeShell(), true);
+  native.client.toggleServerPanel(true);
+  assert.equal(native.serverButton.hidden, false);
+  assert.equal(native.serverPanel.hidden, false);
+  assert.equal(native.client.resolveApiUrl("/api/state"), "http://192.168.1.50:4317/api/state");
+  const { normalizeServerUrl } = native.client;
+  assert.equal(normalizeServerUrl("  http://192.168.1.50:4317///  "), "http://192.168.1.50:4317");
   assert.equal(
-    helpers.normalizeServerUrl("  http://192.168.1.50:4317///  "),
-    "http://192.168.1.50:4317",
-  );
-  assert.equal(
-    helpers.normalizeServerUrl("https://coach.example.com/app/"),
+    normalizeServerUrl("https://coach.example.com/app/"),
     "https://coach.example.com/app",
   );
-  assert.equal(helpers.normalizeServerUrl("   "), "");
-  assert.throws(() => helpers.normalizeServerUrl("not-a-url"), /http:\/\/ or https:\/\//);
-  assert.throws(() => helpers.normalizeServerUrl("ftp://example.com"), /http:\/\/ or https:\/\//);
+  assert.equal(normalizeServerUrl("   "), "");
+  assert.throws(() => normalizeServerUrl("not-a-url"), /http:\/\/ or https:\/\//);
+  assert.throws(() => normalizeServerUrl("ftp://example.com"), /http:\/\/ or https:\/\//);
+});
 
-  // Configured server URL prefixes API calls
-  storage.set(helpers.SERVER_URL_KEY, "http://192.168.1.50:4317/");
-  assert.equal(helpers.getServerUrl(), "http://192.168.1.50:4317");
-  assert.equal(helpers.resolveApiUrl("/api/state"), "http://192.168.1.50:4317/api/state");
+test("a sign-in completing after a server switch keeps each server's credential separate", async () => {
+  const serverA = "http://coach.local:4317";
+  const serverB = "http://coach.local:4318";
+  const storage = new Map([
+    ["fdc_server_url", serverA],
+    ["fdc_session_token", "legacy-token"],
+  ]);
+  const loginA = Promise.withResolvers<{ token: string }>();
+  const pageA = loadClient(storage, true, async (url) =>
+    url === serverA + "/api/auth/login" ? loginA.promise : { ok: true },
+  );
+  const submit = { preventDefault() {} };
+  const pending = pageA.client.submitAuth(submit);
+  pageA.serverForm.serverUrl.value = serverB;
+  await pageA.client.saveServerConfig(submit);
+  assert.equal(pageA.reloads(), 1);
+  assert.equal(pageA.requests[1]?.url, serverB + "/api/health");
+  assert.equal(pageA.requests[1]?.options.credentials, "omit");
+  assert.equal(new Headers(pageA.requests[1]?.options.headers).has("authorization"), false);
+
+  const pageB = loadClient(storage, true, async () => ({ token: "token-b" }));
+  await pageB.client.submitAuth(submit);
+  assert.equal(pageB.requests[0]?.url, serverB + "/api/auth/login");
+  assert.equal(new Headers(pageB.requests[0]?.options.headers).has("authorization"), false);
+  loginA.resolve({ token: "token-a" });
+  await pending;
+
+  for (const [page, server, token] of [
+    [pageA, serverA, "token-a"],
+    [pageB, serverB, "token-b"],
+  ] as const) {
+    await page.client.api("GET", "/api/state");
+    const request = page.requests.at(-1)!;
+    assert.equal(request.url, server + "/api/state");
+    assert.equal(new Headers(request.options.headers).get("authorization"), `Bearer ${token}`);
+    assert.equal(request.options.credentials, "omit");
+  }
 });
 
 test("Capacitor config, native projects, and web bundle sync script are valid", async () => {
