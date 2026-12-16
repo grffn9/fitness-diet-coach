@@ -2,9 +2,11 @@ import { readFile } from "node:fs/promises";
 import http from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
+import type { Asker } from "./agents.ts";
 import type { App } from "./app.ts";
+import { AuthError, type AuthStore } from "./auth.ts";
 import { dailyTargets, weightTrend } from "./nutrition.ts";
-import { planDue, targetDate, type Planner } from "./planner.ts";
+import { planDue, Planner, targetDate } from "./planner.ts";
 import { parseCheckIn, parseProfile, ValidationError } from "./profile.ts";
 import type { Store } from "./store.ts";
 import {
@@ -18,6 +20,7 @@ import {
 
 const MAX_BODY_BYTES = 256 * 1024;
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+const SESSION_COOKIE = "fdc_session";
 const STATIC_FILES: Record<string, [string, string]> = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/app.js": ["app.js", "text/javascript; charset=utf-8"],
@@ -39,15 +42,51 @@ class HttpError extends Error {
   }
 }
 
-/** Blocks DNS rebinding and cross-site requests: this server holds medical notes and spends quota. */
-export function isAllowedRequest(host?: string, origin?: string): boolean {
-  if (!host || !LOOPBACK.has(host.replace(/:\d+$/, "").toLowerCase())) return false;
+export function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase();
+  return (
+    normalized === "127.0.0.1" ||
+    normalized === "localhost" ||
+    normalized === "::1" ||
+    normalized === "[::1]"
+  );
+}
+
+/**
+ * Blocks DNS rebinding and cross-site requests: this server holds medical notes and spends quota.
+ * On loopback bindings, only loopback Host headers are allowed; on non-loopback bindings
+ * (e.g. 0.0.0.0 behind session auth), any valid Host is allowed while enforcing same-origin.
+ */
+export function isAllowedRequest(host?: string, origin?: string, allowRemote = false): boolean {
+  if (!host || /[\s/@]/.test(host)) return false;
+  if (!allowRemote && !LOOPBACK.has(host.replace(/:\d+$/, "").toLowerCase())) return false;
   if (!origin) return true;
   try {
     return new URL(origin).host.toLowerCase() === host.toLowerCase();
   } catch {
     return false;
   }
+}
+
+function readCookie(req: IncomingMessage, name: string): string | undefined {
+  const header = req.headers.cookie;
+  if (!header) return undefined;
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    if (part.slice(0, eq).trim() === name) {
+      try {
+        return decodeURIComponent(part.slice(eq + 1).trim());
+      } catch {
+        return undefined;
+      }
+    }
+  }
+  return undefined;
+}
+
+function sessionCookieHeader(token: string, maxAgeSeconds: number): string {
+  return `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`;
 }
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
@@ -68,11 +107,17 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   }
 }
 
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
+function sendJson(
+  res: ServerResponse,
+  status: number,
+  body: unknown,
+  extraHeaders: Record<string, string> = {},
+): void {
   res.writeHead(status, {
     "content-type": "application/json",
     "cache-control": "no-store",
     ...SECURITY_HEADERS,
+    ...extraHeaders,
   });
   res.end(JSON.stringify(body));
 }
@@ -81,15 +126,25 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 export interface ServerDeps {
   app: Pick<App, "status">;
-  store: Store;
-  planner: Planner;
+  store?: Store;
+  planner?: Planner;
+  auth?: AuthStore;
+  asker?: Asker;
+  planners?: Map<string, Planner>;
+  host?: string;
   publicDir: string;
   now?: () => Date;
   log?: (message: string) => void;
 }
 
+export interface DashboardDeps {
+  store: Store;
+  planner: Planner;
+  now?: () => Date;
+}
+
 /** What the dashboard shows: profile, today's and the next plan, history and derived numbers. */
-export function dashboardState(deps: ServerDeps) {
+export function dashboardState(deps: DashboardDeps) {
   const { store, planner } = deps;
   const now = (deps.now ?? (() => new Date()))();
   const profile = store.profile;
@@ -126,15 +181,62 @@ export function dashboardState(deps: ServerDeps) {
   };
 }
 
+function getUserPlanner(
+  planners: Map<string, Planner>,
+  userId: string,
+  store: Store,
+  asker: Asker,
+): Planner {
+  let planner = planners.get(userId);
+  if (!planner) {
+    planner = new Planner(asker, store);
+    planners.set(userId, planner);
+  }
+  return planner;
+}
+
 export function createServer(deps: ServerDeps): http.Server {
+  const host = deps.host ?? "127.0.0.1";
+  const allowRemote = !isLoopbackHost(host);
+  if (allowRemote && !deps.auth) {
+    throw new Error("Non-loopback host binding requires session authentication");
+  }
+  if (!deps.auth && (!deps.store || !deps.planner)) {
+    throw new Error("createServer requires either auth or store+planner");
+  }
+  if (deps.auth && !deps.asker) {
+    throw new Error("createServer with auth requires asker");
+  }
+
   const log = deps.log ?? ((m: string) => console.log(m));
+  const planners = deps.planners ?? new Map<string, Planner>();
+
+  const requireUserContext = (req: IncomingMessage) => {
+    if (!deps.auth) {
+      return { user: null, store: deps.store!, planner: deps.planner! };
+    }
+    const token = readCookie(req, SESSION_COOKIE);
+    const user = deps.auth.authenticate(token);
+    if (!user) throw new HttpError(401, "Authentication required");
+    const store = deps.auth.storeFor(user.id);
+    const planner = getUserPlanner(planners, user.id, store, deps.asker!);
+    return { user, store, planner };
+  };
+
   return http.createServer(async (req, res) => {
     try {
-      if (!isAllowedRequest(req.headers.host, req.headers.origin)) {
-        throw new HttpError(403, "Only local requests are allowed");
+      if (!isAllowedRequest(req.headers.host, req.headers.origin, allowRemote)) {
+        throw new HttpError(
+          403,
+          allowRemote ? "Cross-origin request rejected" : "Only local requests are allowed",
+        );
       }
       const url = new URL(req.url ?? "/", "http://localhost");
       const route = `${req.method} ${url.pathname}`;
+
+      if (route === "GET /health" || route === "GET /api/health") {
+        return sendJson(res, 200, { ok: true, status: "ok" });
+      }
 
       const asset = STATIC_FILES[url.pathname];
       if (req.method === "GET" && asset) {
@@ -148,26 +250,77 @@ export function createServer(deps: ServerDeps): http.Server {
         return;
       }
 
+      if (deps.auth) {
+        const currentToken = readCookie(req, SESSION_COOKIE);
+        switch (route) {
+          case "GET /api/auth/session": {
+            const user = deps.auth.authenticate(currentToken);
+            return sendJson(res, 200, { authenticated: Boolean(user), user });
+          }
+          case "POST /api/auth/register": {
+            const body = (await readJson(req)) as Record<string, unknown>;
+            const { user, token } = deps.auth.register(body?.username, body?.password, {
+              previousToken: currentToken,
+            });
+            return sendJson(
+              res,
+              201,
+              { authenticated: true, user },
+              { "set-cookie": sessionCookieHeader(token, deps.auth.sessionMaxAgeSeconds) },
+            );
+          }
+          case "POST /api/auth/login": {
+            const body = (await readJson(req)) as Record<string, unknown>;
+            const { user, token } = deps.auth.login(body?.username, body?.password, {
+              previousToken: currentToken,
+            });
+            return sendJson(
+              res,
+              200,
+              { authenticated: true, user },
+              { "set-cookie": sessionCookieHeader(token, deps.auth.sessionMaxAgeSeconds) },
+            );
+          }
+          case "POST /api/auth/logout": {
+            deps.auth.logout(currentToken);
+            return sendJson(
+              res,
+              200,
+              { ok: true, authenticated: false },
+              { "set-cookie": sessionCookieHeader("", 0) },
+            );
+          }
+        }
+      }
+
       switch (route) {
-        case "GET /api/state":
-          return sendJson(res, 200, dashboardState(deps));
+        case "GET /api/state": {
+          const { user, store, planner } = requireUserContext(req);
+          const state = dashboardState({ store, planner, now: deps.now });
+          return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state);
+        }
         case "PUT /api/profile": {
-          deps.store.saveProfile(parseProfile(await readJson(req)));
-          return sendJson(res, 200, dashboardState(deps));
+          const { user, store, planner } = requireUserContext(req);
+          store.saveProfile(parseProfile(await readJson(req)));
+          const state = dashboardState({ store, planner, now: deps.now });
+          return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state);
         }
         case "POST /api/plan": {
+          const { store, planner } = requireUserContext(req);
           const body = (await readJson(req)) as { date?: unknown };
           const date = typeof body?.date === "string" ? body.date : "";
           if (!DATE.test(date)) throw new HttpError(400, "date must be YYYY-MM-DD");
-          if (!deps.store.profile) throw new HttpError(409, "Fill in your profile first");
-          const plan = await deps.planner.plan(date, (m) => log(m));
+          if (!store.profile) throw new HttpError(409, "Fill in your profile first");
+          const plan = await planner.plan(date, (m) => log(m));
           return sendJson(res, 200, plan);
         }
         case "POST /api/checkin": {
-          const checkIn = deps.store.saveCheckIn(parseCheckIn(await readJson(req)));
+          const { store } = requireUserContext(req);
+          const checkIn = store.saveCheckIn(parseCheckIn(await readJson(req)));
           return sendJson(res, 200, checkIn);
         }
         case "GET /api/models": {
+          requireUserContext(req);
           const accounts = await deps.app.status();
           return sendJson(
             res,
@@ -180,6 +333,9 @@ export function createServer(deps: ServerDeps): http.Server {
     } catch (error) {
       if (error instanceof ValidationError) {
         return sendJson(res, 400, { error: error.message, problems: error.problems });
+      }
+      if (error instanceof AuthError) {
+        return sendJson(res, error.status, { error: error.message });
       }
       const status = error instanceof HttpError ? error.status : 500;
       const message = error instanceof Error ? error.message : String(error);
@@ -200,23 +356,41 @@ export function startScheduler(
 ): () => void {
   const log = deps.log ?? ((m: string) => console.log(m));
   const now = deps.now ?? (() => new Date());
+  const planners = deps.planners ?? new Map<string, Planner>();
   /** A failed date waits retryMs before the next try, so an outage doesn't burn quota. */
   const failedAt = new Map<string, number>();
-  const tick = () => {
-    const profile = deps.store.profile;
+
+  const scheduleFor = (key: string, store: Store, planner: Planner) => {
+    const profile = store.profile;
     if (!profile) return;
-    const date = planDue(profile, deps.store, now());
-    if (!date || deps.planner.isPlanning(date)) return;
-    if (now().getTime() - (failedAt.get(date) ?? -Infinity) < retryMs) return;
+    const date = planDue(profile, store, now());
+    if (!date || planner.isPlanning(date)) return;
+    const failKey = `${key}:${date}`;
+    if (now().getTime() - (failedAt.get(failKey) ?? -Infinity) < retryMs) return;
     log(`scheduled plan for ${date}`);
-    deps.planner.plan(date, log).then(
+    planner.plan(date, log).then(
       (plan) => log(`plan for ${date} ready: ${plan.workout.title}`),
       (error: unknown) => {
-        failedAt.set(date, now().getTime());
+        failedAt.set(failKey, now().getTime());
         log(`plan for ${date} failed: ${error instanceof Error ? error.message : error}`);
       },
     );
   };
+
+  const tick = () => {
+    if (deps.auth && deps.asker) {
+      for (const user of deps.auth.listUsers()) {
+        const store = deps.auth.storeFor(user.id);
+        const planner = getUserPlanner(planners, user.id, store, deps.asker);
+        scheduleFor(user.id, store, planner);
+      }
+      return;
+    }
+    if (deps.store && deps.planner) {
+      scheduleFor("default", deps.store, deps.planner);
+    }
+  };
+
   tick();
   const timer = setInterval(tick, intervalMs);
   timer.unref();
