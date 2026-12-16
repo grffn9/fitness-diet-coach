@@ -245,11 +245,14 @@ const TIER_DISALLOWED: Record<Equipment, EquipmentCategory[]> = {
 };
 
 const EQUIPMENT_NOTES_ALLOW: [EquipmentCategory, RegExp][] = [
-  ["barbell", /\b(barbell|rack|squat stand|ez[- ]bar|trap bar)\b/i],
-  ["dumbbell", /\b(dumbbell|db|kettlebell|kb)\b/i],
-  ["band", /\b(band|resistance band|mini[- ]band)\b/i],
-  ["cable", /\b(cable|pulley)\b/i],
-  ["machine", /\b(machine|leg press|lat pulldown|smith|rowing machine|erg|treadmill|bike)\b/i],
+  ["barbell", /\b(barbells?|racks?|squat stands?|ez[- ]bars?|trap bars?)\b/i],
+  ["dumbbell", /\b(dumbbells?|dbs?|kettlebells?|kbs?)\b/i],
+  ["band", /\b(bands?|resistance bands?|mini[- ]bands?)\b/i],
+  ["cable", /\b(cables?|pulleys?)\b/i],
+  [
+    "machine",
+    /\b(machines?|leg press|lat pulldowns?|smith|rowing machines?|ergs?|treadmills?|bikes?)\b/i,
+  ],
 ];
 
 /** Resolves available equipment for the user's training location and equipment tier. */
@@ -414,11 +417,23 @@ const STOP_WORDS = new Set([
   "for",
   "the",
   "per",
+  "set",
   "sets",
+  "rep",
   "reps",
+  "hold",
+  "holds",
+  "time",
+  "times",
   "min",
+  "minute",
+  "minutes",
   "sec",
+  "second",
+  "seconds",
   "daily",
+  "week",
+  "weeks",
   "each",
   "side",
   "both",
@@ -440,6 +455,7 @@ function keywords(text: string): string[] {
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, " ")
     .split(/\s+/)
+    .filter((w) => w.length >= 3 && !/\d/.test(w) && !STOP_WORDS.has(w))
     .map((w) => {
       if (w.length > 5 && w.endsWith("ing")) return w.slice(0, -3);
       if (w.length > 3 && w.endsWith("s")) return w.slice(0, -1);
@@ -457,40 +473,40 @@ function matchesKeywords(haystack: string, targetWords: string[]): boolean {
 }
 
 const EXERCISE_EQUIPMENT_PATTERNS: [EquipmentCategory, RegExp][] = [
-  ["barbell", /\b(barbell|bb|ez[- ]bar|trap bar|hex bar|smith machine)\b/i],
-  ["dumbbell", /\b(dumbbell|db|kettlebell|kb)\b/i],
-  ["band", /\b(resistance band|banded|mini[- ]band|band pull|band[- ]assisted)\b/i],
-  ["cable", /\b(cable|pulley|rope pushdown)\b/i],
+  ["barbell", /\b(barbells?|bb|ez[- ]bars?|trap bars?|hex bars?|smith machines?)\b/i],
+  ["dumbbell", /\b(dumbbells?|dbs?|kettlebells?|kbs?)\b/i],
+  ["band", /\b(resistance bands?|banded|mini[- ]bands?|band pulls?|band[- ]assisted)\b/i],
+  ["cable", /\b(cables?|pulleys?|rope pushdowns?)\b/i],
   [
     "machine",
-    /\b(machine|leg press|leg extension|leg curl|hack squat|pec deck|lat pulldown|seated row machine|chest press machine|smith machine|assisted pull[- ]up)\b/i,
+    /\b(machines?|leg press|leg extensions?|leg curls?|hack squats?|pec deck|lat pulldowns?|seated row machines?|chest press machines?|smith machines?|assisted pull[- ]ups?)\b/i,
   ],
 ];
 
 const FLAG_FORBIDDEN_EXERCISES: [string, RegExp, string][] = [
   [
     "knee",
-    /\b(jump|plyo|plyometric|burpee|box jump|jump squat|jumping lunge)\b/i,
+    /\b(jumps?|jumping|plyo|plyometrics?|burpees?|box jumps?|jump squats?|jumping lunges?)\b/i,
     "knee restriction (no jumping/plyometrics)",
   ],
   [
     "ankle",
-    /\b(jump|plyo|plyometric|burpee|box jump|jump squat)\b/i,
+    /\b(jumps?|jumping|plyo|plyometrics?|burpees?|box jumps?|jump squats?)\b/i,
     "ankle restriction (no jumping/plyometrics)",
   ],
   [
     "shoulder",
-    /\b(behind[- ]the[- ]neck|dips?\b|upright row)\b/i,
+    /\b(behind[- ]the[- ]neck|dips?|upright rows?)\b/i,
     "shoulder restriction (no behind-the-neck press, dips, or upright rows)",
   ],
   [
     "osteoporosis",
-    /\b(sit[- ]ups?|crunch(es)?|russian twist|toe touch)\b/i,
+    /\b(sit[- ]ups?|crunch(es)?|russian twists?|toe touch(es)?)\b/i,
     "osteoporosis restriction (no loaded spinal flexion/twisting)",
   ],
   [
     "elbow_wrist",
-    /\b(skull[- ]?crusher|straight[- ]bar curl|preacher curl)\b/i,
+    /\b(skull[- ]?crushers?|straight[- ]bar curls?|preacher curls?)\b/i,
     "elbow/wrist restriction (use neutral grips, avoid skull crushers/straight-bar curls)",
   ],
 ];
@@ -564,34 +580,35 @@ export function checkWorkoutSafety(
     if (m[1]?.trim()) restrictionPhrases.push(m[1].trim());
   }
 
-  for (const ex of plan.exercises) {
+  const movementNames = [...plan.exercises.map((e) => e.name), ...plan.warmup, ...plan.cooldown];
+  for (const name of movementNames) {
     for (const phrase of restrictionPhrases) {
       const words = keywords(phrase);
-      if (words.length && matchesKeywords(ex.name, words)) {
-        problems.push(`breaks clinician/injury restriction ("${phrase}"): "${ex.name}"`);
+      if (words.length && matchesKeywords(name, words)) {
+        problems.push(`breaks clinician/injury restriction ("${phrase}"): "${name}"`);
       }
     }
     for (const [flag, pattern, reason] of FLAG_FORBIDDEN_EXERCISES) {
-      if (ctx.flags.includes(flag) && pattern.test(ex.name)) {
-        problems.push(`breaks ${reason}: "${ex.name}"`);
+      if (ctx.flags.includes(flag) && pattern.test(name)) {
+        problems.push(`breaks ${reason}: "${name}"`);
       }
     }
     if (
       ctx.flags.includes("lower_back") &&
       !profile.doctorCleared &&
       /\b(barbell back squat|back squat|conventional deadlift|barbell deadlift|good morning)\b/i.test(
-        ex.name,
+        name,
       )
     ) {
-      problems.push(`breaks lower_back restriction (heavy axial loading): "${ex.name}"`);
+      problems.push(`breaks lower_back restriction (heavy axial loading): "${name}"`);
     }
     if (
       guardrails.clearanceHold &&
-      /\b(jump|plyo|burpee|box jump|sprint|hiit|1rm|clean|snatch|barbell back squat|conventional deadlift)\b/i.test(
-        ex.name,
+      /\b(jumps?|jumping|plyo|plyometrics?|burpees?|box jumps?|sprints?|hiit|1rm|cleans?|snatch(es)?|barbell back squats?|conventional deadlifts?)\b/i.test(
+        name,
       )
     ) {
-      problems.push(`breaks clinician-clearance hold (high-impact/heavy lift): "${ex.name}"`);
+      problems.push(`breaks clinician-clearance hold (high-impact/heavy lift): "${name}"`);
     }
   }
 

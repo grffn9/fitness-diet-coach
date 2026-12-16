@@ -116,6 +116,19 @@ test("availableEquipment adapts to gym vs. home location and equipment notes", (
   );
   assert.equal(homeFull.disallowed.has("barbell"), false);
   assert.equal(homeFull.disallowed.has("machine"), true);
+
+  const bodyweightWithNotes = availableEquipment(
+    profile({
+      trainingLocation: "home",
+      equipment: "bodyweight",
+      homeEquipment: "resistance bands, pair of dumbbells, kettlebells",
+    }),
+  );
+  assert.equal(bodyweightWithNotes.disallowed.has("band"), false);
+  assert.equal(bodyweightWithNotes.disallowed.has("dumbbell"), false);
+  assert.equal(bodyweightWithNotes.disallowed.has("barbell"), true);
+  assert.equal(bodyweightWithNotes.disallowed.has("cable"), true);
+  assert.equal(bodyweightWithNotes.disallowed.has("machine"), true);
 });
 
 test("workoutGuardrails enforces clearance holds, deloads, and progression bounds", () => {
@@ -235,4 +248,71 @@ test("checkWorkoutSafety validates OT/PT, restrictions, equipment, time, and gua
     { trainingDay: true, flags: ["ot_pt", "shoulder"], recent: [] },
   );
   assert.deepEqual(good, []);
+});
+
+test("checkWorkoutSafety allows plural equipment notes, dosage OT/PT notes, and catches warmup/cooldown restrictions", () => {
+  const p = profile({
+    trainingLocation: "home",
+    equipment: "bodyweight",
+    homeEquipment: "resistance bands, pair of dumbbells",
+    sessionMinutes: 40,
+    otPt: {
+      enrolled: true,
+      condition: "hip and neck rehab",
+      recommendedExercises: "Clamshells 3x10, Chin tucks 2 sets of 10 reps",
+      clinicianRestrictions: "No overhead pressing",
+    },
+  });
+
+  const valid = checkWorkoutSafety(
+    p,
+    {
+      ...WORKOUT,
+      durationMinutes: 35,
+      warmup: ["Clamshells", "Chin tucks"],
+      exercises: [
+        {
+          name: "Dumbbell goblet squat",
+          sets: 3,
+          reps: "10",
+          rest: "90s",
+          intensity: "RPE 7",
+          notes: "",
+        },
+        {
+          name: "Resistance band row",
+          sets: 3,
+          reps: "12",
+          rest: "60s",
+          intensity: "RPE 7",
+          notes: "",
+        },
+      ],
+    },
+    { trainingDay: true, flags: ["ot_pt"], recent: [] },
+  );
+  assert.deepEqual(valid, []);
+
+  const restrictedInWarmupCooldown = checkWorkoutSafety(
+    p,
+    {
+      ...WORKOUT,
+      durationMinutes: 30,
+      warmup: ["Clamshells", "Chin tucks", "Overhead press warm-up"],
+      exercises: [
+        {
+          name: "Dumbbell goblet squat",
+          sets: 3,
+          reps: "10",
+          rest: "90s",
+          intensity: "RPE 7",
+          notes: "",
+        },
+      ],
+      cooldown: ["Jumping jacks cooldown"],
+    },
+    { trainingDay: true, flags: ["ot_pt", "knee"], recent: [] },
+  );
+  assert.ok(restrictedInWarmupCooldown.some((m) => m.includes("clinician/injury restriction")));
+  assert.ok(restrictedInWarmupCooldown.some((m) => m.includes("knee restriction")));
 });
