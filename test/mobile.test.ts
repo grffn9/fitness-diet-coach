@@ -1,0 +1,325 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import path from "node:path";
+import { test } from "node:test";
+import { promisify } from "node:util";
+import vm from "node:vm";
+import { ROOT } from "../src/app.ts";
+import { AuthStore } from "../src/auth.ts";
+import {
+  createServer,
+  DEFAULT_MOBILE_ORIGINS,
+  isAllowedRequest,
+  parseAllowedOrigins,
+} from "../src/server.ts";
+import { meals, scriptedAsker, WORKOUT } from "./helpers.ts";
+
+const execFileAsync = promisify(execFile);
+
+function rawRequest(
+  port: number,
+  method: string,
+  urlPath: string,
+  headers: Record<string, string> = {},
+  body?: string,
+): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: "127.0.0.1", port, path: urlPath, method, headers }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (c: Buffer) => chunks.push(c));
+      res.on("end", () =>
+        resolve({
+          status: res.statusCode ?? 0,
+          headers: res.headers,
+          body: Buffer.concat(chunks).toString("utf8"),
+        }),
+      );
+    });
+    req.on("error", reject);
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+}
+
+test("PWA manifest, icons, mobile viewport metadata, and responsive CSS are valid", () => {
+  const html = readFileSync(path.join(ROOT, "public", "index.html"), "utf8");
+  const css = readFileSync(path.join(ROOT, "public", "styles.css"), "utf8");
+  const manifestRaw = readFileSync(path.join(ROOT, "public", "manifest.webmanifest"), "utf8");
+  const manifest = JSON.parse(manifestRaw) as {
+    name?: string;
+    short_name?: string;
+    start_url?: string;
+    display?: string;
+    background_color?: string;
+    theme_color?: string;
+    icons?: Array<{ src: string; sizes?: string; type?: string }>;
+  };
+
+  assert.ok(manifest.name);
+  assert.ok(manifest.short_name);
+  assert.equal(manifest.start_url, "/");
+  assert.equal(manifest.display, "standalone");
+  assert.match(manifest.theme_color ?? "", /^#[0-9a-fA-F]{6}$/);
+  assert.match(manifest.background_color ?? "", /^#[0-9a-fA-F]{6}$/);
+  assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2);
+  for (const icon of manifest.icons) {
+    assert.ok(icon.src.startsWith("/"));
+    assert.ok(existsSync(path.join(ROOT, "public", icon.src.slice(1))), `Missing icon ${icon.src}`);
+  }
+
+  assert.match(
+    html,
+    /<meta\s+name="viewport"\s+content="width=device-width,\s*initial-scale=1[^"]*viewport-fit=cover"/,
+  );
+  assert.match(html, /<meta\s+name="theme-color"/);
+  assert.match(html, /<meta\s+name="apple-mobile-web-app-capable"\s+content="yes"/);
+  assert.match(html, /<link\s+rel="manifest"\s+href="\/manifest\.webmanifest"/);
+  assert.match(html, /<link\s+rel="apple-touch-icon"/);
+  assert.equal(/\sstyle=/.test(html), false);
+
+  assert.match(html, /id="server-panel"/);
+  assert.match(html, /id="server-form"/);
+  assert.match(html, /name="serverUrl"/);
+
+  assert.match(css, /overflow-x:\s*clip/);
+  assert.match(css, /\.table-wrap/);
+  assert.match(css, /@media\s*\(max-width:\s*720px\)/);
+  assert.match(css, /@media\s*\(max-width:\s*600px\)/);
+  assert.match(css, /env\(safe-area-inset-/);
+});
+
+test("app.js preserves same-origin defaults and supports configurable server URL", async () => {
+  const appSource = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
+  assert.equal(appSource.includes("innerHTML"), false);
+  assert.match(appSource, /normalizeServerUrl/);
+  assert.match(appSource, /resolveApiUrl/);
+
+  // Evaluate pure URL helpers from app.js in an isolated VM without running start().
+  const helperSlice = appSource.slice(
+    appSource.indexOf("const SERVER_URL_KEY"),
+    appSource.indexOf("function showServerStatus"),
+  );
+  const storage = new Map<string, string>();
+  const context = vm.createContext({
+    URL,
+    window: {},
+    localStorage: {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => storage.set(k, v),
+      removeItem: (k: string) => storage.delete(k),
+    },
+  });
+  vm.runInContext(
+    `${helperSlice}
+    globalThis.__exports = { normalizeServerUrl, getServerUrl, resolveApiUrl, isNativeShell, SERVER_URL_KEY };`,
+    context,
+  );
+  const helpers = (
+    context as {
+      __exports: {
+        normalizeServerUrl: (raw: string) => string;
+        getServerUrl: () => string;
+        resolveApiUrl: (p: string) => string;
+        isNativeShell: () => boolean;
+        SERVER_URL_KEY: string;
+      };
+    }
+  ).__exports;
+
+  // Same-origin default when unconfigured
+  assert.equal(helpers.getServerUrl(), "");
+  assert.equal(helpers.resolveApiUrl("/api/state"), "/api/state");
+  assert.equal(helpers.isNativeShell(), false);
+
+  // Normalization & validation
+  assert.equal(
+    helpers.normalizeServerUrl("  http://192.168.1.50:4317///  "),
+    "http://192.168.1.50:4317",
+  );
+  assert.equal(
+    helpers.normalizeServerUrl("https://coach.example.com/app/"),
+    "https://coach.example.com/app",
+  );
+  assert.equal(helpers.normalizeServerUrl("   "), "");
+  assert.throws(() => helpers.normalizeServerUrl("not-a-url"), /http:\/\/ or https:\/\//);
+  assert.throws(() => helpers.normalizeServerUrl("ftp://example.com"), /http:\/\/ or https:\/\//);
+
+  // Configured server URL prefixes API calls
+  storage.set(helpers.SERVER_URL_KEY, "http://192.168.1.50:4317/");
+  assert.equal(helpers.getServerUrl(), "http://192.168.1.50:4317");
+  assert.equal(helpers.resolveApiUrl("/api/state"), "http://192.168.1.50:4317/api/state");
+});
+
+test("Capacitor config, native projects, and web bundle sync script are valid", async () => {
+  const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8")) as {
+    scripts?: Record<string, string>;
+    devDependencies?: Record<string, string>;
+  };
+  for (const dep of ["@capacitor/core", "@capacitor/cli", "@capacitor/android", "@capacitor/ios"]) {
+    assert.ok(pkg.devDependencies?.[dep], `Missing Capacitor devDependency ${dep}`);
+  }
+  assert.ok(pkg.scripts?.["mobile:sync"], "Missing mobile:sync script in package.json");
+
+  const capConfig = JSON.parse(readFileSync(path.join(ROOT, "capacitor.config.json"), "utf8")) as {
+    appId?: string;
+    appName?: string;
+    webDir?: string;
+  };
+  assert.ok(capConfig.appId && /^[a-z0-9.]+$/i.test(capConfig.appId));
+  assert.ok(capConfig.appName);
+  assert.equal(capConfig.webDir, "public");
+
+  // Android and iOS project files exist for local sideloading
+  assert.ok(existsSync(path.join(ROOT, "android", "app", "build.gradle")));
+  assert.ok(existsSync(path.join(ROOT, "android", "app", "src", "main", "AndroidManifest.xml")));
+  assert.ok(existsSync(path.join(ROOT, "android", "gradlew")));
+  assert.ok(existsSync(path.join(ROOT, "ios", "App", "App.xcodeproj", "project.pbxproj")));
+  assert.ok(existsSync(path.join(ROOT, "ios", "App", "App", "Info.plist")));
+  assert.ok(existsSync(path.join(ROOT, "ios", "App", "CapApp-SPM", "Package.swift")));
+
+  const iosPlist = readFileSync(path.join(ROOT, "ios", "App", "App", "Info.plist"), "utf8");
+  assert.match(iosPlist, /NSAppTransportSecurity/);
+
+  // Running the web bundle sync script populates both native public asset directories
+  if (process.platform === "win32") {
+    await execFileAsync("cmd.exe", ["/c", "npm", "run", "mobile:sync"], { cwd: ROOT });
+  } else {
+    await execFileAsync("npm", ["run", "mobile:sync"], { cwd: ROOT });
+  }
+
+  for (const asset of [
+    "index.html",
+    "styles.css",
+    "app.js",
+    "manifest.webmanifest",
+    "icon.svg",
+    "icon-192.png",
+    "icon-512.png",
+  ]) {
+    assert.ok(
+      existsSync(path.join(ROOT, "android", "app", "src", "main", "assets", "public", asset)),
+      `Android synced web bundle missing ${asset}`,
+    );
+    assert.ok(
+      existsSync(path.join(ROOT, "ios", "App", "App", "public", asset)),
+      `iOS synced web bundle missing ${asset}`,
+    );
+  }
+});
+
+test("server serves manifest/icons and handles Capacitor mobile-origin CORS and Bearer auth", async () => {
+  assert.deepEqual(parseAllowedOrigins(undefined), [...DEFAULT_MOBILE_ORIGINS]);
+  assert.deepEqual(parseAllowedOrigins("none"), []);
+  const customOrigins = parseAllowedOrigins("https://mobile.example.com/");
+  assert.ok(customOrigins.includes("https://mobile.example.com"));
+  assert.ok(customOrigins.includes("capacitor://localhost"));
+
+  assert.equal(isAllowedRequest("192.168.1.50:4317", "capacitor://localhost", true), true);
+  assert.equal(isAllowedRequest("192.168.1.50:4317", "https://localhost", true), true);
+  assert.equal(isAllowedRequest("192.168.1.50:4317", "http://localhost", true), true);
+  assert.equal(isAllowedRequest("192.168.1.50:4317", "https://evil.example", true), false);
+
+  const auth = new AuthStore(":memory:");
+  const { asker } = scriptedAsker((agent) => (agent === "exercise" ? WORKOUT : meals(2200, 140)));
+  const server = createServer({
+    app: { status: async () => [] },
+    auth,
+    asker,
+    host: "0.0.0.0",
+    allowedOrigins: [...DEFAULT_MOBILE_ORIGINS, "https://app.capacitor.local"],
+    publicDir: path.join(ROOT, "public"),
+    log: () => {},
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  const host = `192.168.1.50:${port}`;
+
+  try {
+    // Manifest & CSP header
+    const manifestRes = await rawRequest(port, "GET", "/manifest.webmanifest", { host });
+    assert.equal(manifestRes.status, 200);
+    assert.match(String(manifestRes.headers["content-type"] ?? ""), /application\/manifest\+json/);
+    assert.match(
+      String(manifestRes.headers["content-security-policy"] ?? ""),
+      /manifest-src 'self'/,
+    );
+    assert.equal(manifestRes.headers["access-control-allow-origin"], undefined);
+
+    // Preflight OPTIONS from Capacitor iOS origin
+    const preflight = await rawRequest(port, "OPTIONS", "/api/auth/login", {
+      host,
+      origin: "capacitor://localhost",
+      "access-control-request-method": "POST",
+      "access-control-request-headers": "content-type, authorization",
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers["access-control-allow-origin"], "capacitor://localhost");
+    assert.equal(preflight.headers["access-control-allow-credentials"], "true");
+    assert.match(String(preflight.headers["access-control-allow-methods"] ?? ""), /PUT/);
+    assert.match(String(preflight.headers["access-control-allow-headers"] ?? ""), /Authorization/i);
+
+    // Unconfigured cross-origin rejected with 403 and no CORS header
+    const rejected = await rawRequest(port, "GET", "/api/health", {
+      host,
+      origin: "https://untrusted.example",
+    });
+    assert.equal(rejected.status, 403);
+    assert.equal(rejected.headers["access-control-allow-origin"], undefined);
+
+    // 401 still carries CORS headers for configured Capacitor origin so WebView can read it
+    const unauth = await rawRequest(port, "GET", "/api/state", {
+      host,
+      origin: "https://localhost",
+    });
+    assert.equal(unauth.status, 401);
+    assert.equal(unauth.headers["access-control-allow-origin"], "https://localhost");
+
+    // Register via Capacitor origin and authenticate with returned Bearer token
+    const reg = await rawRequest(
+      port,
+      "POST",
+      "/api/auth/register",
+      {
+        host,
+        origin: "https://app.capacitor.local",
+        "content-type": "application/json",
+      },
+      JSON.stringify({ username: "mobileuser", password: "mobile-password-123" }),
+    );
+    assert.equal(reg.status, 201);
+    assert.equal(reg.headers["access-control-allow-origin"], "https://app.capacitor.local");
+    const regBody = JSON.parse(reg.body) as { authenticated: boolean; token?: string };
+    assert.equal(regBody.authenticated, true);
+    assert.ok(regBody.token && regBody.token.length >= 32);
+
+    const stateRes = await rawRequest(port, "GET", "/api/state", {
+      host,
+      origin: "http://localhost",
+      authorization: `Bearer ${regBody.token}`,
+    });
+    assert.equal(stateRes.status, 200);
+    assert.equal(stateRes.headers["access-control-allow-origin"], "http://localhost");
+    const stateJson = JSON.parse(stateRes.body) as { user?: { username: string } };
+    assert.equal(stateJson.user?.username, "mobileuser");
+
+    // Logout invalidates the Bearer token
+    const logoutRes = await rawRequest(port, "POST", "/api/auth/logout", {
+      host,
+      origin: "capacitor://localhost",
+      authorization: `Bearer ${regBody.token}`,
+    });
+    assert.equal(logoutRes.status, 200);
+
+    const afterLogout = await rawRequest(port, "GET", "/api/state", {
+      host,
+      origin: "capacitor://localhost",
+      authorization: `Bearer ${regBody.token}`,
+    });
+    assert.equal(afterLogout.status, 401);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

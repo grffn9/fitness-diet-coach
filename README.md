@@ -86,6 +86,63 @@ docker build -t fitness-diet-coach .
 docker run -d --name fitness-diet-coach -p 4317:4317 -v coach_data:/data --env-file .env fitness-diet-coach
 ```
 
+### Mobile (PWA & Capacitor sideloading)
+
+The web UI in `public/` includes a responsive mobile layout and PWA manifest (`public/manifest.webmanifest`) so you can install it from a mobile browser ("Add to Home Screen") or package it with Capacitor for local Android and iOS sideloading.
+
+#### Server URL setup
+
+1. Start the backend on your host or Docker so your phone can reach it on your LAN (loopback `127.0.0.1` only accepts local connections):
+
+   ```bash
+   HOST=0.0.0.0 npm start
+   ```
+
+   By default the server allows CORS requests from Capacitor mobile origins (`capacitor://localhost`, `ionic://localhost`, `https://localhost`, `http://localhost`). Set `CORS_ORIGINS` in `.env` if you need extra origins.
+
+2. In a normal browser, leave the **Server** panel empty to use same-origin requests.
+3. In a sideloaded Capacitor app, tap **Server** (opened automatically on first launch), enter your server URL (such as `http://192.168.1.50:4317` or `https://coach.example.com`), and tap **Save server**. The app verifies `/api/health` and then signs in against that server.
+
+#### Sync the web bundle
+
+Whenever `public/` changes, sync the web bundle into `android/` and `ios/`:
+
+```bash
+npm run mobile:sync
+```
+
+#### Sideload an Android debug APK
+
+Requires the Android SDK (Android Studio or command-line tools) and JDK 21+:
+
+```bash
+npm ci
+npm run mobile:sync
+cd android
+./gradlew assembleDebug    # Windows PowerShell: .\gradlew.bat assembleDebug
+```
+
+The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`. Install it over USB debugging with `adb install -r app/build/outputs/apk/debug/app-debug.apk` (or open `android/` in Android Studio and press Run).
+
+#### Sideload to iOS with Xcode
+
+Requires macOS with Xcode installed:
+
+```bash
+npm ci
+npm run mobile:sync
+npx cap open ios
+```
+
+In Xcode, open the **App** target's **Signing & Capabilities** tab, select your personal Apple Developer team, choose your connected iPhone or iPad (or Simulator), and click **Run** to sideload locally.
+
+Added Capacitor devDependencies (excluded from production Docker images via `npm ci --omit=dev`):
+
+- `@capacitor/core`: Core Capacitor native WebView bridge runtime used by the Android and iOS apps.
+- `@capacitor/cli`: CLI used by `npm run mobile:sync` to copy `public/` and update native projects.
+- `@capacitor/android`: Android platform template and Gradle library for building sideloadable debug APKs.
+- `@capacitor/ios`: iOS platform template and Swift Package Manager integration for Xcode sideloading.
+
 ### Your data
 
 Everything lives in `data/coach.json` (gitignored), or in the folder `APP_DATA_DIR` names. That covers the profile, medical notes, plans and check-ins. Nothing leaves your machine except the prompts sent to your own model accounts, and the server answers only on 127.0.0.1. The history window (2–6 weeks, 3 by default) sets how far back the agents look.
