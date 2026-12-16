@@ -34,6 +34,12 @@
   box-sizing: border-box;
 }
 
+html,
+body {
+  max-width: 100%;
+  overflow-x: clip;
+}
+
 body {
   margin: 0;
   background: var(--bg);
@@ -83,7 +89,10 @@ h3 {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 0.8rem 1.5rem;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  padding: max(0.8rem, env(safe-area-inset-top)) max(1.5rem, env(safe-area-inset-right)) 0.8rem
+    max(1.5rem, env(safe-area-inset-left));
   border-bottom: 1px solid var(--line);
   background: var(--surface);
   position: sticky;
@@ -101,11 +110,34 @@ h3 {
 }
 nav {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.25rem;
   align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  max-width: 100%;
 }
 .user-badge {
   margin-right: 0.4rem;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Server config */
+.server-panel {
+  max-width: 520px;
+  margin: 0 auto 1.25rem;
+}
+.server-panel p {
+  margin: 0.35rem 0 0;
+}
+.server-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.85rem;
 }
 
 /* Auth */
@@ -176,7 +208,8 @@ button.link.active {
 main {
   max-width: 1180px;
   margin: 0 auto;
-  padding: 1.5rem;
+  padding: 1.5rem max(1.5rem, env(safe-area-inset-right)) max(1.5rem, env(safe-area-inset-bottom))
+    max(1.5rem, env(safe-area-inset-left));
 }
 
 /* Profile */
@@ -203,8 +236,13 @@ legend {
 }
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
   gap: 0.75rem 1rem;
+}
+.grid > *,
+.dash-grid > *,
+.side > * {
+  min-width: 0;
 }
 .grid.two {
   grid-template-columns: 1fr 1fr;
@@ -234,6 +272,7 @@ textarea {
   border-radius: 9px;
   padding: 0.5rem 0.65rem;
   width: 100%;
+  max-width: 100%;
 }
 input:focus,
 select:focus,
@@ -328,6 +367,7 @@ label.file input {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
   gap: 1rem;
   margin: 1rem 0;
 }
@@ -358,12 +398,24 @@ label.file input {
   .side {
     grid-column: 1 / -1;
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
   }
 }
 @media (max-width: 720px) {
   .dash-grid {
     grid-template-columns: 1fr;
+  }
+  .side {
+    display: flex;
+    flex-direction: column;
+  }
+  .grid.two {
+    grid-template-columns: 1fr;
+  }
+  input,
+  select,
+  textarea {
+    font-size: 16px;
   }
 }
 .side {
@@ -376,6 +428,13 @@ label.file input {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   padding: 1.1rem 1.2rem;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: break-word;
+}
+fieldset {
+  min-width: 0;
+  max-width: 100%;
 }
 .card-head {
   display: flex;
@@ -418,11 +477,21 @@ ul.plain {
   margin: 0.3rem 0;
   padding-left: 1.1rem;
 }
+.table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
 .exercises {
   width: 100%;
   border-collapse: collapse;
   margin-top: 1rem;
   font-size: 0.9rem;
+}
+.exercises th,
+.exercises td {
+  overflow-wrap: break-word;
 }
 .exercises th {
   text-align: left;
@@ -560,4 +629,52 @@ ul.ingredients {
   margin-top: 1.5rem;
   padding-top: 1rem;
   border-top: 1px solid var(--line);
+}
+
+@media (max-width: 600px) {
+  .topbar {
+    padding-left: max(1rem, env(safe-area-inset-left));
+    padding-right: max(1rem, env(safe-area-inset-right));
+  }
+  main {
+    padding: 1rem max(1rem, env(safe-area-inset-right)) max(1.25rem, env(safe-area-inset-bottom))
+      max(1rem, env(safe-area-inset-left));
+  }
+  #auth-view {
+    margin: 1rem auto;
+  }
+  nav button {
+    padding: 0.45rem 0.75rem;
+    min-height: 40px;
+  }
+  .chip span {
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+  }
+  .actions {
+    justify-content: stretch;
+  }
+  .actions button,
+  #build-plan,
+  .server-actions button {
+    width: 100%;
+  }
+  .macros {
+    grid-template-columns: 1fr;
+  }
+  .exercises {
+    font-size: 0.82rem;
+  }
+  .exercises th,
+  .exercises td {
+    padding: 0.45rem 0.3rem;
+  }
+  .history li {
+    grid-template-columns: auto 1fr auto;
+    gap: 0.4rem;
+  }
+  .history li > * {
+    min-width: 0;
+  }
 }
