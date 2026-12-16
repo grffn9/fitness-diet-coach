@@ -48,3 +48,19 @@ A local exercise and diet coach: an exercise agent and a diet agent plan each da
 - Profile, medical notes and check-ins stay in `data/` (gitignored); never log them or put them in test fixtures from a real person.
 
 <!-- When an agent gets something wrong in this repo, add a one-line rule here so no agent repeats it. -->
+
+## Charter non-goals (do not build)
+
+- No publishing to the Google Play Store, Apple App Store, or a public container registry (local builds and sideloading only).
+- No medical diagnosis or replacing a physician, physical therapist, or occupational therapist.
+- No paid cloud hosting, external SaaS databases, paid nutrition APIs, or requiring users to create new AI accounts outside `model-backends`.
+- Do not modify `model-backends` itself (adapter, CLI flag, or usage changes belong in that package).
+- No wearable/HealthKit syncing, social feeds, or cross-user sharing of private profiles, medical notes, or check-ins.
+
+## Charter constraints
+
+- **Must keep working:** `npm start`, `npm start -- status`, `npm run plan`, evening (20:00) and morning (06:30) scheduling with catch-up, profile medical/injury/allergy enforcement and validation retries, Mifflin-St Jeor + weight-trend macro targets, daily check-ins, weight chart, `npm test` (scripted model, no live keys), `npm run lint`, and `npm run typecheck`.
+- **Images & menu photos:** Pass uploaded menu photos directly through `model-backends` (no offline OCR dependency); skip or fall back past CLI backends for image requests and prompt the user to paste menu text when no image-capable backend is available.
+- **Containers & mobile:** Provide `Dockerfile` and `docker-compose.yml` persisting `APP_DATA_DIR`. Wrap `public/` with a responsive PWA manifest and a Capacitor project targeting Android SDK (sideloadable debug APK) and an Xcode iOS project for local sideloading, pointed at a configurable server URL.
+- **Networking & auth:** Local CLI runs default to `127.0.0.1`; containerized/LAN mode binds `0.0.0.0` behind username/password session auth sharing the host's `model-backends` connections. Isolate all per-user profiles, medical/PT/OT notes, plans, check-ins, shopping lists, and trip/dining records under `data/` or `APP_DATA_DIR`.
+- **Acceptance tests:** Do not modify files under `acceptance/`.
