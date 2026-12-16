@@ -66,7 +66,7 @@ export interface AskOptions {
   signal?: AbortSignal;
 }
 
-/** Raised when an image prompt cannot run because only CLI or unlinked backends exist. */
+/** Raised when an image prompt cannot run because no image-capable non-CLI backend is available. */
 export class ImageBackendUnavailableError extends Error {
   constructor(
     message = "No image-capable model backend is available (CLI backends cannot read images). Paste the menu text instead.",
@@ -74,6 +74,25 @@ export class ImageBackendUnavailableError extends Error {
     super(message);
     this.name = "ImageBackendUnavailableError";
   }
+}
+
+const TEXT_ONLY_MODEL =
+  /^(?:deepseek-(?!vl)|gpt-3\.5|o1-mini\b|o3-mini\b|text-|codestral|llama-3(?:\.\d)?-\d+b(?!-vision))/i;
+const IMAGE_REJECTION =
+  /cannot read attachments|no backend is available|image[- ]?url|vision|multimodal|image inputs?|attachments?.*not supported|does not support images?|unsupported (?:image|media|content) type|expected (?:a )?string|must be (?:a )?string/i;
+
+/** True when a backend is non-CLI and not a known text-only model or endpoint. */
+export function backendAcceptsImages(backend: Backend): boolean {
+  if (CLI_ADAPTERS.includes(backend.adapter)) return false;
+  if (
+    backend.baseUrl &&
+    /api\.deepseek\.com/i.test(backend.baseUrl) &&
+    !/vl/i.test(backend.model)
+  ) {
+    return false;
+  }
+  if (TEXT_ONLY_MODEL.test(backend.model)) return false;
+  return true;
 }
 
 /** Where an account's usage numbers come from, or why it has none. */
@@ -129,7 +148,7 @@ export class App {
       if (!backends.length) throw new Error("Agent mode needs a CLI backend");
     }
     if (options.attachments?.length) {
-      backends = backends.filter((backend) => !CLI_ADAPTERS.includes(backend.adapter));
+      backends = backends.filter(backendAcceptsImages);
       if (!backends.length) throw new ImageBackendUnavailableError();
     }
     return backends;
@@ -140,7 +159,7 @@ export class App {
     const hasCommand = lookupOnce(this.hasCommand);
     return this.connections.backends.some(
       (backend) =>
-        !CLI_ADAPTERS.includes(backend.adapter) &&
+        backendAcceptsImages(backend) &&
         Boolean(this.adapters[backend.adapter]) &&
         checkBackend(backend, this.env, hasCommand).available,
     );
@@ -183,9 +202,11 @@ export class App {
     } catch (error) {
       if (
         attachments.length &&
-        attempted === 0 &&
         error instanceof BackendError &&
-        error.kind === "unavailable"
+        ((attempted === 0 && error.kind === "unavailable") ||
+          error.kind === "bad_request" ||
+          ((error.kind === "unavailable" || error.kind === "refused") &&
+            IMAGE_REJECTION.test(error.message)))
       ) {
         throw new ImageBackendUnavailableError();
       }

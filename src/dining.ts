@@ -14,8 +14,8 @@ import {
 } from "./agents.ts";
 import { ImageBackendUnavailableError } from "./app.ts";
 import {
-  checkMeals,
   dailyTargets,
+  dietRules,
   drinkingAllowance,
   mealDrinks,
   mentionsAlcohol,
@@ -29,7 +29,6 @@ import type {
   DiningRecommendationItem,
   DiningRecord,
   MacroRemaining,
-  Meal,
   Profile,
   Trip,
 } from "./types.ts";
@@ -397,24 +396,55 @@ function parseItems(rawList: unknown, category: "meal" | "drink"): DiningRecomme
   return parsed.map((item, i) => ({ ...item, rank: i + 1 }));
 }
 
-function toMealShape(item: DiningRecommendationItem): Meal {
-  const slot = `${item.category === "meal" ? "Meal" : "Drink"} #${item.rank}`;
+function inspectItemRules(
+  item: DiningRecommendationItem,
+  profile: Profile,
+  maxDrinksToday: number,
+  drinkingNote: string,
+): { hardReasons: string[]; softWarnings: string[]; problems: string[] } {
+  const rules = dietRules(profile);
+  const hardReasons = new Set<string>();
+  const softWarnings = new Set<string>();
+  const problems: string[] = [];
+
+  for (const field of [item.name, ...item.ingredients]) {
+    const lower = field.toLowerCase();
+    const hits = rules.filter((rule) => {
+      const cleaned = rule.allow ? lower.replace(rule.allow, " ") : lower;
+      return rule.forbid.test(cleaned);
+    });
+    for (const rule of hits) {
+      if (rule.label.startsWith("dislike:")) {
+        softWarnings.add(`${field} (${rule.label})`);
+        problems.push(`breaks the user's rules: '${field}' (${rule.label}). Replace or fix it.`);
+      } else {
+        hardReasons.add(rule.label);
+        problems.push(`breaks the user's rules: '${field}' (${rule.label}). Replace or fix it.`);
+      }
+    }
+  }
+
+  const effectiveAlcohol = Math.max(
+    item.alcoholDrinks,
+    item.category === "drink" && mentionsAlcohol(item.name) ? 1 : 0,
+  );
+  const alcoholTexts = [item.name, item.description, ...item.ingredients];
+  const hasAlcohol =
+    effectiveAlcohol > 0 || alcoholTexts.some((t) => Boolean(t) && mentionsAlcohol(t));
+  if (maxDrinksToday === 0 && hasAlcohol) {
+    hardReasons.add("no alcohol allowed");
+    problems.push(`${item.name} contains alcohol. ${drinkingNote}`);
+  } else if (maxDrinksToday > 0 && effectiveAlcohol > maxDrinksToday) {
+    hardReasons.add(`exceeds today's limit of ${maxDrinksToday} standard drink(s)`);
+    problems.push(
+      `${item.name} has ${effectiveAlcohol} standard drinks, above today's limit of ${maxDrinksToday}`,
+    );
+  }
+
   return {
-    slot,
-    title: item.name,
-    suggestedTime: "19:00",
-    ingredients: item.ingredients,
-    instructions: item.modifications.join("; "),
-    recipe: [],
-    prepMinutes: 0,
-    eatingMinutes: 30,
-    estimatedCost: null,
-    drink: item.category === "drink" ? item.name : "",
-    alcoholDrinks: item.alcoholDrinks,
-    calories: item.calories,
-    proteinG: item.proteinG,
-    carbsG: item.carbsG,
-    fatG: item.fatG,
+    hardReasons: [...hardReasons],
+    softWarnings: [...softWarnings],
+    problems: [...new Set(problems)],
   };
 }
 
@@ -435,25 +465,9 @@ export function checkDiningRecommendations(
   }
 
   for (const item of [...meals, ...drinks]) {
-    const itemWarnings: string[] = [];
-    const ruleBreaks = checkMeals(profile, [toMealShape(item)]);
-    for (const msg of ruleBreaks) {
-      itemWarnings.push(msg);
-      problems.push(`breaks the user's rules: ${msg}. Replace or fix it.`);
-    }
-    const alcoholTexts = [item.name, item.description, ...item.ingredients];
-    const hasAlcohol =
-      item.alcoholDrinks > 0 || alcoholTexts.some((t) => Boolean(t) && mentionsAlcohol(t));
-    if (maxDrinksToday === 0 && hasAlcohol) {
-      const msg = `${item.name} contains alcohol. ${drinkingNote}`;
-      itemWarnings.push(msg);
-      problems.push(msg);
-    } else if (maxDrinksToday > 0 && item.alcoholDrinks > maxDrinksToday) {
-      const msg = `${item.name} has ${item.alcoholDrinks} standard drinks, above today's limit of ${maxDrinksToday}`;
-      itemWarnings.push(msg);
-      problems.push(msg);
-    }
-    item.warnings = [...new Set(itemWarnings)];
+    const inspected = inspectItemRules(item, profile, maxDrinksToday, drinkingNote);
+    item.warnings = [...new Set([...inspected.hardReasons, ...inspected.softWarnings])];
+    problems.push(...inspected.problems);
   }
 
   const warnings = [...new Set([...meals, ...drinks].flatMap((item) => item.warnings))];
@@ -463,13 +477,52 @@ export function checkDiningRecommendations(
   };
 }
 
+/** Drops any item with hard dietary, allergy, or alcohol-limit violations and re-ranks safe picks. */
+function excludeHardViolations(
+  rec: DiningRecommendation,
+  profile: Profile,
+  maxDrinksToday: number,
+  drinkingNote: string,
+): DiningRecommendation {
+  const excludedWarnings: string[] = [];
+  const filterCategory = (items: DiningRecommendationItem[]): DiningRecommendationItem[] => {
+    const kept: DiningRecommendationItem[] = [];
+    for (const item of items) {
+      const inspected = inspectItemRules(item, profile, maxDrinksToday, drinkingNote);
+      if (inspected.hardReasons.length) {
+        excludedWarnings.push(
+          `Excluded ${item.category} "${item.name}" (${inspected.hardReasons.join(", ")})`,
+        );
+        continue;
+      }
+      kept.push({ ...item, rank: kept.length + 1, warnings: inspected.softWarnings });
+    }
+    return kept;
+  };
+
+  const meals = filterCategory(rec.meals);
+  const drinks = filterCategory(rec.drinks);
+  const itemWarnings = [...meals, ...drinks].flatMap((item) => item.warnings);
+  return {
+    meals,
+    drinks,
+    warnings: [...new Set([...excludedWarnings, ...itemWarnings])],
+    notes: rec.notes,
+  };
+}
+
 function isImageUnavailableError(error: unknown): boolean {
   if (error instanceof ImageBackendUnavailableError) return true;
-  if (error instanceof BackendError && error.kind === "unavailable") {
-    return /cannot read attachments|no backend is available|image-capable|cli/i.test(error.message);
+  if (error instanceof BackendError) {
+    if (error.kind === "bad_request") return true;
+    if (error.kind === "unavailable" || error.kind === "refused") {
+      return /cannot read attachments|no backend is available|image|vision|multimodal|attachment|cli/i.test(
+        error.message,
+      );
+    }
   }
   if (error instanceof Error) {
-    return /cannot read attachments|no image-capable|no non-cli|paste.*menu text/i.test(
+    return /cannot read attachments|no image-capable|no non-cli|paste.*menu text|does not support images?|image[- ]?url/i.test(
       error.message,
     );
   }
@@ -528,6 +581,13 @@ export async function recommendDining(
     throw error;
   }
 
+  const safeRecommendations = excludeHardViolations(
+    result.value,
+    profile,
+    ctx.maxDrinksToday,
+    ctx.drinkingNote,
+  );
+
   const record: DiningRecord = {
     id: randomUUID(),
     date: req.date,
@@ -540,7 +600,7 @@ export async function recommendDining(
     maxDrinksToday: ctx.maxDrinksToday,
     drinkingNote: ctx.drinkingNote,
     ...(trip ? { travel: planTravel(trip) } : {}),
-    recommendations: result.value,
+    recommendations: safeRecommendations,
     model: result.model,
   };
   return store.saveDiningRecord(record);
