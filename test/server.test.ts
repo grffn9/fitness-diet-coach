@@ -211,3 +211,50 @@ test("profile UI renders expanded fields with CSP-safe DOM updates", () => {
     assert.match(html, new RegExp(`<textarea\\b[^>]*name="${name}"`));
   }
 });
+
+test("the readiness endpoint reflects logged sleep and external workouts", async () => {
+  const state = await (await fetch(`${base}/api/state`)).json();
+  const before = await (await fetch(`${base}/api/readiness?date=${state.tomorrow}`)).json();
+  const saved = await json("POST", "/api/checkin", {
+    date: state.today,
+    sleepHours: 4.5,
+    externalWorkouts: [{ type: "Basketball", durationMinutes: 90, intensity: "high" }],
+  });
+  assert.equal(saved.status, 200);
+  const after = await (await fetch(`${base}/api/readiness?date=${state.tomorrow}`)).json();
+  assert.equal(after.date, state.tomorrow);
+  assert.equal(after.readiness.status, "recovery");
+  assert.equal(after.readiness.latestSleep.hours, 4.5);
+  assert.ok(after.readiness.externalLoad > before.readiness.externalLoad);
+  assert.ok(after.targets.calories > before.targets.calories);
+  assert.match(after.targets.why.join(" "), /external workouts/i);
+  assert.equal((await fetch(`${base}/api/readiness?date=2026-1-1`)).status, 400);
+});
+
+test("the check-in card logs sleep and external workouts and shows readiness with safe DOM", () => {
+  const html = readFileSync(path.join(ROOT, "public", "index.html"), "utf8");
+  const js = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
+  for (const name of [
+    "sleepHours",
+    "externalWorkoutType",
+    "externalWorkoutMinutes",
+    "externalWorkoutIntensity",
+  ]) {
+    assert.ok(html.includes(`name="${name}"`), `index.html missing ${name}`);
+  }
+  for (const id of [
+    "readiness",
+    "external-workouts",
+    "add-external-workout",
+    "external-workout-row",
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `index.html missing #${id}`);
+  }
+  for (const intensity of ["low", "moderate", "high"]) {
+    assert.match(html, new RegExp(`<option value="${intensity}"`));
+  }
+  assert.match(js, /function renderReadiness\(\)/);
+  assert.match(js, /externalWorkouts:/);
+  assert.equal(js.includes("innerHTML"), false);
+  assert.equal(/\sstyle=/.test(html), false);
+});

@@ -186,6 +186,7 @@ export class Store {
     return ended;
   }
 
+  /** Merges partial reports. A supplied workout list replaces that day's list, including []. */
   saveCheckIn(checkIn: CheckIn): CheckIn {
     let merged = checkIn;
     this.update((data) => {

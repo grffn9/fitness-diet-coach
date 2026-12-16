@@ -14,20 +14,13 @@ import {
   TripRequiredError,
 } from "./dining.ts";
 import { dailyTargets, mealDrinks, weightTrend } from "./nutrition.ts";
-import { planDue, Planner, targetDate } from "./planner.ts";
+import { planDue, Planner, targetDate, trainingForDay } from "./planner.ts";
 import { parseCheckIn, parseProfile, ValidationError } from "./profile.ts";
 import { buildShoppingList, DEFAULT_SHOPPING_DAYS, MAX_SHOPPING_DAYS } from "./shopping.ts";
 import type { Store } from "./store.ts";
 import { EQUIPMENT_LABELS, FOOD_SOURCE_INFO, MAX_TRIP_DAYS, parseTrip } from "./travel.ts";
 import { EQUIPMENT, FOOD_SOURCES } from "./types.ts";
-import {
-  addDays,
-  chooseSplit,
-  isoDate,
-  isTrainingDay,
-  medicalFlags,
-  needsClearance,
-} from "./training.ts";
+import { addDays, chooseSplit, isoDate, medicalFlags, needsClearance } from "./training.ts";
 
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_DINING_BODY_BYTES = 8 * 1024 * 1024;
@@ -235,7 +228,21 @@ export function dashboardState(deps: DashboardDeps) {
   const tomorrow = addDays(today, 1);
   const from = addDays(today, -profile.historyDays);
   const checkIns = store.checkIns(from, today);
+  const plans = store.plans(from, today);
   const flags = medicalFlags(profile);
+  const split = chooseSplit(profile, flags);
+  const todayTraining = trainingForDay(profile, today, split, checkIns, plans);
+  const targetsFor = (date: string, trainingDay: boolean) =>
+    dailyTargets(profile, checkIns, {
+      date,
+      trainingDay,
+      pregnancy: flags.includes("pregnancy"),
+    });
+  const todayTargets = targetsFor(today, todayTraining.trainingDay);
+  const tomorrowTargets = targetsFor(
+    tomorrow,
+    trainingForDay(profile, tomorrow, split, checkIns, plans).trainingDay,
+  );
   return {
     profile,
     trip,
@@ -244,22 +251,52 @@ export function dashboardState(deps: DashboardDeps) {
     next,
     plans: { [today]: store.plan(today), [tomorrow]: store.plan(tomorrow) },
     planning: [today, tomorrow].filter((d) => planner.isPlanning(d)),
-    split: chooseSplit(profile, flags),
+    split,
     medicalFlags: flags,
     needsClearance: needsClearance(profile, flags),
-    targets: dailyTargets(profile, checkIns, {
-      trainingDay: isTrainingDay(profile, next),
-      pregnancy: flags.includes("pregnancy"),
-    }),
+    readiness: todayTraining.readiness,
+    targets: next === today ? todayTargets : tomorrowTargets,
+    targetsByDate: { [today]: todayTargets, [tomorrow]: tomorrowTargets },
     trend: weightTrend(profile, checkIns),
     checkIns,
-    history: store.plans(from, today).map((p) => ({
+    history: plans.map((p) => ({
       date: p.date,
       title: p.workout.title,
       sessionType: p.workout.sessionType,
       meals: p.meals.meals.map((m) => m.title),
       status: store.checkIn(p.date)?.workout ?? null,
     })),
+  };
+}
+
+/**
+ * A day's readiness from logged sleep and external workouts, with the session and the
+ * calorie and macro targets the planner would use for it.
+ */
+export function readinessState(store: Store, date: string) {
+  const profile = store.profile;
+  if (!profile) return null;
+  const from = addDays(date, -profile.historyDays);
+  const checkIns = store.checkIns(from, date);
+  const flags = medicalFlags(profile);
+  const training = trainingForDay(
+    profile,
+    date,
+    chooseSplit(profile, flags),
+    checkIns,
+    store.plans(from, addDays(date, -1)),
+  );
+  return {
+    date,
+    readiness: training.readiness,
+    sessionType: training.sessionType,
+    recovery: training.recovery ?? null,
+    rotationNote: training.rotationNote,
+    targets: dailyTargets(profile, checkIns, {
+      date,
+      trainingDay: training.trainingDay,
+      pregnancy: flags.includes("pregnancy"),
+    }),
   };
 }
 
@@ -492,6 +529,14 @@ export function createServer(deps: ServerDeps): http.Server {
           const { store } = requireUserContext(req);
           const checkIn = store.saveCheckIn(parseCheckIn(await readJson(req)));
           return sendJson(res, 200, checkIn, cors);
+        }
+        case "GET /api/readiness": {
+          const { store } = requireUserContext(req);
+          const date = url.searchParams.get("date") ?? isoDate((deps.now ?? (() => new Date()))());
+          if (!DATE.test(date)) throw new HttpError(400, "date must be YYYY-MM-DD");
+          const report = readinessState(store, date);
+          if (!report) throw new HttpError(409, "Fill in your profile first");
+          return sendJson(res, 200, report, cors);
         }
         case "GET /api/shopping-list": {
           const { store } = requireUserContext(req);

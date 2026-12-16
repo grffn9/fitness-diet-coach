@@ -4,6 +4,7 @@ import type {
   Constraint,
   DietStyle,
   DrinkingLevel,
+  ExternalWorkout,
   HistoryDay,
   Meal,
   MealGuidance,
@@ -11,6 +12,7 @@ import type {
   Profile,
   Targets,
 } from "./types.ts";
+import { addDays } from "./training.ts";
 
 const ACTIVITY: Record<Profile["activityLevel"], number> = {
   sedentary: 1.2,
@@ -36,6 +38,28 @@ const PROTEIN_PER_KG: Record<Profile["goal"], number> = {
   endurance: 1.4,
   general_health: 1.2,
 };
+
+// Approximate gross METs within the light, moderate and vigorous bands of the Adult Compendium.
+// Subtract resting energy because the baseline target already includes it.
+const WORKOUT_METS: Record<ExternalWorkout["intensity"], number> = {
+  low: 2.5,
+  moderate: 4,
+  high: 7,
+};
+
+function externalWorkoutCalories(date: string, checkIns: CheckIn[], weightKg: number): number {
+  const yesterday = addDays(date, -1);
+  return checkIns.reduce((total, checkIn) => {
+    if (checkIn.date !== date && checkIn.date !== yesterday) return total;
+    const netCalories = (checkIn.externalWorkouts ?? []).reduce(
+      (sum, workout) =>
+        sum + (WORKOUT_METS[workout.intensity] - 1) * weightKg * (workout.durationMinutes / 60),
+      0,
+    );
+    // Leave a share for next-day refuelling, including plans built after an evening workout.
+    return total + netCalories * (checkIn.date === date ? 0.75 : 0.25);
+  }, 0);
+}
 
 /** Mifflin-St Jeor resting energy, kcal per day. "other" uses the midpoint of the two. */
 export function bmr(profile: Pick<Profile, "sex" | "age" | "heightCm">, weightKg: number): number {
@@ -81,7 +105,7 @@ export function weightTrend(profile: Profile, checkIns: CheckIn[]): WeightTrend 
 export function dailyTargets(
   profile: Profile,
   checkIns: CheckIn[],
-  options: { trainingDay: boolean; pregnancy?: boolean } = { trainingDay: true },
+  options: { trainingDay: boolean; pregnancy?: boolean; date?: string } = { trainingDay: true },
 ): Targets {
   const trend = weightTrend(profile, checkIns);
   const weight = trend.latestKg;
@@ -133,6 +157,17 @@ export function dailyTargets(
   if (calories < floor) {
     calories = floor;
     why.push(`Held at a floor of ${Math.round(floor)} kcal.`);
+  }
+
+  if (options.date) {
+    const estimate = Math.round(externalWorkoutCalories(options.date, checkIns, weight));
+    if (estimate > 0) {
+      const extra = Math.min(estimate, Math.round(tdee / 2));
+      calories += extra;
+      why.push(
+        `Logged external workouts: +${extra} kcal of estimated extra energy (75% on the activity day, 25% the next day)${extra < estimate ? ", limited to half your estimated maintenance calories" : ""}.`,
+      );
+    }
   }
 
   const heightM = profile.heightCm / 100;

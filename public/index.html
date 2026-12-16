@@ -602,6 +602,7 @@
 
             <article class="card">
               <h2>Check in for <span id="checkin-date"></span></h2>
+              <div id="readiness" role="status"></div>
               <form id="checkin-form" novalidate>
                 <div class="grid two">
                   <label
@@ -671,9 +672,48 @@
                     placeholder="e.g. loved the curry, lunch was too big"
                   ></textarea>
                 </label>
+                <fieldset>
+                  <legend>External workouts</legend>
+                  <div id="external-workouts"></div>
+                  <button type="button" id="add-external-workout">Add external workout</button>
+                </fieldset>
                 <p id="checkin-msg" class="muted small" role="status"></p>
-                <button type="submit">Save check-in</button>
+                <button type="submit" id="checkin-save">Save check-in</button>
               </form>
+              <template id="external-workout-row">
+                <fieldset class="grid two">
+                  <legend>Activity</legend>
+                  <label>
+                    Type
+                    <input
+                      name="externalWorkoutType"
+                      placeholder="e.g. Soccer"
+                      maxlength="80"
+                      required
+                    />
+                  </label>
+                  <label>
+                    Duration (minutes)
+                    <input
+                      name="externalWorkoutMinutes"
+                      type="number"
+                      min="1"
+                      max="1440"
+                      step="any"
+                      required
+                    />
+                  </label>
+                  <label>
+                    Intensity
+                    <select name="externalWorkoutIntensity">
+                      <option value="low">Low</option>
+                      <option value="moderate" selected>Moderate</option>
+                      <option value="high">High</option>
+                    </select>
+                  </label>
+                  <button type="button" data-remove-workout>Remove activity</button>
+                </fieldset>
+              </template>
             </article>
 
             <article class="card" id="shopping-card">

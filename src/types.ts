@@ -132,6 +132,24 @@ export const CONDITIONS = [
   "recent_surgery",
 ] as const;
 
+export const EXTERNAL_WORKOUT_INTENSITIES = ["low", "moderate", "high"] as const;
+
+export interface ExternalWorkout {
+  type: string;
+  durationMinutes: number;
+  intensity: (typeof EXTERNAL_WORKOUT_INTENSITIES)[number];
+}
+
+export interface Readiness {
+  date: string;
+  status: "unlogged" | "ready" | "reduced" | "recovery";
+  latestSleep: { date: string; hours: number } | null;
+  /** Recent external activity, weighted by effort and recency, in moderate-equivalent minutes. */
+  externalLoad: number;
+  externalWorkouts: (ExternalWorkout & { date: string; load: number })[];
+  reasons: string[];
+}
+
 /** What the user reports at the end of a day. Every field but date is optional. */
 export interface CheckIn {
   date: string;
@@ -150,6 +168,7 @@ export interface CheckIn {
   /** 1-5. */
   energy?: number;
   sleepHours?: number;
+  externalWorkouts?: ExternalWorkout[];
 }
 
 export interface Split {

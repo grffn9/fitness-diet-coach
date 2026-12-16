@@ -5,7 +5,7 @@ A local exercise and diet coach. Every evening it plans tomorrow, or every morni
 - **Profile page first.** Age, height, weight, goals, training days, equipment, medical conditions, injuries, medications, pasted medical records, diet style, constraints (gluten-free, dairy-free, halal and more), allergies, dislikes, favorite meals and when to plan.
 - **Exercise agent.** Picks the training split (full body, upper/lower, push/pull/legs, PPL + upper/lower, PPL ×2, or full body + conditioning) from your days, experience, goal and medical flags. It rotates sessions, so a skipped leg day comes back, and progresses from logged loads and RPE. It also turns conditions and injuries into hard rules (knee, shoulder, back, high blood pressure, heart, pregnancy and others). A condition that needs a clinician's go-ahead holds you to moderate full-body sessions until you mark yourself cleared.
 - **Diet agent.** Calorie and macro targets come from Mifflin-St Jeor and your goal, adjusted for training or rest day and for your weight trend: a stalled cut drops 150 kcal, and losing too fast adds it back. The app checks every ingredient against your constraints, allergies and dislikes. If a meal breaks one, the agent is asked again, and anything still left is flagged on the dashboard.
-- **Dashboard.** Today's and tomorrow's plan, macro bars, a daily check-in (workout done, RPE, soreness, pain, weight, meal adherence, sleep, energy), a weight chart and recent history.
+- **Dashboard.** Today's and tomorrow's plan, macro bars, a daily check-in (workout done, RPE, soreness, pain, weight, meal adherence, sleep, energy and external workouts), readiness, a weight chart and recent history.
 
 It is built on [agent-app-template](https://github.com/grffn9/agent-app-template), so plans run on whatever AI you already pay for through [model-backends](https://github.com/grffn9/model-backends). That can be a subscription CLI (Claude Code, Copilot, Codex, Antigravity), an API key, or an OpenAI-compatible host. Each request falls back to the next account on a limit or outage.
 
@@ -157,10 +157,12 @@ Everything lives in `data/coach.json` (gitignored), or in the folder `APP_DATA_D
 
 ## How a plan is built
 
-1. `training.ts` turns conditions and medical free text into flags, picks the split, and works out the next session in the rotation from recent plans and check-ins. It also adds recovery flags: pain, severe soreness, two RPE 9+ sessions (deload), low sleep and skipped sessions.
-2. `nutrition.ts` sets the day's targets from the profile and the weight trend.
+1. `training.ts` turns conditions and medical free text into flags, picks the split, and works out the next session from recent plans and check-ins. Sleep and recent external workload can lower the session's effort and volume or defer the next slot in the rotation until after a recovery day. Clinician restrictions and prescribed OT/PT work still apply.
+2. `nutrition.ts` sets the day's targets from the profile and weight trend. For logged external workouts, a coarse estimate based on duration, intensity, and body weight allocates 75% of the extra energy to the activity day and 25% to the following day. The daily addition is capped at half the estimated maintenance calories. [2024 Adult Compendium of Physical Activities](https://pmc.ncbi.nlm.nih.gov/articles/PMC10818145/)
 3. `agents.ts` sends each agent a JSON brief and asks for JSON back. It checks the answer: a missing session, rule-breaking ingredients, or calories or protein more than 10% off the targets. On a problem it asks once more with the problems listed.
 4. `planner.ts` runs both agents in parallel and saves the plan.
+
+Log sleep and any outside activities under **Check in for today**. Each activity takes a type, duration in minutes, and low, moderate, or high intensity. Saving updates the readiness estimate immediately. Use **Rebuild** on an existing plan to apply the latest check-in. API: `POST /api/checkin` (`{date, sleepHours, externalWorkouts: [{type, durationMinutes, intensity}]}`; a supplied list replaces that day's list) and `GET /api/readiness?date=` (readiness, the session the planner would pick, and that day's calorie and macro targets). Both need a signed-in session in LAN mode and only see your own logs.
 
 ## Develop
 

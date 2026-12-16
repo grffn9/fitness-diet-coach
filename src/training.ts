@@ -4,6 +4,7 @@ import type {
   Equipment,
   HistoryDay,
   Profile,
+  Readiness,
   Split,
   SplitId,
   TrainingLocation,
@@ -207,6 +208,28 @@ export function nextSessionType(split: Split, recent: RecentSession[]): string {
   return split.rotation[(index + 1) % split.rotation.length] ?? split.rotation[0] ?? "full_body_a";
 }
 
+const LOWER_BODY_ACTIVITY =
+  /\b(soccer|football|basketball|run(?:ning|s)?|jogg?(?:ing)?|cycling|bik(?:e|ing)|hik(?:e|ing)|ski(?:ing)?|squats?|leg day)\b/i;
+const UPPER_BODY_ACTIVITY =
+  /\b(climb(?:ing)?|swim(?:ming)?|row(?:ing)?|paddl(?:e|ing)|upper body)\b/i;
+
+/** Defers the next slot in the split when rest or overlapping sports take priority. */
+export function recoverySessionReason(session: string, readiness: Readiness): string | null {
+  if (readiness.status === "recovery") return "Readiness calls for a light recovery day.";
+  if (readiness.status !== "reduced") return null;
+  const upper = /^(upper|push|pull|full_body)/.test(session);
+  const lower = /^(lower|legs|conditioning|full_body)/.test(session);
+  const overlappingLoad = readiness.externalWorkouts.reduce(
+    (sum, workout) =>
+      (upper && UPPER_BODY_ACTIVITY.test(workout.type)) ||
+      (lower && LOWER_BODY_ACTIVITY.test(workout.type))
+        ? sum + workout.load
+        : sum,
+    0,
+  );
+  return overlappingLoad >= 50 ? "Recent external workouts loaded the same muscles." : null;
+}
+
 /** Recovery signals from recent check-ins that should lighten the next session. */
 export function recoveryFlags(checkIns: CheckIn[], today: string): string[] {
   const recent = checkIns
@@ -214,18 +237,34 @@ export function recoveryFlags(checkIns: CheckIn[], today: string): string[] {
     .sort((a, b) => b.date.localeCompare(a.date))
     .slice(0, 7);
   const flags: string[] = [];
-  const last = recent[0];
+  const last = recent.find(hasWorkoutFeedback);
   if (last?.pain?.trim()) flags.push(`reported_pain: ${last.pain.trim()}`);
   if (last && (last.soreness ?? 0) >= 3) flags.push("severe_soreness");
-  const hard = recent.slice(0, 3).filter((c) => (c.rpe ?? 0) >= 9).length;
+  const hard = recent
+    .filter((c) => c.rpe !== undefined)
+    .slice(0, 3)
+    .filter((c) => (c.rpe ?? 0) >= 9).length;
   if (hard >= 2) flags.push("deload: two or more of the last three sessions at RPE 9+");
-  const sleep = recent.slice(0, 3).flatMap((c) => (c.sleepHours ? [c.sleepHours] : []));
+  const sleepFrom = addDays(today, -2);
+  const sleep = recent.flatMap((c) =>
+    c.date >= sleepFrom && c.sleepHours !== undefined ? [c.sleepHours] : [],
+  );
   if (sleep.length >= 2 && sleep.reduce((a, b) => a + b, 0) / sleep.length < 6) {
     flags.push("low_sleep: under 6 hours on average lately");
   }
   const skipped = recent.filter((c) => c.workout === "skipped").length;
   if (skipped >= 3) flags.push("adherence: several skipped sessions, keep it short and doable");
   return flags;
+}
+
+function hasWorkoutFeedback(checkIn?: CheckIn): boolean {
+  return Boolean(
+    checkIn &&
+    (checkIn.workout ||
+      checkIn.pain?.trim() ||
+      checkIn.soreness !== undefined ||
+      checkIn.rpe !== undefined),
+  );
 }
 
 export type EquipmentCategory = "barbell" | "dumbbell" | "band" | "cable" | "machine";
@@ -323,9 +362,11 @@ function parseLoad(text: string): { value: number; unit: "kg" | "lb" } | null {
 
 function parseRpe(text: string): number | null {
   if (/\b(1rm|max effort|to failure|all[- ]out)\b/i.test(text)) return 10;
-  const match = text.match(/\brpe\s*[:@]?\s*(\d+(?:\.\d+)?)/i);
+  const match = text.match(
+    /\brpe\s*[:@]?\s*(\d+(?:\.\d+)?)(?:\s*(?:[-–—]|to)\s*(\d+(?:\.\d+)?))?/i,
+  );
   if (!match?.[1]) return null;
-  const rpe = Number.parseFloat(match[1]);
+  const rpe = Math.max(Number(match[1]), Number(match[2] ?? match[1]));
   return Number.isFinite(rpe) ? rpe : null;
 }
 
@@ -334,11 +375,12 @@ export function workoutGuardrails(
   profile: Profile,
   flags: string[],
   recent: RecentDay[],
+  recovery?: "reduced" | "recovery",
 ): WorkoutGuardrails {
   const clearanceHold = needsClearance(profile, flags) || flags.includes("needs_clearance");
   const deload = flags.some((f) => f.startsWith("deload"));
   const sorted = [...recent].sort((a, b) => b.date.localeCompare(a.date));
-  const latestCheckIn = sorted.find((d) => d.checkIn)?.checkIn;
+  const latestCheckIn = sorted.find((day) => hasWorkoutFeedback(day.checkIn))?.checkIn;
   const recentIssue = Boolean(
     latestCheckIn &&
     (latestCheckIn.workout === "skipped" ||
@@ -348,6 +390,7 @@ export function workoutGuardrails(
       latestCheckIn.pain?.trim()),
   );
   const holdOrReduce =
+    recovery !== undefined ||
     clearanceHold ||
     deload ||
     recentIssue ||
@@ -359,10 +402,15 @@ export function workoutGuardrails(
         f.startsWith("adherence"),
     );
 
-  const maxRpe = clearanceHold ? 6 : deload ? 7 : holdOrReduce ? 8 : 9.5;
-  const maxSetsPerExercise = clearanceHold || deload ? 3 : 6;
+  const baseMaxRpe = clearanceHold ? 6 : deload ? 7 : holdOrReduce ? 8 : 9.5;
+  const maxRpe =
+    recovery === "recovery" ? 4 : recovery === "reduced" ? Math.min(6, baseMaxRpe) : baseMaxRpe;
+  const maxSetsPerExercise =
+    recovery === "recovery" ? 2 : recovery || clearanceHold || deload ? 3 : 6;
   const timeCapSets = Math.max(4, Math.floor(profile.sessionMinutes / 2));
-  const maxTotalSets = deload ? Math.min(timeCapSets, 12) : timeCapSets;
+  const volumeCap =
+    recovery === "recovery" ? 6 : recovery === "reduced" ? 10 : deload ? 12 : timeCapSets;
+  const maxTotalSets = Math.min(timeCapSets, volumeCap);
 
   const recentLoads = new Map<string, RecentLoad>();
   for (const day of sorted) {
@@ -387,13 +435,22 @@ export function workoutGuardrails(
     rules.push(
       "Deload active: reduce volume (max 3 sets/exercise, <= 12 total sets) and keep RPE <= 7.",
     );
-  } else if (holdOrReduce) {
+  } else if (holdOrReduce && !recovery) {
     rules.push(
       "Hold or reduce progression due to recent pain, fatigue, or missed sessions (RPE <= 8, no load increases).",
     );
-  } else {
+  } else if (!holdOrReduce) {
     rules.push(
       "Progression bound: increase load by at most 10% (or 5 kg / 10 lb) and sets by at most +2 over recent sessions.",
+    );
+  }
+  if (recovery) {
+    rules.push(
+      `Readiness limit: RPE <= ${maxRpe}, max ${maxSetsPerExercise} sets/exercise, no load increases. ${
+        recovery === "recovery"
+          ? "Keep the session to easy recovery and prescribed OT/PT work."
+          : "Use lighter loads and include an RPE in each working exercise's intensity."
+      } Follow clinician restrictions in all cases.`,
     );
   }
   rules.push(
@@ -516,10 +573,15 @@ const FLAG_FORBIDDEN_EXERCISES: [string, RegExp, string][] = [
 export function checkWorkoutSafety(
   profile: Profile,
   plan: WorkoutPlan,
-  ctx: { trainingDay: boolean; flags: string[]; recent: RecentDay[] },
+  ctx: {
+    trainingDay: boolean;
+    flags: string[];
+    recent: RecentDay[];
+    recovery?: "reduced" | "recovery";
+  },
 ): string[] {
   const problems: string[] = [];
-  const guardrails = workoutGuardrails(profile, ctx.flags, ctx.recent);
+  const guardrails = workoutGuardrails(profile, ctx.flags, ctx.recent, ctx.recovery);
   const equip = availableEquipment(profile);
 
   // 1. Time limits
@@ -529,7 +591,7 @@ export function checkWorkoutSafety(
     );
   }
   const totalSets = plan.exercises.reduce((sum, e) => sum + e.sets, 0);
-  if (ctx.trainingDay && totalSets > guardrails.maxTotalSets) {
+  if ((ctx.trainingDay || ctx.recovery) && totalSets > guardrails.maxTotalSets) {
     problems.push(
       `total working sets (${totalSets}) exceeds time/volume limit (${guardrails.maxTotalSets} sets for ${profile.sessionMinutes} min)`,
     );
@@ -616,12 +678,17 @@ export function checkWorkoutSafety(
   // 5. Safety guardrails: progression bounds, deloads, clearance holds
   for (const ex of plan.exercises) {
     const rpe = parseRpe(ex.intensity);
+    if (ctx.recovery === "reduced" && ctx.trainingDay && rpe === null) {
+      problems.push(`"${ex.name}" needs an RPE to check the readiness limit`);
+    }
     if (rpe !== null && rpe > guardrails.maxRpe) {
-      const why = guardrails.clearanceHold
-        ? "clinician-clearance hold (max RPE 6)"
-        : guardrails.deload
-          ? "deload (max RPE 7)"
-          : `safety guardrail (max RPE ${guardrails.maxRpe})`;
+      const why = ctx.recovery
+        ? `readiness limit (max RPE ${guardrails.maxRpe})`
+        : guardrails.clearanceHold
+          ? "clinician-clearance hold (max RPE 6)"
+          : guardrails.deload
+            ? "deload (max RPE 7)"
+            : `safety guardrail (max RPE ${guardrails.maxRpe})`;
       problems.push(`"${ex.name}" intensity (${ex.intensity}) exceeds ${why}`);
     }
     if (ex.sets > guardrails.maxSetsPerExercise) {

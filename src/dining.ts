@@ -20,9 +20,10 @@ import {
   mealDrinks,
   mentionsAlcohol,
 } from "./nutrition.ts";
+import { trainingForDay } from "./planner.ts";
 import { Reader, ValidationError } from "./profile.ts";
 import type { Store } from "./store.ts";
-import { addDays, isoDate, isTrainingDay, medicalFlags } from "./training.ts";
+import { addDays, chooseSplit, isoDate, medicalFlags } from "./training.ts";
 import { dietTravelPrompt, planTravel } from "./travel.ts";
 import type {
   DiningRecommendation,
@@ -229,7 +230,14 @@ export function computeDiningContext(
   const baseTargets =
     plan?.meals.targets ??
     dailyTargets(profile, checkIns, {
-      trainingDay: isTrainingDay(profile, req.date),
+      date: req.date,
+      trainingDay: trainingForDay(
+        profile,
+        req.date,
+        chooseSplit(profile, flags),
+        checkIns,
+        store.plans(from, addDays(req.date, -1)),
+      ).trainingDay,
       pregnancy,
     });
 

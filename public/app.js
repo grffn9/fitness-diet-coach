@@ -57,6 +57,7 @@ let currentUser = null;
 let authMode = "login";
 let selectedDay = "today";
 let sessionEpoch = 0;
+let checkInDraft = null;
 
 /** Builds an element. Children may be strings (as text), nodes, or falsy (skipped). */
 function h(tag, attrs = {}, ...children) {
@@ -284,6 +285,11 @@ function resetUserState() {
   building = false;
   $("#profile-form").reset();
   $("#checkin-form").reset();
+  checkInDraft = null;
+  const checkInSave = $("#checkin-save");
+  if (checkInSave) checkInSave.disabled = false;
+  $("#external-workouts")?.replaceChildren();
+  $("#readiness")?.replaceChildren();
   $("#profile-errors").hidden = true;
   $("#checkin-msg").textContent = "";
   $("#models-line").textContent = "";
@@ -600,9 +606,10 @@ let polling = null;
 /** A scheduled plan may be building on the server: refresh until it's done. */
 function pollWhilePlanning() {
   if (polling) return;
+  const epoch = sessionEpoch;
   polling = setInterval(async () => {
     const next = await api("GET", "/api/state").catch(() => null);
-    if (!next) return;
+    if (!next || epoch !== sessionEpoch) return;
     if (!next.planning?.length) {
       clearInterval(polling);
       polling = null;
@@ -725,14 +732,14 @@ function macroBar(name, value, target, unit) {
 function renderMeals(plan) {
   const card = $("#meals-card");
   if (!plan) {
-    const t = state.targets;
+    const t = state.targetsByDate?.[dayDate()] ?? state.targets;
     fill(
       card,
       h("h2", {}, "Meals"),
       h(
         "p",
         { class: "muted" },
-        `Next target: ${t.calories} kcal · ${t.proteinG} g protein · ${t.carbsG} g carbs · ${t.fatG} g fat`,
+        `Daily target: ${t.calories} kcal · ${t.proteinG} g protein · ${t.carbsG} g carbs · ${t.fatG} g fat`,
       ),
       list(t.why, "muted small plain"),
     );
@@ -886,7 +893,59 @@ function renderMeal(meal) {
   );
 }
 
+const READINESS_LABELS = {
+  unlogged: "Awaiting sleep or activity logs",
+  ready: "No recovery flags",
+  reduced: "Lighter training",
+  recovery: "Recovery day",
+};
+
+function renderReadiness() {
+  const report = state.readiness;
+  const sleep = report?.latestSleep;
+  fill(
+    $("#readiness"),
+    report
+      ? h(
+          "p",
+          { class: "small" },
+          h("strong", {}, `Readiness: ${READINESS_LABELS[report.status]}. `),
+          sleep ? `Last logged sleep: ${sleep.hours} h (${sleep.date}). ` : null,
+          report.externalLoad > 0
+            ? `Recent external workout load: ${report.externalLoad} moderate-equivalent minutes. `
+            : null,
+          report.reasons.join(" "),
+        )
+      : null,
+  );
+}
+
+function syncExternalWorkoutButton() {
+  $("#add-external-workout").disabled = $("#external-workouts").children.length >= 12;
+}
+
+function addExternalWorkoutRow(workout) {
+  const row = $("#external-workout-row").content.firstElementChild.cloneNode(true);
+  const type = row.querySelector('[name="externalWorkoutType"]');
+  if (workout) {
+    type.value = workout.type;
+    row.querySelector('[name="externalWorkoutMinutes"]').value = workout.durationMinutes;
+    row.querySelector('[name="externalWorkoutIntensity"]').value = workout.intensity;
+  }
+  row.querySelector("[data-remove-workout]").addEventListener("click", () => {
+    row.remove();
+    checkInDraft = { date: state.today };
+    syncExternalWorkoutButton();
+    $("#add-external-workout").focus();
+  });
+  $("#external-workouts").append(row);
+  syncExternalWorkoutButton();
+  if (!workout) type.focus();
+}
+
 function renderCheckIn() {
+  renderReadiness();
+  if (checkInDraft?.date === state.today) return;
   const f = $("#checkin-form");
   $("#checkin-date").textContent = "today";
   const existing = state.checkIns.find((c) => c.date === state.today) ?? {};
@@ -904,6 +963,9 @@ function renderCheckIn() {
     f[key].value = existing[key] ?? "";
   }
   f.weight.value = existing.weightKg ? round1(showWeight(existing.weightKg)) : "";
+  fill($("#external-workouts"));
+  for (const workout of existing.externalWorkouts ?? []) addExternalWorkoutRow(workout);
+  syncExternalWorkoutButton();
   setUnitLabels();
 }
 
@@ -911,7 +973,18 @@ async function saveCheckIn(event) {
   event.preventDefault();
   const f = $("#checkin-form");
   const msg = $("#checkin-msg");
-  const body = { date: state.today };
+  const button = $("#checkin-save");
+  if (button.disabled) return;
+  const epoch = sessionEpoch;
+  const draft = checkInDraft;
+  const body = {
+    date: state.today,
+    externalWorkouts: Array.from($("#external-workouts").children, (row) => ({
+      type: row.querySelector('[name="externalWorkoutType"]').value.trim(),
+      durationMinutes: row.querySelector('[name="externalWorkoutMinutes"]').valueAsNumber,
+      intensity: row.querySelector('[name="externalWorkoutIntensity"]').value,
+    })),
+  };
   for (const key of ["workout", "mealAdherence", "pain", "workoutNotes", "mealNotes"]) {
     if (f[key].value) body[key] = f[key].value;
   }
@@ -919,16 +992,28 @@ async function saveCheckIn(event) {
     if (f[key].value !== "") body[key] = Number(f[key].value);
   }
   if (f.weight.value !== "") body.weightKg = round1(toKg(Number(f.weight.value)));
+  button.disabled = true;
   try {
     await api("POST", "/api/checkin", body);
+    if (epoch !== sessionEpoch) return;
+    const refreshed = await api("GET", "/api/state").catch(() => null);
+    if (epoch !== sessionEpoch) return;
+    if (!refreshed) {
+      msg.textContent = "Saved. Readiness will refresh when you reload the page.";
+      msg.className = "small ok";
+      return;
+    }
+    state = refreshed;
+    if (checkInDraft === draft) checkInDraft = null;
+    renderDashboard();
     msg.textContent = "Saved. The next plan will use it.";
     msg.className = "small ok";
-    state = await api("GET", "/api/state");
-    renderWeight();
-    renderHistory();
   } catch (error) {
+    if (epoch !== sessionEpoch) return;
     msg.textContent = error.problems?.join("; ") || error.message;
     msg.className = "small error";
+  } finally {
+    if (epoch === sessionEpoch) button.disabled = false;
   }
 }
 
@@ -1888,6 +1973,13 @@ async function start() {
       .join("\n\n");
   });
   $("#checkin-form").addEventListener("submit", saveCheckIn);
+  $("#checkin-form").addEventListener("input", () => {
+    checkInDraft = { date: state.today };
+  });
+  $("#add-external-workout").addEventListener("click", () => {
+    checkInDraft = { date: state.today };
+    addExternalWorkoutRow();
+  });
   $("#build-plan").addEventListener("click", buildPlan);
   $("#build-shopping").addEventListener("click", buildShopping);
   $("#travel-form").addEventListener("submit", startTrip);

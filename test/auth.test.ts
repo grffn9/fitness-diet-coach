@@ -98,6 +98,7 @@ test("multi-user server enforces session auth, isolates user data, and serves he
     auth,
     asker,
     publicDir: path.join(ROOT, "public"),
+    now: () => new Date(2026, 11, 1, 12),
     log: (m) => logs.push(m),
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -137,6 +138,7 @@ test("multi-user server enforces session auth, isolates user data, and serves he
       401,
     );
     assert.equal((await fetch(`${base}/api/models`)).status, 401);
+    assert.equal((await fetch(`${base}/api/checkin`, { method: "POST" })).status, 401);
 
     // Register Alice
     const regAlice = await fetch(`${base}/api/auth/register`, {
@@ -167,13 +169,27 @@ test("multi-user server enforces session auth, isolates user data, and serves he
     });
     assert.equal(aliceProfile.status, 200);
     const aliceState = await aliceProfile.json();
+    assert.equal(aliceState.readiness.status, "unlogged");
 
-    const aliceCheckIn = await fetch(`${base}/api/checkin`, {
-      method: "POST",
-      headers: { "content-type": "application/json", cookie: aliceCookie },
-      body: JSON.stringify({ date: aliceState.today, weightKg: 61.5 }),
+    const soccer = { type: "Soccer", durationMinutes: 75, intensity: "high" };
+    const saveAliceCheckIn = (body: object) =>
+      fetch(`${base}/api/checkin`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: aliceCookie },
+        body: JSON.stringify({ date: aliceState.today, ...body }),
+      });
+    const aliceCheckIn = await saveAliceCheckIn({
+      weightKg: 61.5,
+      sleepHours: 5.5,
+      externalWorkouts: [soccer],
     });
     assert.equal(aliceCheckIn.status, 200);
+    assert.equal((await saveAliceCheckIn({ externalWorkouts: [soccer] })).status, 200);
+    assert.equal((await saveAliceCheckIn({ energy: 2 })).status, 200);
+    assert.equal(
+      (await saveAliceCheckIn({ externalWorkouts: [{ ...soccer, durationMinutes: -1 }] })).status,
+      400,
+    );
 
     const alicePlan = await fetch(`${base}/api/plan`, {
       method: "POST",
@@ -196,6 +212,15 @@ test("multi-user server enforces session auth, isolates user data, and serves he
     const bobState = await bobStateRes.json();
     assert.equal(bobState.profile, null);
     assert.equal(bobState.user.username, "bob");
+    const bobProfile = await fetch(`${base}/api/profile`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", cookie: bobCookie },
+      body: JSON.stringify(profile()),
+    });
+    assert.equal(bobProfile.status, 200);
+    const bobWithProfile = await bobProfile.json();
+    assert.equal(bobWithProfile.readiness.status, "unlogged");
+    assert.deepEqual(bobWithProfile.checkIns, []);
 
     // Sign out Alice and confirm replaying old cookie fails with 401
     const logoutRes = await fetch(`${base}/api/auth/logout`, {
@@ -221,7 +246,45 @@ test("multi-user server enforces session auth, isolates user data, and serves he
     ).json();
     assert.equal(aliceReloaded.profile.name, "Alice");
     assert.equal(aliceReloaded.checkIns.at(-1).weightKg, 61.5);
+    assert.equal(aliceReloaded.checkIns.at(-1).sleepHours, 5.5);
+    assert.deepEqual(aliceReloaded.checkIns.at(-1).externalWorkouts, [soccer]);
+    assert.equal(aliceReloaded.readiness.status, "recovery");
+    assert.ok(
+      aliceReloaded.targetsByDate[aliceState.today].calories >
+        aliceState.targetsByDate[aliceState.today].calories,
+    );
+    assert.deepEqual(
+      new AuthStore(dir).storeFor(aliceReloaded.user.id).checkIn(aliceState.today)
+        ?.externalWorkouts,
+      [soccer],
+    );
     assert.ok(aliceReloaded.plans[aliceState.tomorrow]);
+
+    // The readiness endpoint needs a session and reports each user's own logs
+    const readinessFor = (cookie?: string, query = "") =>
+      fetch(`${base}/api/readiness${query}`, cookie ? { headers: { cookie } } : {});
+    assert.equal((await readinessFor()).status, 401);
+    const aliceReadiness = await (await readinessFor(aliceCookie2)).json();
+    assert.equal(aliceReadiness.date, aliceState.today);
+    assert.equal(aliceReadiness.readiness.status, "recovery");
+    assert.equal(aliceReadiness.readiness.latestSleep.hours, 5.5);
+    assert.equal(aliceReadiness.readiness.externalWorkouts[0].type, "Soccer");
+    assert.equal(
+      aliceReadiness.targets.calories,
+      aliceReloaded.targetsByDate[aliceState.today].calories,
+    );
+    const bobReadiness = await (await readinessFor(bobCookie)).json();
+    assert.equal(bobReadiness.readiness.status, "unlogged");
+    assert.deepEqual(bobReadiness.readiness.externalWorkouts, []);
+    assert.equal((await readinessFor(aliceCookie2, "?date=soon")).status, 400);
+
+    const removed = await fetch(`${base}/api/checkin`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: aliceCookie2 },
+      body: JSON.stringify({ date: aliceState.today, externalWorkouts: [] }),
+    });
+    assert.equal(removed.status, 200);
+    assert.deepEqual((await removed.json()).externalWorkouts, []);
 
     // Logs must never include passwords or medical notes
     const combinedLogs = logs.join("\n");
