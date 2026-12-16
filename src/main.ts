@@ -1,18 +1,20 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { App, ROOT } from "./app.ts";
+import { App, resolveDataDir, ROOT } from "./app.ts";
 import type { AccountStatus } from "./app.ts";
 import { collectText } from "./agents.ts";
+import { AuthStore } from "./auth.ts";
 import { Planner, targetDate } from "./planner.ts";
 import { createServer, startScheduler } from "./server.ts";
 import { Store } from "./store.ts";
 import { addDays, isoDate } from "./training.ts";
-import type { DayPlan } from "./types.ts";
+import type { DayPlan, Profile } from "./types.ts";
 
 const USAGE = `Usage:
   npm start                         serve the profile page and dashboard (same as "serve")
-  npm start -- serve [--port 4317]  serve, and build each day's plan at your plan time
-  npm start -- plan [--date YYYY-MM-DD | --today | --tomorrow] [--force]
+  npm start -- serve [--host 127.0.0.1] [--port 4317]
+                                    serve behind session auth, and build each day's plan at your plan time
+  npm start -- plan [--user <username>] [--date YYYY-MM-DD | --today | --tomorrow] [--force]
                                     build a plan now and print it (for cron or launchd)
   npm start -- status               list model accounts, whether each is linked, and usage
   npm start -- ask [--backend <id>] <prompt...>   test a prompt on your models`;
@@ -83,20 +85,53 @@ export function formatPlan(plan: DayPlan): string {
   return lines.join("\n");
 }
 
-async function serve(app: App, store: Store, port: number): Promise<void> {
-  const planner = new Planner(app, store);
-  const deps = { app, store, planner, publicDir: path.join(ROOT, "public") };
+async function serve(app: App, auth: AuthStore, host: string, port: number): Promise<void> {
+  const planners = new Map<string, Planner>();
+  const deps = {
+    app,
+    auth,
+    asker: app,
+    planners,
+    host,
+    publicDir: path.join(ROOT, "public"),
+  };
   const server = createServer(deps);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(port, "127.0.0.1", resolve);
+    server.listen(port, host, resolve);
   });
-  console.log(`Fitness & diet coach on http://localhost:${port}`);
+  const displayHost = host === "127.0.0.1" ? "localhost" : host;
+  console.log(`Fitness & diet coach on http://${displayHost}:${port}`);
   startScheduler(deps);
   await new Promise<void>((resolve) => {
     process.once("SIGINT", () => server.close(() => resolve()));
     process.once("SIGTERM", () => server.close(() => resolve()));
   });
+}
+
+async function buildOrLoadPlan(
+  app: App,
+  store: Store,
+  profile: Profile,
+  options: { date?: string; today?: boolean; tomorrow?: boolean; force?: boolean },
+): Promise<{ plan: DayPlan } | { error: string }> {
+  const today = isoDate(new Date());
+  const date =
+    options.date ??
+    (options.today
+      ? today
+      : options.tomorrow
+        ? addDays(today, 1)
+        : targetDate(profile, new Date()));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return { error: "--date must be YYYY-MM-DD" };
+  }
+  const existing = store.plan(date);
+  const plan =
+    existing && !options.force
+      ? existing
+      : await new Planner(app, store).plan(date, (m) => console.error(`· ${m}`));
+  return { plan };
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -105,7 +140,9 @@ async function main(argv: string[]): Promise<number> {
     allowPositionals: true,
     options: {
       backend: { type: "string" },
+      host: { type: "string" },
       port: { type: "string" },
+      user: { type: "string" },
       date: { type: "string" },
       today: { type: "boolean" },
       tomorrow: { type: "boolean" },
@@ -119,43 +156,76 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
 
-  const app = new App();
-  const store = new Store(path.resolve(ROOT, process.env.APP_DATA_DIR || "data"));
+  const dataDir = resolveDataDir(process.env);
+  const app = new App({ dataDir });
   try {
     switch (command) {
       case "serve": {
+        const host = (values.host || process.env.HOST || "127.0.0.1").trim();
+        if (!host) {
+          console.error("--host must not be empty");
+          return 1;
+        }
         const port = Number(values.port || process.env.PORT || 4317);
         if (!Number.isInteger(port) || port < 1 || port > 65535) {
           console.error("--port must be a port number");
           return 1;
         }
-        await serve(app, store, port);
+        const auth = new AuthStore(dataDir);
+        await serve(app, auth, host, port);
         return 0;
       }
       case "plan": {
-        const profile = store.profile;
-        if (!profile) {
+        const auth = new AuthStore(dataDir);
+        const targets: { label?: string; store: Store; profile: Profile }[] = [];
+        if (values.user) {
+          const user = auth.findUser(values.user);
+          if (!user) {
+            console.error(`Unknown user "${values.user}". Register in the web UI first.`);
+            return 1;
+          }
+          const userStore = auth.storeFor(user.id);
+          if (!userStore.profile) {
+            console.error(
+              `No profile yet for "${user.username}". Sign in and fill in the profile page first.`,
+            );
+            return 1;
+          }
+          targets.push({ store: userStore, profile: userStore.profile });
+        } else {
+          const legacyStore = new Store(dataDir);
+          if (legacyStore.profile) {
+            targets.push({ store: legacyStore, profile: legacyStore.profile });
+          } else {
+            const users = auth.listUsers();
+            for (const user of users) {
+              const userStore = auth.storeFor(user.id);
+              if (userStore.profile) {
+                targets.push({
+                  label: user.username,
+                  store: userStore,
+                  profile: userStore.profile,
+                });
+              }
+            }
+          }
+        }
+        if (!targets.length) {
           console.error("No profile yet. Run `npm start` and fill in the profile page first.");
           return 1;
         }
-        const today = isoDate(new Date());
-        const date =
-          values.date ??
-          (values.today
-            ? today
-            : values.tomorrow
-              ? addDays(today, 1)
-              : targetDate(profile, new Date()));
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-          console.error("--date must be YYYY-MM-DD");
-          return 1;
+        for (const [index, target] of targets.entries()) {
+          const result = await buildOrLoadPlan(app, target.store, target.profile, values);
+          if ("error" in result) {
+            console.error(result.error);
+            return 1;
+          }
+          if (targets.length > 1 && target.label) {
+            if (index > 0) console.log("\n---\n");
+            console.log(`User: ${target.label}`);
+          }
+          console.log(formatPlan(result.plan));
         }
-        const existing = store.plan(date);
-        const plan =
-          existing && !values.force
-            ? existing
-            : await new Planner(app, store).plan(date, (m) => console.error(`· ${m}`));
-        console.log(formatPlan(plan));
         return 0;
       }
       case "status":
