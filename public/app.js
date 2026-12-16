@@ -29,6 +29,21 @@ const CONSTRAINTS = {
   halal: "Halal",
   kosher: "Kosher",
 };
+const TRAVEL_EQUIPMENT = {
+  full_gym: "Full gym (hotel or local gym)",
+  home_barbell: "Barbell and rack",
+  dumbbells: "Dumbbells",
+  bands: "Resistance bands",
+  bodyweight: "Bodyweight only",
+};
+const FOOD_SOURCES = {
+  restaurants: "Restaurants",
+  restaurants_and_convenience: "Restaurants and convenience stores",
+  convenience_store: "Convenience stores",
+  grocery_no_kitchen: "Grocery store, no kitchen",
+  kitchenette: "Kitchenette or microwave",
+  full_kitchen: "Full kitchen",
+};
 const SERVER_URL_KEY = "fdc_server_url";
 // Switching servers reloads the bundle. Pending requests and their responses stay
 // bound to the server (and storage key) this document started with.
@@ -277,6 +292,11 @@ function resetUserState() {
   fill($("#shopping-items"));
   fill($("#shopping-summary"));
   $("#shopping-status").textContent = "";
+  $("#travel-form").reset();
+  $("#travel-msg").textContent = "";
+  fill($("#travel-summary"));
+  fill($("#travel-banner"));
+  $("#travel-banner").hidden = true;
 }
 
 async function submitAuth(event) {
@@ -538,6 +558,7 @@ function renderDashboard() {
   $("#build-plan").textContent = plan ? "Rebuild" : "Build plan";
   $("#build-plan").disabled = Boolean(planning);
 
+  renderTravel();
   renderWorkout(plan);
   renderMeals(plan);
   renderCheckIn();
@@ -600,6 +621,13 @@ function renderWorkout(plan) {
           "div",
           { class: "flags" },
           plan.flags.map((f) => h("span", { class: "flag" }, label(f.split(":")[0]))),
+        )
+      : null,
+    plan.travel
+      ? h(
+          "p",
+          { class: "banner travel" },
+          `Trip-adapted for ${plan.travel.location}: ${TRAVEL_EQUIPMENT[plan.travel.equipment] ?? label(plan.travel.equipment)}`,
         )
       : null,
     w.warmup.length ? h("h3", {}, "Warm-up") : null,
@@ -694,6 +722,13 @@ function renderMeals(plan) {
       h("div", {}, h("p", { class: "eyebrow" }, "Nutrition"), h("h2", {}, "Meals")),
       h("span", { class: "pill" }, `${m.targets.calories} kcal`),
     ),
+    plan.travel
+      ? h(
+          "p",
+          { class: "banner travel" },
+          `Trip-adapted for ${plan.travel.location}: ${FOOD_SOURCES[plan.travel.primaryFoodSource] ?? label(plan.travel.primaryFoodSource)}`,
+        )
+      : null,
     h(
       "div",
       { class: "macros" },
@@ -956,6 +991,120 @@ function renderHistory() {
           ),
         ]),
   );
+}
+
+// ---------- Travel mode ----------
+
+const shortDate = (iso) =>
+  new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+
+/** Days from one "YYYY-MM-DD" to another. */
+const daysBetween = (from, to) =>
+  Math.round((new Date(`${to}T12:00:00`) - new Date(`${from}T12:00:00`)) / 86_400_000);
+
+function renderTravel() {
+  const trip = state.trip ?? null;
+  $("#travel-active").hidden = !trip;
+  $("#travel-form").hidden = Boolean(trip);
+  $("#travel-banner").hidden = !trip;
+  if (!trip) {
+    fill($("#travel-summary"));
+    fill($("#travel-banner"));
+    return;
+  }
+  const equipment = TRAVEL_EQUIPMENT[trip.equipment] ?? label(trip.equipment);
+  const food = FOOD_SOURCES[trip.primaryFoodSource] ?? label(trip.primaryFoodSource);
+  const day = Math.min(
+    trip.durationDays,
+    Math.max(1, daysBetween(trip.startDate, state.today) + 1),
+  );
+  const bar = h("span");
+  bar.style.width = `${Math.round((day / trip.durationDays) * 100)}%`; // CSSOM, allowed by the CSP
+  fill(
+    $("#travel-summary"),
+    h("p", {}, h("strong", {}, trip.location)),
+    h(
+      "p",
+      { class: "muted small" },
+      `${shortDate(trip.startDate)} – ${shortDate(trip.endDate)} · day ${day} of ${trip.durationDays}`,
+    ),
+    h("div", { class: "bar trip-progress" }, bar),
+    h(
+      "p",
+      { class: "small" },
+      `Equipment: ${equipment}${trip.equipmentNotes ? ` (${trip.equipmentNotes})` : ""}`,
+    ),
+    h("p", { class: "small" }, `Food: ${food}${trip.foodNotes ? ` (${trip.foodNotes})` : ""}`),
+  );
+  fill(
+    $("#travel-banner"),
+    `Travel mode: ${trip.location} until ${shortDate(trip.endDate)}. Workouts use ${equipment.toLowerCase()} and meals come from ${food.toLowerCase()}. Your home profile is unchanged.`,
+  );
+  const planning = state.planning?.includes(dayDate());
+  $("#travel-plan").disabled = Boolean(planning);
+  $("#travel-plan").textContent = `Build trip plan for ${shortDate(dayDate())}`;
+}
+
+function travelMessage(text, isError = false) {
+  $("#travel-msg").textContent = text;
+  $("#travel-msg").className = isError ? "error small" : "muted small";
+}
+
+async function startTrip(event) {
+  event.preventDefault();
+  const f = event.target;
+  const body = {
+    location: f.location.value.trim(),
+    durationDays: Number(f.durationDays.value),
+    equipment: f.equipment.value,
+    equipmentNotes: f.equipmentNotes.value.trim(),
+    primaryFoodSource: f.primaryFoodSource.value,
+    foodNotes: f.foodNotes.value.trim(),
+  };
+  try {
+    await api("POST", "/api/travel", body);
+    state = await api("GET", "/api/state");
+  } catch (error) {
+    travelMessage(
+      `Couldn't start the trip: ${(error.problems ?? [error.message]).join("; ")}`,
+      true,
+    );
+    return;
+  }
+  f.reset();
+  travelMessage("Trip started. Upcoming plans will be built for the trip.");
+  renderDashboard();
+}
+
+async function endTrip() {
+  try {
+    await api("POST", "/api/travel/end", {});
+    state = await api("GET", "/api/state");
+  } catch (error) {
+    travelMessage(`Couldn't end the trip: ${error.message}`, true);
+    return;
+  }
+  travelMessage("Welcome home. Upcoming plans use your home profile again.");
+  renderDashboard();
+}
+
+async function buildTripPlan() {
+  const date = dayDate();
+  building = true;
+  state.planning = [...(state.planning ?? []), date];
+  renderDashboard();
+  try {
+    const plan = await api("POST", "/api/travel/plan", { date });
+    state = await api("GET", "/api/state");
+    state.plans[date] = plan;
+    travelMessage(`Trip plan ready for ${shortDate(date)}.`);
+  } catch (error) {
+    state = await api("GET", "/api/state");
+    travelMessage(`Couldn't build the trip plan: ${error.message}`, true);
+  } finally {
+    building = false;
+  }
+  renderDashboard();
 }
 
 async function buildPlan() {
@@ -1234,6 +1383,9 @@ async function start() {
   $("#checkin-form").addEventListener("submit", saveCheckIn);
   $("#build-plan").addEventListener("click", buildPlan);
   $("#build-shopping").addEventListener("click", buildShopping);
+  $("#travel-form").addEventListener("submit", startTrip);
+  $("#travel-end").addEventListener("click", endTrip);
+  $("#travel-plan").addEventListener("click", buildTripPlan);
   document.querySelectorAll(".day-switch [data-day]").forEach((b) =>
     b.addEventListener("click", () => {
       selectedDay = b.dataset.day;

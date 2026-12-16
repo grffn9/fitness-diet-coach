@@ -10,12 +10,7 @@ import { planDue, Planner, targetDate } from "./planner.ts";
 import { parseCheckIn, parseProfile, ValidationError } from "./profile.ts";
 import { buildShoppingList, DEFAULT_SHOPPING_DAYS, MAX_SHOPPING_DAYS } from "./shopping.ts";
 import type { Store } from "./store.ts";
-import {
-  EQUIPMENT_LABELS,
-  FOOD_SOURCE_INFO,
-  MAX_TRIP_DAYS,
-  parseTrip,
-} from "./travel.ts";
+import { EQUIPMENT_LABELS, FOOD_SOURCE_INFO, MAX_TRIP_DAYS, parseTrip } from "./travel.ts";
 import { EQUIPMENT, FOOD_SOURCES } from "./types.ts";
 import {
   addDays,
@@ -609,13 +604,7 @@ export function startScheduler(
       }
       const legacy = deps.auth.legacyStore();
       if (legacy?.profile) {
-        const legacyPlanner = getUserPlanner(
-          planners,
-          "__legacy__",
-          legacy,
-          deps.asker,
-          deps.now,
-        );
+        const legacyPlanner = getUserPlanner(planners, "__legacy__", legacy, deps.asker, deps.now);
         scheduleFor("__legacy__", legacy, legacyPlanner);
       }
       return;

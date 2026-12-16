@@ -196,7 +196,9 @@ export class Store {
 
 function archive(data: CoachData, trip: Trip): Trip {
   const ended: Trip = { ...trip, active: false, endedAt: trip.endedAt ?? new Date().toISOString() };
-  data.pastTrips = [...data.pastTrips.filter((t) => t.id !== trip.id), ended].slice(-MAX_PAST_TRIPS);
+  data.pastTrips = [...data.pastTrips.filter((t) => t.id !== trip.id), ended].slice(
+    -MAX_PAST_TRIPS,
+  );
   return ended;
 }
 
