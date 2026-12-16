@@ -272,6 +272,11 @@ function resetUserState() {
   fill($("#meals-card"));
   fill($("#weight-chart"));
   fill($("#history"));
+  shopping = null;
+  generatingShopping = false;
+  fill($("#shopping-items"));
+  fill($("#shopping-summary"));
+  $("#shopping-status").textContent = "";
 }
 
 async function submitAuth(event) {
@@ -538,6 +543,7 @@ function renderDashboard() {
   renderCheckIn();
   renderWeight();
   renderHistory();
+  renderShopping();
   if (state.planning?.length && !building) pollWhilePlanning();
 }
 
@@ -974,6 +980,117 @@ async function buildPlan() {
   renderDashboard();
 }
 
+// ---------- Shopping list ----------
+
+let shopping = null;
+let generatingShopping = false;
+
+/** The week's list starts on the next planned day. */
+const shoppingStart = () => state.next;
+
+function renderShopping() {
+  const start = shoppingStart();
+  const current = shopping?.startDate === start ? shopping : null;
+  const end = new Date(`${start}T12:00:00`);
+  end.setDate(end.getDate() + 6);
+  const fmt = (d) => d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  $("#shopping-range").textContent = `${fmt(new Date(`${start}T12:00:00`))} – ${fmt(end)} (7 days)`;
+  $("#build-shopping").disabled = generatingShopping;
+  $("#build-shopping").textContent = current ? "Regenerate" : "Generate shopping list";
+  if (!generatingShopping) {
+    $("#shopping-status").textContent = current
+      ? `${current.items.filter((i) => i.checked).length} of ${current.items.length} items checked off`
+      : "No list yet. Generating plans any days that are missing, so it can take a while.";
+  }
+  if (!current) {
+    fill($("#shopping-summary"));
+    fill($("#shopping-items"));
+    return;
+  }
+  const lines = [];
+  if (current.budget !== null) {
+    lines.push(
+      current.estimatedCost === null
+        ? `Your food budget for these days: ${money(current.budget)} (${current.budgetNote}). The meals have no cost estimate to compare.`
+        : `Estimated cost ${money(current.estimatedCost)} (the model's estimate) against your food budget of ${money(current.budget)} (${current.budgetNote}): ${
+            current.withinBudget ? "within budget" : "over budget"
+          }.`,
+    );
+  } else {
+    lines.push("No food budget is set on your profile, so cost isn't checked.");
+  }
+  fill(
+    $("#shopping-summary"),
+    lines.map((l) => h("p", { class: "muted small" }, l)),
+    current.warnings.length
+      ? h("div", { class: "banner warn" }, list(current.warnings, "plain"))
+      : null,
+  );
+  fill(
+    $("#shopping-items"),
+    current.items.map((item) => {
+      const box = h("input", { type: "checkbox", "aria-label": `Got ${item.name}` });
+      box.checked = item.checked;
+      box.addEventListener("change", () => toggleShoppingItem(item.key, box.checked, box));
+      return h(
+        "li",
+        { class: item.checked ? "done" : "" },
+        h(
+          "label",
+          {},
+          box,
+          h("span", { class: "amount" }, item.amount),
+          h("span", { class: "name" }, item.name),
+        ),
+        item.flags.length
+          ? h("span", { class: "small error" }, `May conflict: ${item.flags.join(", ")}`)
+          : null,
+      );
+    }),
+  );
+}
+
+async function loadShopping() {
+  try {
+    shopping = await api("GET", `/api/shopping-list?startDate=${shoppingStart()}`);
+  } catch {
+    shopping = null;
+  }
+  renderShopping();
+}
+
+async function buildShopping() {
+  const start = shoppingStart();
+  generatingShopping = true;
+  $("#shopping-status").textContent = "Building the list… planning any missing days.";
+  $("#shopping-status").className = "muted small";
+  renderShopping();
+  try {
+    shopping = await api("POST", "/api/shopping-list", { startDate: start, days: 7 });
+    state = await api("GET", "/api/state");
+  } catch (error) {
+    generatingShopping = false;
+    renderShopping();
+    $("#shopping-status").textContent = `Couldn't build the list: ${error.message}`;
+    $("#shopping-status").className = "error small";
+    return;
+  }
+  generatingShopping = false;
+  renderDashboard();
+}
+
+async function toggleShoppingItem(key, checked, box) {
+  const startDate = shopping.startDate;
+  try {
+    shopping = await api("PUT", "/api/shopping-list/check", { startDate, key, checked });
+    renderShopping();
+  } catch (error) {
+    box.checked = !checked;
+    $("#shopping-status").textContent = `Couldn't save that: ${error.message}`;
+    $("#shopping-status").className = "error small";
+  }
+}
+
 async function loadModels() {
   try {
     const accounts = await api("GET", "/api/models");
@@ -1002,6 +1119,7 @@ async function loadInitialView() {
   renderDashboard();
   show("dashboard");
   loadModels();
+  loadShopping();
 }
 
 async function initializeSession() {
@@ -1115,6 +1233,7 @@ async function start() {
   });
   $("#checkin-form").addEventListener("submit", saveCheckIn);
   $("#build-plan").addEventListener("click", buildPlan);
+  $("#build-shopping").addEventListener("click", buildShopping);
   document.querySelectorAll(".day-switch [data-day]").forEach((b) =>
     b.addEventListener("click", () => {
       selectedDay = b.dataset.day;

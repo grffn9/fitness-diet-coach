@@ -1,0 +1,374 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { ROOT } from "../src/app.ts";
+import { AuthStore } from "../src/auth.ts";
+import { Planner } from "../src/planner.ts";
+import { aggregateIngredients, buildShoppingList, parseIngredient } from "../src/shopping.ts";
+import { createServer } from "../src/server.ts";
+import { Store } from "../src/store.ts";
+import type { DayPlan, ShoppingList } from "../src/types.ts";
+import { meals, profile, scriptedAsker, WORKOUT } from "./helpers.ts";
+
+const START = "2026-12-20";
+const LUNCH = ["200 g lentils", "2 eggs", "1/2 cup cooked rice"];
+
+/** A day plan whose lunch has `lunch` for ingredients and whose other meals use the defaults. */
+function dayPlan(date: string, lunch = LUNCH): DayPlan {
+  const diet = meals(2500, 150, lunch);
+  return {
+    date,
+    createdAt: `${date}T20:00:00Z`,
+    split: { id: "ppl", label: "PPL", rotation: ["push"], why: "" },
+    flags: [],
+    workout: { ...WORKOUT },
+    meals: {
+      ...diet,
+      targets: { calories: 2500, proteinG: 150, carbsG: 300, fatG: 70, why: [] },
+      warnings: [],
+    },
+    models: { exercise: "fake", diet: "fake" },
+  } as unknown as DayPlan;
+}
+
+const week = (lunch?: string[]) =>
+  Array.from({ length: 7 }, (_, i) => dayPlan(`2026-12-${20 + i}`, lunch));
+
+test("parseIngredient reads quantities, fractions and converts units", () => {
+  assert.deepEqual(parseIngredient("80 g rolled oats"), {
+    name: "rolled oats",
+    unit: "g",
+    quantity: 80,
+  });
+  assert.deepEqual(parseIngredient("1.5 kg Potatoes"), {
+    name: "potatoes",
+    unit: "g",
+    quantity: 1500,
+  });
+  assert.deepEqual(parseIngredient("1 1/2 cups rice"), {
+    name: "rice",
+    unit: "cup",
+    quantity: 1.5,
+  });
+  assert.deepEqual(parseIngredient("½ tsp salt"), { name: "salt", unit: "tsp", quantity: 0.5 });
+  assert.deepEqual(parseIngredient("2 eggs"), { name: "eggs", unit: "", quantity: 2 });
+  assert.deepEqual(parseIngredient("2-3 cloves garlic, minced"), {
+    name: "cloves garlic",
+    unit: "",
+    quantity: 3,
+  });
+  assert.deepEqual(parseIngredient("200ml soy milk (unsweetened)"), {
+    name: "soy milk",
+    unit: "ml",
+    quantity: 200,
+  });
+  assert.deepEqual(parseIngredient("black pepper to taste"), {
+    name: "black pepper",
+    unit: "",
+    quantity: null,
+  });
+  assert.equal(parseIngredient("  "), null);
+});
+
+test("aggregation sums quantities across the week and merges plurals", () => {
+  const items = aggregateIngredients(week());
+  const find = (name: string, unit: string) =>
+    items.find((i) => i.name === name && i.unit === unit);
+  // 150 g in breakfast and dinner, every day.
+  assert.equal(find("chicken breast", "g")?.quantity, 150 * 2 * 7);
+  assert.equal(find("chicken breast", "g")?.amount, "2.1 kg");
+  assert.equal(find("chicken breast", "g")?.uses, 14);
+  assert.equal(find("lentil", "g")?.quantity, 200 * 7);
+  assert.equal(find("egg", "")?.amount, "14");
+  // "cooked rice" cups from breakfast/dinner (1 cup x 14) plus lunch (1/2 cup x 7).
+  assert.equal(find("cooked rice", "cup")?.quantity, 14 + 3.5);
+  // Same name in a different unit stays on its own line.
+  const mixed = aggregateIngredients([dayPlan(START, ["100 g oats", "1 cup oats"])]);
+  assert.equal(mixed.filter((i) => i.name === "oat").length, 2);
+});
+
+test("a list only covers the requested days and notes days without a plan", () => {
+  const list = buildShoppingList(profile(), week().slice(0, 5), START, 7);
+  assert.deepEqual(
+    list.plannedDates,
+    week()
+      .slice(0, 5)
+      .map((p) => p.date),
+  );
+  assert.ok(list.warnings.some((w) => /2 of 7 days have no plan/.test(w)));
+  const outside = buildShoppingList(profile(), week(), "2027-01-10", 7);
+  assert.equal(outside.items.length, 0);
+});
+
+test("budget is compared with the profile's food budget over the days", () => {
+  const within = buildShoppingList(
+    profile({ foodBudgetAmount: 100, foodBudgetPeriod: "weekly" }),
+    week(),
+    START,
+  );
+  assert.equal(within.estimatedCost, 3.5 * 3 * 7);
+  assert.equal(within.budget, 100);
+  assert.equal(within.withinBudget, true);
+  assert.deepEqual(within.warnings, []);
+
+  const over = buildShoppingList(
+    profile({ foodBudgetAmount: 10, foodBudgetPeriod: "daily" }),
+    week(),
+    START,
+  );
+  assert.equal(over.budget, 70);
+  assert.equal(over.withinBudget, false);
+  assert.ok(over.warnings.some((w) => /over your food budget/.test(w)));
+
+  const none = buildShoppingList(profile(), week(), START);
+  assert.equal(none.budget, null);
+  assert.equal(none.withinBudget, null);
+
+  const unknownCost = week();
+  unknownCost[0]!.meals.meals[0]!.estimatedCost = null;
+  const noEstimate = buildShoppingList(
+    profile({ foodBudgetAmount: 100, foodBudgetPeriod: "weekly" }),
+    unknownCost,
+    START,
+  );
+  assert.equal(noEstimate.estimatedCost, null);
+  assert.equal(noEstimate.withinBudget, null);
+});
+
+test("ingredients that break the user's diet are flagged", () => {
+  const vegan = profile({ dietStyle: "vegan", constraints: ["gluten_free"], allergies: "lentil" });
+  const list = buildShoppingList(vegan, week(["200 g lentils", "100 g whole wheat bread"]), START);
+  const flagged = (name: string) => list.items.find((i) => i.name === name)?.flags ?? [];
+  assert.ok(flagged("chicken breast").length > 0);
+  assert.ok(flagged("whole wheat bread").some((f) => /gluten/.test(f)));
+  assert.ok(flagged("lentil").some((f) => /allergy: lentil/.test(f)));
+  assert.deepEqual(flagged("cooked rice"), []);
+  assert.ok(list.warnings.length > 0);
+
+  const omnivore = buildShoppingList(profile(), week(), START);
+  assert.ok(omnivore.items.every((i) => i.flags.length === 0));
+});
+
+test("regenerating keeps ticks for items that are still on the list", () => {
+  const first = buildShoppingList(profile(), week(), START);
+  first.items.find((i) => i.name === "chicken breast")!.checked = true;
+  first.items.find((i) => i.name === "lentil")!.checked = true;
+  const again = buildShoppingList(profile(), week(["200 g tofu"]), START, 7, first);
+  assert.equal(again.items.find((i) => i.name === "chicken breast")?.checked, true);
+  assert.equal(again.items.find((i) => i.name === "tofu")?.checked, false);
+  assert.equal(
+    again.items.find((i) => i.name === "lentil"),
+    undefined,
+  );
+});
+
+test("Store keeps lists and ticks per start date, in files for on-disk stores", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "coach-shopping-"));
+  try {
+    const store = new Store(dir);
+    const list = buildShoppingList(profile(), week(), START);
+    store.saveShoppingList(list);
+    const key = list.items[0]!.key;
+    assert.equal(store.setShoppingItemChecked(START, key, true)?.items[0]?.checked, true);
+    assert.equal(store.setShoppingItemChecked(START, "nope|", true), null);
+    assert.equal(store.setShoppingItemChecked("2030-01-01", key, true), null);
+    // A fresh Store on the same folder reads the tick back.
+    const reread = new Store(dir).shoppingList(START);
+    assert.equal(reread?.items[0]?.checked, true);
+    assert.equal(new Store(dir).shoppingList("2030-01-01"), null);
+    assert.equal(store.setShoppingItemChecked(START, key, false)?.items[0]?.checked, false);
+    assert.equal(new Store(dir).shoppingList(START)?.items[0]?.checked, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Planner.planRange builds missing days only", async () => {
+  const store = new Store(":memory:");
+  store.saveProfile(profile());
+  const { asker, calls } = scriptedAsker((agent) =>
+    agent === "exercise" ? WORKOUT : meals(2700, 150),
+  );
+  const planner = new Planner(asker, store);
+  store.savePlan(dayPlan(START));
+  const plans = await planner.planRange(START, 3);
+  assert.deepEqual(
+    plans.map((p) => p.date),
+    [START, "2026-12-21", "2026-12-22"],
+  );
+  assert.ok(calls.filter((c) => c.agent === "diet").length >= 2);
+  assert.equal(plans[0]?.createdAt, `${START}T20:00:00Z`);
+  assert.ok(store.plan("2026-12-22"));
+});
+
+test("shopping list endpoints need a session and keep each user's list and ticks apart", async () => {
+  const auth = new AuthStore(":memory:");
+  const { asker } = scriptedAsker((agent) =>
+    agent === "exercise" ? WORKOUT : meals(2700, 150, LUNCH),
+  );
+  const server = createServer({
+    app: { status: async () => [] },
+    auth,
+    asker,
+    publicDir: path.join(ROOT, "public"),
+    log: () => {},
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  const signUp = async (username: string) => {
+    const res = await fetch(`${base}/api/auth/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username, password: `${username}-password-123` }),
+    });
+    assert.equal(res.status, 201);
+    const token = ((await res.json()) as { token: string }).token;
+    return (method: string, url: string, body?: unknown) =>
+      fetch(base + url, {
+        method,
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+  };
+
+  try {
+    // No session, no list.
+    for (const [method, url] of [
+      ["GET", `/api/shopping-list?startDate=${START}`],
+      ["POST", "/api/shopping-list"],
+      ["PUT", "/api/shopping-list/check"],
+    ] as const) {
+      const res = await fetch(base + url, {
+        method,
+        headers: { "content-type": "application/json" },
+        body: method === "GET" ? undefined : "{}",
+      });
+      assert.equal(res.status, 401, `${method} ${url}`);
+    }
+
+    const alice = await signUp("alice");
+    const bob = await signUp("bob");
+    const profileBody = {
+      name: "A",
+      age: 30,
+      sex: "male",
+      heightCm: 180,
+      weightKg: 80,
+      goal: "build_muscle",
+      experience: "intermediate",
+      trainingDays: [1, 3, 5],
+      equipment: "full_gym",
+      foodBudgetAmount: 100,
+      foodBudgetPeriod: "weekly",
+    };
+    assert.equal((await alice("PUT", "/api/profile", profileBody)).status, 200);
+    assert.equal(
+      (await bob("PUT", "/api/profile", { ...profileBody, foodBudgetAmount: 50 })).status,
+      200,
+    );
+
+    // Needs a profile; validates its input.
+    const carl = await signUp("carl");
+    assert.equal((await carl("POST", "/api/shopping-list", { startDate: START })).status, 409);
+    assert.equal((await alice("POST", "/api/shopping-list", { startDate: "soon" })).status, 400);
+    assert.equal(
+      (await alice("POST", "/api/shopping-list", { startDate: START, days: 99 })).status,
+      400,
+    );
+    assert.equal((await alice("GET", "/api/shopping-list")).status, 400);
+
+    // Alice generates a list: it plans her seven days and sums the ingredients.
+    const made = await alice("POST", "/api/shopping-list", { startDate: START, days: 7 });
+    assert.equal(made.status, 200);
+    const list = (await made.json()) as ShoppingList;
+    assert.equal(list.startDate, START);
+    assert.equal(list.endDate, "2026-12-26");
+    assert.equal(list.plannedDates.length, 7);
+    assert.equal(list.items.find((i) => i.name === "chicken breast")?.quantity, 2100);
+    assert.equal(list.budget, 100);
+    assert.equal(list.withinBudget, true);
+
+    // Bob has no list, even for the same dates.
+    assert.equal(await (await bob("GET", `/api/shopping-list?startDate=${START}`)).json(), null);
+
+    // Alice ticks an item. It persists and is hers alone.
+    const key = list.items.find((i) => i.name === "chicken breast")!.key;
+    const ticked = await alice("PUT", "/api/shopping-list/check", {
+      startDate: START,
+      key,
+      checked: true,
+    });
+    assert.equal(ticked.status, 200);
+    const reread = (await (
+      await alice("GET", `/api/shopping-list?startDate=${START}`)
+    ).json()) as ShoppingList;
+    assert.equal(reread.items.find((i) => i.key === key)?.checked, true);
+    assert.equal(reread.items.filter((i) => i.checked).length, 1);
+
+    // Bob can't tick Alice's item: he has no such list.
+    const bobTick = await bob("PUT", "/api/shopping-list/check", {
+      startDate: START,
+      key,
+      checked: true,
+    });
+    assert.equal(bobTick.status, 404);
+    const bobList = (await (
+      await bob("POST", "/api/shopping-list", { startDate: START })
+    ).json()) as ShoppingList;
+    assert.equal(bobList.budget, 50);
+    assert.equal(
+      bobList.items.every((i) => !i.checked),
+      true,
+    );
+    const aliceAgain = (await (
+      await alice("GET", `/api/shopping-list?startDate=${START}`)
+    ).json()) as ShoppingList;
+    assert.equal(aliceAgain.items.find((i) => i.key === key)?.checked, true);
+
+    // Regenerating Alice's list keeps her tick; bad tick bodies are rejected.
+    const regen = (await (
+      await alice("POST", "/api/shopping-list", { startDate: START })
+    ).json()) as ShoppingList;
+    assert.equal(regen.items.find((i) => i.key === key)?.checked, true);
+    assert.equal(
+      (await alice("PUT", "/api/shopping-list/check", { startDate: START, key, checked: "yes" }))
+        .status,
+      400,
+    );
+    assert.equal(
+      (
+        await alice("PUT", "/api/shopping-list/check", {
+          startDate: START,
+          key: "zzz|",
+          checked: true,
+        })
+      ).status,
+      404,
+    );
+    const unticked = await alice("PUT", "/api/shopping-list/check", {
+      startDate: START,
+      key,
+      checked: false,
+    });
+    assert.equal(
+      ((await unticked.json()) as ShoppingList).items.find((i) => i.key === key)?.checked,
+      false,
+    );
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("the page has a shopping list card and renders it without innerHTML", async () => {
+  const { readFileSync } = await import("node:fs");
+  const html = readFileSync(path.join(ROOT, "public", "index.html"), "utf8");
+  const js = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
+  assert.match(html, /id="shopping-items"/);
+  assert.match(html, /Weekly shopping list/);
+  assert.doesNotMatch(js, /innerHTML/);
+  assert.match(js, /\/api\/shopping-list\/check/);
+});

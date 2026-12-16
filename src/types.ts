@@ -286,3 +286,41 @@ export interface HistoryDay {
   /** The day's session, or null on a rest day or when it had no exercises. */
   workout: { title: string; sessionType: string; exercises: string[] } | null;
 }
+
+/** One line on the shopping list: an ingredient with its quantity summed over the week. */
+export interface ShoppingItem {
+  /** Stable id from the ingredient name and unit, used to tick it off. */
+  key: string;
+  name: string;
+  /** "g", "ml", "cup", "tbsp", "tsp" or "" for plain counts. Weights and volumes are metric. */
+  unit: string;
+  /** The summed amount in `unit`, or null when the plans gave none (such as "salt to taste"). */
+  quantity: number | null;
+  /** The amount worded for display, such as "1.2 kg", "3" or "as needed". */
+  amount: string;
+  /** How many meals use it. */
+  uses: number;
+  /** Dietary rules this ingredient may break, from the app's own check. Empty when none. */
+  flags: string[];
+  checked: boolean;
+}
+
+/** A user's aggregated shopping list for a run of days, with the ticks they have made. */
+export interface ShoppingList {
+  startDate: string;
+  endDate: string;
+  days: number;
+  createdAt: string;
+  items: ShoppingItem[];
+  /** Days in the range that have a plan. */
+  plannedDates: string[];
+  /** Sum of the meals' cost estimates, or null when any meal has none. */
+  estimatedCost: number | null;
+  /** The profile's food budget over these days, or null when the user set none. */
+  budget: number | null;
+  budgetNote: string;
+  /** True or false when both a budget and an estimate exist; null when either is missing. */
+  withinBudget: boolean | null;
+  /** Budget and dietary problems found, from the app's check. */
+  warnings: string[];
+}
