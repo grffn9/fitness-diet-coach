@@ -15,7 +15,10 @@ export interface Profile {
   /** Weekdays to train, 0 = Sunday. */
   trainingDays: number[];
   sessionMinutes: number;
+  trainingLocation: TrainingLocation;
   equipment: Equipment;
+  homeEquipment: string;
+  gymEquipment: string;
   /** "auto" lets the exercise agent pick the split. */
   preferredSplit: SplitId | "auto";
   activityLevel: "sedentary" | "light" | "moderate" | "active";
@@ -25,6 +28,7 @@ export interface Profile {
   medications: string;
   medicalNotes: string;
   doctorCleared: boolean;
+  otPt: OtPtStatus;
 
   dietStyle: DietStyle;
   constraints: Constraint[];
@@ -33,6 +37,13 @@ export interface Profile {
   favoriteMeals: string;
   mealsPerDay: number;
   cookingMinutes: number;
+  eatingMinutes: number;
+  foodBudgetAmount: number | null;
+  foodBudgetPeriod: BudgetPeriod;
+  foodBudgetNotes: string;
+  drinkingLevel: DrinkingLevel;
+  drinksPerWeek: number | null;
+  drinkingNotes: string;
   dietNotes: string;
 
   /** evening plans tomorrow at planTime; morning plans today at planTime. */
@@ -51,8 +62,24 @@ export const GOALS = [
 ] as const;
 export type Goal = (typeof GOALS)[number];
 
+export const TRAINING_LOCATIONS = ["gym", "home", "both"] as const;
+export type TrainingLocation = (typeof TRAINING_LOCATIONS)[number];
+
 export const EQUIPMENT = ["full_gym", "home_barbell", "dumbbells", "bands", "bodyweight"] as const;
 export type Equipment = (typeof EQUIPMENT)[number];
+
+export const BUDGET_PERIODS = ["daily", "weekly", "monthly"] as const;
+export type BudgetPeriod = (typeof BUDGET_PERIODS)[number];
+
+export const DRINKING_LEVELS = ["none", "occasional", "moderate", "regular"] as const;
+export type DrinkingLevel = (typeof DRINKING_LEVELS)[number];
+
+export interface OtPtStatus {
+  enrolled: boolean;
+  condition: string;
+  recommendedExercises: string;
+  clinicianRestrictions: string;
+}
 
 export const SPLITS = [
   "full_body",
