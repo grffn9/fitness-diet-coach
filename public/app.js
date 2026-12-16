@@ -1524,6 +1524,25 @@ function readDiningImage(event) {
   reader.readAsDataURL(file);
 }
 
+/** Puts a just-saved record at the top of the local history so it shows without a refetch. */
+function rememberDiningRecord(record) {
+  if (!dining) return;
+  const records = (dining.records ?? []).filter((r) => r.id !== record.id);
+  dining = { ...dining, records: [record, ...records] };
+}
+
+/** Refetches dining history after a save. A failure keeps the record already shown. */
+async function refreshDiningHistory(epoch) {
+  try {
+    const refreshed = await api("GET", "/api/dining");
+    if (epoch !== sessionEpoch) return;
+    dining = refreshed;
+    renderDining();
+  } catch {
+    // The recommendation is saved and on screen; the history list catches up on the next load.
+  }
+}
+
 async function submitDining(event) {
   event.preventDefault();
   if (diningSubmitting) return;
@@ -1545,6 +1564,9 @@ async function submitDining(event) {
     status.className = "error small";
     return;
   }
+  // The photo object sent with this request, so a late 422 only clears that photo, never one the
+  // user picked while the request was running.
+  const submittedImage = diningImage;
   diningSubmitting = true;
   button.disabled = true;
   status.textContent = diningImage
@@ -1557,24 +1579,24 @@ async function submitDining(event) {
       venue: f.venue.value.trim(),
       date: state.today,
       menuText,
-      ...(diningImage ? { menuImage: diningImage } : {}),
+      ...(submittedImage ? { menuImage: submittedImage } : {}),
       consumedSlots: selectedConsumedSlots(),
       eaten: readEatenInputs(),
       linkTravel: trip ? Boolean($("#dining-link-travel").checked) : false,
     };
     const record = await api("POST", "/api/dining", body);
     if (epoch !== sessionEpoch) return;
+    // The server has saved the record: show it now, whatever happens to the history refresh.
     activeDiningRecord = record;
-    const refreshed = await api("GET", "/api/dining");
-    if (epoch !== sessionEpoch) return;
-    dining = refreshed;
+    rememberDiningRecord(record);
     status.textContent = "Recommendations ready.";
     status.className = "ok small";
     renderDining();
+    await refreshDiningHistory(epoch);
   } catch (error) {
     if (epoch !== sessionEpoch) return;
     if (error.requiresMenuText) {
-      clearDiningImage();
+      if (submittedImage && diningImage === submittedImage) clearDiningImage();
       promptBox.textContent = error.message;
       promptBox.hidden = false;
       status.textContent = "";
