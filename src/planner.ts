@@ -4,6 +4,7 @@ import { dailyTargets, weightTrend } from "./nutrition.ts";
 import type { Store } from "./store.ts";
 import {
   addDays,
+  availableEquipment,
   chooseSplit,
   isoDate,
   isTrainingDay,
@@ -12,6 +13,7 @@ import {
   nextSessionType,
   parseDate,
   recoveryFlags,
+  workoutGuardrails,
 } from "./training.ts";
 import type { CheckIn, DayPlan, Profile } from "./types.ts";
 
@@ -96,13 +98,15 @@ export class Planner {
       pregnancy: medical.includes("pregnancy"),
     });
     const trend = weightTrend(profile, checkIns);
+    const equipment = availableEquipment(profile);
+    const guardrails = workoutGuardrails(profile, flags, recent);
 
     progress(`planning ${weekday} ${date}: ${split.label}, ${sessionType}`);
     const [exercise, diet] = await Promise.all([
       runExerciseAgent(
         this.app,
         profile,
-        { date, weekday, trainingDay, split, sessionType, flags, recent },
+        { date, weekday, trainingDay, split, sessionType, flags, recent, equipment, guardrails },
         progress,
       ),
       runDietAgent(
