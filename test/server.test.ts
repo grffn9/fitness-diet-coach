@@ -198,4 +198,6 @@ test("profile UI renders expanded fields with CSP-safe DOM updates", () => {
   assert.match(html, /name="eatingMinutes"[^>]*step="any"/);
   assert.match(html, /name="foodBudgetAmount"[^>]*step="any"/);
   assert.match(html, /name="drinksPerWeek"[^>]*step="any"/);
+  assert.match(html, /<textarea\b[^>]*name="foodBudgetNotes"/);
+  assert.match(html, /<textarea\b[^>]*name="otPtCondition"/);
 });
