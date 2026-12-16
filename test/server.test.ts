@@ -139,7 +139,7 @@ test("expanded profile fields validate, save, and update over the API", async ()
     },
     cookingMinutes: 40,
     eatingMinutes: 20,
-    foodBudgetAmount: 125,
+    foodBudgetAmount: 125.5,
     foodBudgetPeriod: "weekly",
     foodBudgetNotes: "store brands, no takeout",
     drinkingLevel: "occasional",
@@ -152,7 +152,7 @@ test("expanded profile fields validate, save, and update over the API", async ()
   assert.equal(firstState.profile.homeEquipment, "dumbbells, pull-up bar");
   assert.equal(firstState.profile.gymEquipment, "squat rack, cables");
   assert.equal(firstState.profile.eatingMinutes, 20);
-  assert.equal(firstState.profile.foodBudgetAmount, 125);
+  assert.equal(firstState.profile.foodBudgetAmount, 125.5);
   assert.equal(firstState.profile.foodBudgetPeriod, "weekly");
   assert.equal(firstState.profile.foodBudgetNotes, "store brands, no takeout");
   assert.equal(firstState.profile.drinkingLevel, "occasional");
@@ -166,7 +166,7 @@ test("expanded profile fields validate, save, and update over the API", async ()
   });
 
   const fetched = await (await fetch(`${base}/api/state`)).json();
-  assert.equal(fetched.profile.foodBudgetAmount, 125);
+  assert.equal(fetched.profile.foodBudgetAmount, 125.5);
   assert.equal(fetched.profile.otPt.enrolled, true);
 });
 
@@ -194,4 +194,5 @@ test("profile UI renders expanded fields with CSP-safe DOM updates", () => {
   }
   assert.equal(js.includes("innerHTML"), false);
   assert.equal(/\sstyle=/.test(html), false);
+  assert.match(html, /name="foodBudgetAmount"[^>]*step="0\.01"/);
 });
