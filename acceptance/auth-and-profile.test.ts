@@ -183,15 +183,15 @@ describe("Multi-user accounts and expanded profile", () => {
       equipment: "dumbbells",
       cookingMinutes: 25,
       eatingMinutes: 20,
-      weeklyFoodBudget: 95,
-      foodBudgetCurrency: "USD",
+      foodBudgetAmount: 95,
+      foodBudgetPeriod: "weekly",
       drinkingPreference: "none",
       injuries: "Left rotator cuff strain",
       otPt: {
         enrolled: true,
         condition: "Shoulder impingement",
-        routines: ["Scapular wall slides", "External rotation with band"],
-        restrictions: ["No overhead pressing above 90 degrees"],
+        recommendedExercises: "Scapular wall slides\nExternal rotation with band",
+        clinicianRestrictions: "No overhead pressing above 90 degrees",
       },
     };
 
