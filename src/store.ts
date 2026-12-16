@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { withProfileDefaults } from "./profile.ts";
 import type { CheckIn, DayPlan, Profile } from "./types.ts";
 
 export interface CoachData {
@@ -93,7 +94,7 @@ export function loadCoachData(file: string): CoachData {
   return readJsonFile(file, emptyCoachData, (raw) => ({
     ...emptyCoachData(),
     ...raw,
-    profile: raw.profile ?? null,
+    profile: raw.profile ? withProfileDefaults(raw.profile) : null,
     plans: raw.plans ?? {},
     checkIns: raw.checkIns ?? {},
     version: 1,

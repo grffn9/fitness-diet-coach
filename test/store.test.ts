@@ -24,3 +24,99 @@ test("a broken data file fails with a clear message", () => {
   writeFileSync(path.join(bad, "coach.json"), "{not json");
   assert.throws(() => new Store(bad), /is not valid JSON/);
 });
+
+test("expanded profile fields persist and legacy profiles get defaults", () => {
+  const expandedDir = mkdtempSync(path.join(dir, "expanded-"));
+  const store = new Store(expandedDir);
+  store.saveProfile(
+    profile({
+      trainingLocation: "both",
+      homeEquipment: "adjustable dumbbells, pull-up bar",
+      gymEquipment: "squat rack, cables",
+      eatingMinutes: 25,
+      foodBudgetAmount: 140,
+      foodBudgetPeriod: "weekly",
+      foodBudgetNotes: "bulk staples",
+      drinkingLevel: "occasional",
+      drinksPerWeek: 2,
+      drinkingNotes: "black coffee, sparkling water",
+      otPt: {
+        enrolled: true,
+        condition: "rotator cuff tendinopathy",
+        recommendedExercises: "band external rotations 3x15",
+        clinicianRestrictions: "no overhead pressing",
+      },
+    }),
+  );
+  const reloaded = new Store(expandedDir);
+  assert.equal(reloaded.profile?.trainingLocation, "both");
+  assert.equal(reloaded.profile?.homeEquipment, "adjustable dumbbells, pull-up bar");
+  assert.equal(reloaded.profile?.gymEquipment, "squat rack, cables");
+  assert.equal(reloaded.profile?.eatingMinutes, 25);
+  assert.equal(reloaded.profile?.foodBudgetAmount, 140);
+  assert.equal(reloaded.profile?.foodBudgetPeriod, "weekly");
+  assert.equal(reloaded.profile?.foodBudgetNotes, "bulk staples");
+  assert.equal(reloaded.profile?.drinkingLevel, "occasional");
+  assert.equal(reloaded.profile?.drinksPerWeek, 2);
+  assert.equal(reloaded.profile?.drinkingNotes, "black coffee, sparkling water");
+  assert.deepEqual(reloaded.profile?.otPt, {
+    enrolled: true,
+    condition: "rotator cuff tendinopathy",
+    recommendedExercises: "band external rotations 3x15",
+    clinicianRestrictions: "no overhead pressing",
+  });
+
+  const legacyDir = mkdtempSync(path.join(dir, "legacy-"));
+  writeFileSync(
+    path.join(legacyDir, "coach.json"),
+    JSON.stringify({
+      version: 1,
+      profile: {
+        name: "Legacy",
+        age: 35,
+        sex: "female",
+        heightCm: 165,
+        weightKg: 62,
+        units: "metric",
+        goal: "general_health",
+        targetWeightKg: null,
+        goalNotes: "",
+        experience: "beginner",
+        trainingDays: [1, 3, 5],
+        sessionMinutes: 45,
+        equipment: "dumbbells",
+        preferredSplit: "auto",
+        activityLevel: "light",
+        conditions: [],
+        injuries: "",
+        medications: "",
+        medicalNotes: "",
+        doctorCleared: false,
+        dietStyle: "omnivore",
+        constraints: [],
+        allergies: "",
+        dislikes: "",
+        favoriteMeals: "",
+        mealsPerDay: 3,
+        cookingMinutes: 30,
+        dietNotes: "",
+        planMode: "evening",
+        planTime: "20:00",
+        historyDays: 21,
+      },
+      plans: {},
+      checkIns: {},
+    }),
+  );
+  const legacyStore = new Store(legacyDir);
+  assert.equal(legacyStore.profile?.trainingLocation, "gym");
+  assert.equal(legacyStore.profile?.eatingMinutes, 30);
+  assert.equal(legacyStore.profile?.foodBudgetPeriod, "weekly");
+  assert.equal(legacyStore.profile?.drinkingLevel, "none");
+  assert.deepEqual(legacyStore.profile?.otPt, {
+    enrolled: false,
+    condition: "",
+    recommendedExercises: "",
+    clinicianRestrictions: "",
+  });
+});

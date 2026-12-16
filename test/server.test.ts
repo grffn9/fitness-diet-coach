@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -84,4 +85,119 @@ test("profile, check-in and plan round trip", async () => {
   assert.equal(state.checkIns.at(-1).weightKg, 63.8);
 
   assert.equal((await json("POST", "/api/plan", { date: "tomorrow" })).status, 400);
+});
+
+test("expanded profile fields validate, save, and update over the API", async () => {
+  const invalid = await json("PUT", "/api/profile", {
+    age: 34,
+    sex: "female",
+    heightCm: 168,
+    weightKg: 64,
+    goal: "strength",
+    experience: "intermediate",
+    trainingDays: [1, 3, 5],
+    equipment: "full_gym",
+    trainingLocation: "mars",
+    eatingMinutes: 2,
+    foodBudgetAmount: -10,
+    foodBudgetPeriod: "yearly",
+    drinkingLevel: "always",
+    drinksPerWeek: 200,
+    otPt: "invalid",
+  });
+  assert.equal(invalid.status, 400);
+  const { problems } = await invalid.json();
+  assert.ok(problems.some((p: string) => p.includes("Training location")));
+  assert.ok(problems.some((p: string) => p.includes("Eating time")));
+  assert.ok(problems.some((p: string) => p.includes("Food budget must")));
+  assert.ok(problems.some((p: string) => p.includes("Food budget period")));
+  assert.ok(problems.some((p: string) => p.includes("Drinking preference")));
+  assert.ok(problems.some((p: string) => p.includes("Drinks per week")));
+  assert.ok(problems.some((p: string) => p.includes("OT/PT status")));
+
+  const saved = await json("PUT", "/api/profile", {
+    age: 34,
+    sex: "female",
+    heightCm: 168,
+    weightKg: 64,
+    targetWeightKg: 62,
+    goal: "strength",
+    goalNotes: "Bench 60 kg",
+    experience: "intermediate",
+    trainingDays: [1, 3, 5],
+    sessionMinutes: 50,
+    trainingLocation: "both",
+    equipment: "full_gym",
+    homeEquipment: "dumbbells, pull-up bar",
+    gymEquipment: "squat rack, cables",
+    injuries: "mild left knee soreness",
+    otPt: {
+      enrolled: true,
+      condition: "left knee patellar tendinopathy",
+      recommendedExercises: "wall sits, Spanish squats",
+      clinicianRestrictions: "no plyometrics",
+    },
+    cookingMinutes: 40,
+    eatingMinutes: 20.5,
+    foodBudgetAmount: 125.5,
+    foodBudgetPeriod: "weekly",
+    foodBudgetNotes: "store brands, no takeout",
+    drinkingLevel: "occasional",
+    drinksPerWeek: 0.5,
+    drinkingNotes: "black coffee, herbal tea",
+  });
+  assert.equal(saved.status, 200);
+  const firstState = await saved.json();
+  assert.equal(firstState.profile.trainingLocation, "both");
+  assert.equal(firstState.profile.homeEquipment, "dumbbells, pull-up bar");
+  assert.equal(firstState.profile.gymEquipment, "squat rack, cables");
+  assert.equal(firstState.profile.eatingMinutes, 20.5);
+  assert.equal(firstState.profile.foodBudgetAmount, 125.5);
+  assert.equal(firstState.profile.foodBudgetPeriod, "weekly");
+  assert.equal(firstState.profile.foodBudgetNotes, "store brands, no takeout");
+  assert.equal(firstState.profile.drinkingLevel, "occasional");
+  assert.equal(firstState.profile.drinksPerWeek, 0.5);
+  assert.equal(firstState.profile.drinkingNotes, "black coffee, herbal tea");
+  assert.deepEqual(firstState.profile.otPt, {
+    enrolled: true,
+    condition: "left knee patellar tendinopathy",
+    recommendedExercises: "wall sits, Spanish squats",
+    clinicianRestrictions: "no plyometrics",
+  });
+
+  const fetched = await (await fetch(`${base}/api/state`)).json();
+  assert.equal(fetched.profile.foodBudgetAmount, 125.5);
+  assert.equal(fetched.profile.drinksPerWeek, 0.5);
+  assert.equal(fetched.profile.otPt.enrolled, true);
+});
+
+test("profile UI renders expanded fields with CSP-safe DOM updates", () => {
+  const html = readFileSync(path.join(ROOT, "public", "index.html"), "utf8");
+  const js = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
+  for (const name of [
+    "trainingLocation",
+    "homeEquipment",
+    "gymEquipment",
+    "eatingMinutes",
+    "foodBudgetAmount",
+    "foodBudgetPeriod",
+    "foodBudgetNotes",
+    "drinkingLevel",
+    "drinksPerWeek",
+    "drinkingNotes",
+    "otPtEnrolled",
+    "otPtCondition",
+    "otPtRecommendedExercises",
+    "otPtClinicianRestrictions",
+  ]) {
+    assert.ok(html.includes(`name="${name}"`), `index.html missing ${name}`);
+    assert.ok(js.includes(name), `app.js missing ${name}`);
+  }
+  assert.equal(js.includes("innerHTML"), false);
+  assert.equal(/\sstyle=/.test(html), false);
+  assert.match(html, /name="eatingMinutes"[^>]*step="any"/);
+  assert.match(html, /name="foodBudgetAmount"[^>]*step="any"/);
+  assert.match(html, /name="drinksPerWeek"[^>]*step="any"/);
+  assert.match(html, /<textarea\b[^>]*name="foodBudgetNotes"/);
+  assert.match(html, /<textarea\b[^>]*name="otPtCondition"/);
 });
