@@ -704,29 +704,16 @@ function renderMeals(plan) {
           list(m.warnings, "plain"),
         )
       : null,
-    m.meals.map((meal) =>
-      h(
-        "div",
-        { class: "meal" },
-        h(
+    m.issues?.length
+      ? h(
           "div",
-          { class: "meal-head" },
-          h("div", {}, h("p", { class: "eyebrow" }, meal.slot), h("h3", {}, meal.title)),
-          h(
-            "span",
-            { class: "muted small" },
-            `${meal.calories} kcal · ${meal.proteinG}P ${meal.carbsG}C ${meal.fatG}F · ${meal.prepMinutes} min`,
-          ),
-        ),
-        h(
-          "details",
-          {},
-          h("summary", {}, `${meal.ingredients.length} ingredients`),
-          list(meal.ingredients, "ingredients"),
-          meal.instructions ? h("p", {}, meal.instructions) : null,
-        ),
-      ),
-    ),
+          { class: "banner warn" },
+          h("strong", {}, "Check these against your budget, time and drinking limits:"),
+          list(m.issues, "plain"),
+        )
+      : null,
+    mealGuidance(m.guidance),
+    m.meals.map(renderMeal),
     m.groceryList.length
       ? h(
           "details",
@@ -744,6 +731,91 @@ function renderMeals(plan) {
       list(m.targets.why, "plain"),
     ),
     h("p", { class: "muted small" }, `Written by ${plan.models.diet}`),
+  );
+}
+
+const money = (n) => (Math.round(n * 100) / 100).toFixed(2);
+
+/** The day's budget, cooking time, eating time and drinking limit next to the plan's totals. */
+function mealGuidance(g) {
+  if (!g) return null;
+  const items = [
+    g.dailyBudget !== null
+      ? `Budget: ${g.estimatedCost !== null ? `about ${money(g.estimatedCost)} of ` : ""}${money(g.dailyBudget)} a day${g.budgetNote ? ` (${g.budgetNote})` : ""}`
+      : `Budget: none set${g.estimatedCost !== null ? `, about ${money(g.estimatedCost)} today` : ""}`,
+    `Cooking: ${g.totalPrepMinutes} of ${g.cookingMinutes} min today`,
+    `Eating: up to ${g.eatingMinutes} min a meal`,
+    `Drinks: ${g.drinks} of ${g.maxDrinks}. ${g.drinkingNote}`,
+  ];
+  const over =
+    (g.dailyBudget !== null &&
+      g.estimatedCost !== null &&
+      g.estimatedCost > g.dailyBudget * 1.05) ||
+    g.totalPrepMinutes > g.cookingMinutes ||
+    g.drinks > g.maxDrinks;
+  return h(
+    "div",
+    { class: `meal-guidance${over ? " over" : ""}` },
+    h("p", { class: "eyebrow" }, "Budget & time"),
+    list(items, "plain small"),
+  );
+}
+
+/** One meal: its eating time, macros, prep, eating time, cost, drink, ingredients and recipe. */
+function renderMeal(meal) {
+  const recipe = meal.recipe ?? [];
+  const facts = [
+    `${meal.calories} kcal · ${meal.proteinG}P ${meal.carbsG}C ${meal.fatG}F`,
+    `${meal.prepMinutes} min prep`,
+    meal.eatingMinutes ? `${meal.eatingMinutes} min to eat` : null,
+    typeof meal.estimatedCost === "number" ? `about ${money(meal.estimatedCost)}` : null,
+  ].filter(Boolean);
+  return h(
+    "div",
+    { class: "meal" },
+    h(
+      "div",
+      { class: "meal-head" },
+      h(
+        "div",
+        {},
+        h(
+          "p",
+          { class: "eyebrow" },
+          meal.suggestedTime ? h("time", { class: "meal-time" }, meal.suggestedTime) : null,
+          meal.suggestedTime ? " · " : null,
+          meal.slot,
+        ),
+        h("h3", {}, meal.title),
+      ),
+      h("span", { class: "muted small" }, facts.join(" · ")),
+    ),
+    meal.drink
+      ? h(
+          "p",
+          { class: "muted small" },
+          `Drink: ${meal.drink}${meal.alcoholDrinks ? ` (${meal.alcoholDrinks} standard drink${meal.alcoholDrinks === 1 ? "" : "s"})` : ""}`,
+        )
+      : null,
+    h(
+      "details",
+      {},
+      h("summary", {}, `${meal.ingredients.length} ingredients`),
+      list(meal.ingredients, "ingredients"),
+    ),
+    recipe.length
+      ? h(
+          "details",
+          { class: "recipe" },
+          h("summary", {}, `Recipe · ${recipe.length} steps`),
+          h(
+            "ol",
+            { class: "recipe-steps" },
+            recipe.map((step) => h("li", {}, step)),
+          ),
+        )
+      : null,
+    meal.instructions && !recipe.length ? h("p", { class: "small" }, meal.instructions) : null,
   );
 }
 

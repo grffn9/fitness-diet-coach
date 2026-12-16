@@ -22,6 +22,8 @@ import type {
   RunEvent,
 } from "model-backends";
 
+import type { Meal, MealGuidance, MealPlan } from "./types.ts";
+
 type Env = Record<string, string | undefined>;
 
 /** The repo root, so the default config and data folder don't depend on the working folder. */
@@ -181,3 +183,50 @@ export class App {
 }
 
 const noNumbers = (reason: string): UsageReport => ({ source: "none", reason });
+
+const money = (n: number) => (Math.round(n * 100) / 100).toFixed(2);
+
+/** The day's budget, cooking time, eating time and drinking limit against the plan's totals. */
+export function mealGuidanceLines(g: MealGuidance | undefined): string[] {
+  if (!g) return [];
+  const cost = g.estimatedCost === null ? null : money(g.estimatedCost);
+  return [
+    g.dailyBudget === null
+      ? `Budget: none set${cost ? `, about ${cost} today` : ""}`
+      : `Budget: ${cost ? `about ${cost} of ` : ""}${money(g.dailyBudget)} a day${g.budgetNote ? ` (${g.budgetNote})` : ""}`,
+    `Cooking: ${g.totalPrepMinutes} of ${g.cookingMinutes} min today · Eating: up to ${g.eatingMinutes} min a meal`,
+    `Drinks: ${g.drinks} of ${g.maxDrinks}. ${g.drinkingNote}`,
+  ];
+}
+
+/** One meal as text: eating time, title, macros, prep and eating time, cost, drink and recipe. */
+export function mealLines(meal: Meal): string[] {
+  const facts = [
+    `${meal.calories} kcal`,
+    `${meal.proteinG} g protein`,
+    `${meal.prepMinutes} min prep`,
+    ...(meal.eatingMinutes ? [`${meal.eatingMinutes} min to eat`] : []),
+    ...(typeof meal.estimatedCost === "number" ? [`about ${money(meal.estimatedCost)}`] : []),
+  ];
+  const recipe = meal.recipe ?? [];
+  return [
+    `- ${meal.suggestedTime ? `${meal.suggestedTime} ` : ""}${meal.slot}: ${meal.title} (${facts.join(", ")})`,
+    `  ${meal.ingredients.join(", ")}`,
+    ...(meal.drink ? [`  Drink: ${meal.drink}`] : []),
+    ...(recipe.length
+      ? recipe.map((step, i) => `  ${i + 1}. ${step}`)
+      : meal.instructions
+        ? [`  ${meal.instructions}`]
+        : []),
+  ];
+}
+
+/** A meal plan's guidance, meals, and the issues and warnings the app's checks found, as text. */
+export function mealPlanLines(m: MealPlan): string[] {
+  return [
+    ...mealGuidanceLines(m.guidance),
+    ...m.meals.flatMap(mealLines),
+    ...(m.issues ?? []).map((issue) => `! limit: ${issue}`),
+    ...m.warnings.map((warning) => `! check: ${warning}`),
+  ];
+}

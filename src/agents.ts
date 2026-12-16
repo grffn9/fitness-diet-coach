@@ -1,6 +1,12 @@
 import type { ChatMessage, RunEvent } from "model-backends";
 import type { AskOptions } from "./app.ts";
-import { checkMeals } from "./nutrition.ts";
+import {
+  checkMealLimits,
+  checkMeals,
+  mealGuidance,
+  mealLimits,
+  minutesOfDay,
+} from "./nutrition.ts";
 import {
   availableEquipment,
   checkWorkoutSafety,
@@ -15,6 +21,7 @@ import type {
   DayPlan,
   ExerciseItem,
   Meal,
+  MealLimits,
   MealPlan,
   Profile,
   Split,
@@ -136,12 +143,16 @@ Reply with one JSON object only, no prose, in this shape:
 export const DIET_INSTRUCTIONS = `You are a registered-dietitian-level meal planner writing one day of meals.
 ${SAFETY}
 Every constraint, allergy and diet style is a hard rule: never include an ingredient that breaks one, including hidden sources (soy sauce has wheat, pesto has nuts, many broths have gluten). Avoid the dislikes.
-Hit the calorie and protein targets within about 5%, and carbs and fat within about 10%. Lean on the favorite meals and cuisines, keep prep inside the cooking time, and don't repeat meals from the last few days.
+Hit the calorie and protein targets within about 5%, and carbs and fat within about 10%. Lean on the favorite meals and cuisines, and don't repeat meals from the last few days.
+The limits are hard rules too: keep the day's total prep time inside cookingMinutesPerDay (batch-cook or use no-cook meals when time is short), make each meal quick enough to eat within eatingMinutesPerMeal, and keep the day's ingredient cost inside foodBudgetPerDay when one is given, choosing cheaper staples (oats, rice, beans, lentils, eggs, frozen vegetables, seasonal produce) when the budget is tight.
+Respect the drinking limit: with maxAlcoholicDrinksToday at 0, use no alcohol anywhere, including cooking wine, beer batter or mirin; otherwise include at most that many standard drinks, only if they fit the day, and count their calories in that meal.
+Give each meal a suggested eating time ("HH:MM", 24-hour) spread sensibly through the day, at least the eating time apart; on a training day put a carb-rich meal or snack 1-3 hours before training and a protein-rich meal soon after.
+Give a step-by-step recipe for every meal that takes more than 5 minutes to make: short, numbered-in-order steps with heat, times and amounts. A no-prep meal can have an empty recipe.
 Name ingredients plainly with amounts, such as "150 g chicken breast" or "1 cup cooked brown rice". Use the qualified name for a safe swap, such as "gluten-free pasta" or "oat milk".
 Reply with one JSON object only, no prose, in this shape:
-{"meals": [{"slot": string, "title": string, "ingredients": [string], "instructions": string, "prepMinutes": number, "calories": number, "proteinG": number, "carbsG": number, "fatG": number}],
+{"meals": [{"slot": string, "suggestedTime": "HH:MM", "title": string, "ingredients": [string], "instructions": string, "recipe": [string], "prepMinutes": number, "eatingMinutes": number, "estimatedCost": number, "drink": string, "alcoholDrinks": number, "calories": number, "proteinG": number, "carbsG": number, "fatG": number}],
  "hydration": string, "groceryList": [string], "rationale": string}
-"slot" is Breakfast, Lunch, Dinner or Snack. "rationale" is two or three sentences.`;
+"slot" is Breakfast, Lunch, Dinner or Snack. "instructions" is a one-line summary; "recipe" holds the steps. "estimatedCost" is the meal's ingredient cost in the user's budget currency. "drink" is what to drink with the meal. "alcoholDrinks" counts standard alcoholic drinks in the meal, usually 0. "rationale" is two or three sentences.`;
 
 export interface ExerciseContext {
   date: string;
@@ -330,6 +341,8 @@ export interface DietContext {
   targets: Targets;
   weightKgPerWeek: number | null;
   recent: { date: string; plan?: DayPlan; checkIn?: CheckIn }[];
+  /** Budget, time and drinking limits. Defaults to the profile's, with no recent drinks. */
+  limits?: MealLimits;
 }
 
 const CONSTRAINT_TEXT: Record<string, string> = {
@@ -349,6 +362,7 @@ const CONSTRAINT_TEXT: Record<string, string> = {
 };
 
 export function dietPrompt(profile: Profile, ctx: DietContext): string {
+  const limits = ctx.limits ?? mealLimits(profile);
   return JSON.stringify(
     {
       task: `Plan ${profile.mealsPerDay} meals and snacks for ${ctx.weekday} ${ctx.date}.`,
@@ -366,10 +380,30 @@ export function dietPrompt(profile: Profile, ctx: DietContext): string {
         medicalConditions: profile.conditions,
         medications: profile.medications,
       },
+      limits: {
+        foodBudgetPerDay: limits.dailyBudget,
+        foodBudget:
+          limits.dailyBudget === null
+            ? "no budget set"
+            : {
+                amount: profile.foodBudgetAmount,
+                period: profile.foodBudgetPeriod,
+                perDay: limits.budgetNote,
+                notes: profile.foodBudgetNotes,
+              },
+        cookingMinutesPerDay: limits.cookingMinutes,
+        eatingMinutesPerMeal: limits.eatingMinutes,
+        drinking: {
+          level: profile.drinkingLevel,
+          drinksPerWeek: profile.drinksPerWeek,
+          maxAlcoholicDrinksToday: limits.maxDrinks,
+          rule: limits.drinkingNote,
+          notes: profile.drinkingNotes,
+        },
+      },
       preferences: {
         favoriteMeals: profile.favoriteMeals,
         dislikes: profile.dislikes,
-        cookingMinutesPerDay: profile.cookingMinutes,
         notes: profile.dietNotes,
       },
       goal: profile.goal,
@@ -387,23 +421,64 @@ export function dietPrompt(profile: Profile, ctx: DietContext): string {
   );
 }
 
+/** "7:30", "7.30 pm" or "19:30" as "HH:MM", or the trimmed text when it isn't a time. */
+export function normalizeTime(value: unknown): string {
+  const text = str(value);
+  const match =
+    /^(\d{1,2})(?:[:.](\d{2}))?\s*([ap])\.?m?\.?$/i.exec(text) ??
+    /^(\d{1,2})[:.](\d{2})$/.exec(text);
+  if (!match) return text;
+  let hours = Number(match[1]);
+  const minutes = Number(match[2] ?? 0);
+  const half = match[3]?.toLowerCase();
+  if (half) {
+    if (hours < 1 || hours > 12) return text;
+    hours = (hours % 12) + (half === "p" ? 12 : 0);
+  }
+  if (hours > 23 || minutes > 59) return text;
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
+}
+
+/** Recipe steps from a list, or from numbered steps in the instructions ("1. ... 2. ..."). */
+export function recipeSteps(recipe: unknown, instructions: string): string[] {
+  const unnumber = (step: string) => step.replace(/^\s*(?:step\s*)?\d+\s*[.):-]\s*/i, "").trim();
+  const listed = strings(recipe).map(unnumber).filter(Boolean);
+  if (listed.length) return listed;
+  const parts = instructions.split(/(?:^|\s)(?:step\s*)?\d+[.)]\s+/i).map((p) => p.trim());
+  const steps = parts.filter(Boolean);
+  return steps.length >= 2 ? steps : [];
+}
+
+const cost = (v: unknown): number | null => {
+  const n = typeof v === "string" ? Number.parseFloat(v.replace(/[^\d.]/g, "")) : v;
+  return typeof n === "number" && Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null;
+};
+
 export function checkMealPlan(
   raw: unknown,
   profile: Profile,
   targets: Targets,
+  limits: MealLimits = mealLimits(profile),
 ): Check<Omit<MealPlan, "warnings">> {
   const o = obj(raw);
   const meals: Meal[] = (Array.isArray(o.meals) ? o.meals : []).flatMap((m) => {
     const x = obj(m);
     const title = str(x.title);
     if (!title) return [];
+    const instructions = str(x.instructions);
     return [
       {
         slot: str(x.slot, "Meal"),
         title,
+        suggestedTime: normalizeTime(x.suggestedTime ?? x.time ?? x.eatAt),
         ingredients: strings(x.ingredients),
-        instructions: str(x.instructions),
+        instructions,
+        recipe: recipeSteps(x.recipe ?? x.steps, instructions),
         prepMinutes: Math.round(num(x.prepMinutes)),
+        eatingMinutes: Math.round(num(x.eatingMinutes, limits.eatingMinutes)),
+        estimatedCost: cost(x.estimatedCost ?? x.cost),
+        drink: str(x.drink ?? x.beverage),
+        alcoholDrinks: Math.max(0, num(x.alcoholDrinks)),
         calories: Math.round(num(x.calories)),
         proteinG: Math.round(num(x.proteinG)),
         carbsG: Math.round(num(x.carbsG)),
@@ -411,19 +486,15 @@ export function checkMealPlan(
       },
     ];
   });
+  // In eating order; meals without a valid time keep their place after the timed ones.
+  const at = (meal: Meal) => minutesOfDay(meal.suggestedTime) ?? Number.POSITIVE_INFINITY;
+  meals.sort((a, b) => at(a) - at(b));
   const problems: string[] = [];
   if (meals.length < 2) problems.push("meals needs at least two entries");
   problems.push(
     ...checkMeals(profile, meals).map((p) => `breaks the user's rules: ${p}. Replace it.`),
   );
-  const total = meals.reduce((sum, m) => sum + m.calories, 0);
-  if (meals.length && Math.abs(total - targets.calories) / targets.calories > 0.1) {
-    problems.push(`meals add up to ${total} kcal but the target is ${targets.calories} kcal`);
-  }
-  const protein = meals.reduce((sum, m) => sum + m.proteinG, 0);
-  if (meals.length && protein < targets.proteinG * 0.9) {
-    problems.push(`meals have ${protein} g protein but the target is ${targets.proteinG} g`);
-  }
+  problems.push(...checkMealLimits(profile, meals, targets, limits));
   return {
     value: {
       targets,
@@ -431,6 +502,7 @@ export function checkMealPlan(
       hydration: str(o.hydration),
       groceryList: strings(o.groceryList),
       rationale: str(o.rationale),
+      guidance: mealGuidance(meals, limits),
     },
     problems,
   };
@@ -442,13 +514,18 @@ export async function runDietAgent(
   ctx: DietContext,
   progress: Progress = () => {},
 ): Promise<{ meals: MealPlan; model: string }> {
+  const limits = ctx.limits ?? mealLimits(profile);
   const { value, model } = await askChecked(
     app,
-    dietPrompt(profile, ctx),
+    dietPrompt(profile, { ...ctx, limits }),
     { instructions: DIET_INSTRUCTIONS, task: "diet-plan" },
-    (raw) => checkMealPlan(raw, profile, ctx.targets),
+    (raw) => checkMealPlan(raw, profile, ctx.targets, limits),
     (m) => progress(`diet agent: ${m}`),
   );
-  // Rule breaks the model didn't fix stay visible on the plan. Macro misses are just shown.
-  return { meals: { ...value, warnings: checkMeals(profile, value.meals) }, model };
+  // Rule breaks and budget, time, drinking, timing or recipe misses the model didn't fix stay
+  // visible on the plan. Macro misses are shown by the totals, so they aren't repeated as issues.
+  const issues = checkMealLimits(profile, value.meals, ctx.targets, limits).filter(
+    (p) => !/^meals (add up to \d+ kcal|have \d+ g )/.test(p),
+  );
+  return { meals: { ...value, warnings: checkMeals(profile, value.meals), issues }, model };
 }

@@ -1,6 +1,6 @@
 import { runDietAgent, runExerciseAgent } from "./agents.ts";
 import type { Asker, Progress } from "./agents.ts";
-import { dailyTargets, weightTrend } from "./nutrition.ts";
+import { dailyTargets, mealDrinks, mealLimits, weightTrend } from "./nutrition.ts";
 import type { Store } from "./store.ts";
 import {
   addDays,
@@ -98,6 +98,16 @@ export class Planner {
       pregnancy: medical.includes("pregnancy"),
     });
     const trend = weightTrend(profile, checkIns);
+    // Drinks already planned this week count toward the weekly drinking amount.
+    const weekStart = addDays(date, -6);
+    const recentDrinks = plans
+      .filter((p) => p.date >= weekStart)
+      .flatMap((p) => p.meals.meals)
+      .reduce((sum, meal) => sum + mealDrinks(meal), 0);
+    const limits = mealLimits(profile, {
+      pregnancy: medical.includes("pregnancy"),
+      recentDrinks,
+    });
     const equipment = availableEquipment(profile);
     const guardrails = workoutGuardrails(profile, flags, recent);
 
@@ -120,6 +130,7 @@ export class Planner {
           targets,
           weightKgPerWeek: trend.kgPerWeek,
           recent: recent.slice(-7),
+          limits,
         },
         progress,
       ),
