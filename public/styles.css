@@ -731,3 +731,14 @@ ul.ingredients {
   text-decoration: line-through;
   opacity: 0.6;
 }
+.banner.travel {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+#travel-form label,
+#travel-summary p {
+  margin-top: 0.5rem;
+}
+.trip-progress {
+  margin: 0.5rem 0;
+}

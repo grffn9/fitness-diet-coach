@@ -2,7 +2,8 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { withProfileDefaults } from "./profile.ts";
 import { addDays } from "./training.ts";
-import type { CheckIn, DayPlan, HistoryDay, Profile, ShoppingList } from "./types.ts";
+import { MAX_PAST_TRIPS, tripIsOver } from "./travel.ts";
+import type { CheckIn, DayPlan, HistoryDay, Profile, ShoppingList, Trip } from "./types.ts";
 
 export interface CoachData {
   version: 1;
@@ -11,6 +12,10 @@ export interface CoachData {
   checkIns: Record<string, CheckIn>;
   /** Shopping lists by start date, with the items the user has ticked off. */
   shoppingLists: Record<string, ShoppingList>;
+  /** The current Travel mode trip, kept apart from the home profile. Null when at home. */
+  trip: Trip | null;
+  /** Ended trips, oldest first. */
+  pastTrips: Trip[];
 }
 
 export const emptyCoachData = (): CoachData => ({
@@ -19,6 +24,8 @@ export const emptyCoachData = (): CoachData => ({
   plans: {},
   checkIns: {},
   shoppingLists: {},
+  trip: null,
+  pastTrips: [],
 });
 
 /**
@@ -116,6 +123,56 @@ export class Store {
     return result;
   }
 
+  /**
+   * The active trip on `today`, or null when at home. A trip found past its last day is ended
+   * here, and its plans for days after the trip are dropped so they are rebuilt from home.
+   */
+  activeTrip(today: string): Trip | null {
+    const trip = this.data.trip;
+    if (!trip?.active) return null;
+    if (!tripIsOver(trip, today)) return trip;
+    // Travel plans from today on are dropped; earlier days stay as history.
+    this.finishTrip(addDays(today, -1));
+    return null;
+  }
+
+  /** Ended trips, oldest first. */
+  get pastTrips(): Trip[] {
+    return this.data.pastTrips;
+  }
+
+  /**
+   * Starts a trip. Plans already made for days after `today` were made for home, so they are
+   * dropped and rebuilt for the trip. Today's plan is kept. The profile is not touched.
+   */
+  startTrip(trip: Trip, today: string): Trip {
+    this.update((data) => {
+      if (data.trip) archive(data, data.trip);
+      data.trip = trip;
+      dropPlans(data, (p) => p.date > today && !p.travel);
+    });
+    return trip;
+  }
+
+  /**
+   * Ends the active trip. Travel plans for days after `today` are dropped so they are rebuilt
+   * with the home settings. Returns the ended trip, or null when there was none.
+   */
+  endTrip(today: string): Trip | null {
+    return this.finishTrip(today);
+  }
+
+  private finishTrip(after: string): Trip | null {
+    let ended: Trip | null = null;
+    this.update((data) => {
+      if (!data.trip) return;
+      ended = archive(data, data.trip);
+      data.trip = null;
+      dropPlans(data, (p) => p.date > after && Boolean(p.travel));
+    });
+    return ended;
+  }
+
   saveCheckIn(checkIn: CheckIn): CheckIn {
     let merged = checkIn;
     this.update((data) => {
@@ -137,6 +194,20 @@ export class Store {
   }
 }
 
+function archive(data: CoachData, trip: Trip): Trip {
+  const ended: Trip = { ...trip, active: false, endedAt: trip.endedAt ?? new Date().toISOString() };
+  data.pastTrips = [...data.pastTrips.filter((t) => t.id !== trip.id), ended].slice(
+    -MAX_PAST_TRIPS,
+  );
+  return ended;
+}
+
+function dropPlans(data: CoachData, drop: (plan: DayPlan) => boolean): void {
+  for (const [date, plan] of Object.entries(data.plans)) {
+    if (drop(plan)) delete data.plans[date];
+  }
+}
+
 export function loadCoachData(file: string): CoachData {
   return readJsonFile(file, emptyCoachData, (raw) => ({
     ...emptyCoachData(),
@@ -145,6 +216,8 @@ export function loadCoachData(file: string): CoachData {
     plans: raw.plans ?? {},
     checkIns: raw.checkIns ?? {},
     shoppingLists: raw.shoppingLists ?? {},
+    trip: raw.trip ?? null,
+    pastTrips: raw.pastTrips ?? [],
     version: 1,
   }));
 }

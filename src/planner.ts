@@ -8,6 +8,7 @@ import {
   weightTrend,
 } from "./nutrition.ts";
 import type { Store } from "./store.ts";
+import { planTravel, travelProfile } from "./travel.ts";
 import {
   addDays,
   availableEquipment,
@@ -48,11 +49,13 @@ export function planDue(profile: Profile, store: Store, now: Date): string | nul
 export class Planner {
   private readonly app: Asker;
   private readonly store: Store;
+  private readonly now: () => Date;
   private readonly running = new Map<string, Promise<DayPlan>>();
 
-  constructor(app: Asker, store: Store) {
+  constructor(app: Asker, store: Store, now: () => Date = () => new Date()) {
     this.app = app;
     this.store = store;
+    this.now = now;
   }
 
   /** Builds the plan for a date, or joins the build already running for it. */
@@ -86,8 +89,12 @@ export class Planner {
   }
 
   private async build(date: string, progress: Progress): Promise<DayPlan> {
-    const profile = this.store.profile;
-    if (!profile) throw new Error("Fill in your profile first");
+    const homeProfile = this.store.profile;
+    if (!homeProfile) throw new Error("Fill in your profile first");
+    // While a trip is active, plans use its equipment and food source. The home profile keeps
+    // the split, and every medical, injury, OT/PT, allergy and diet rule; it is never saved over.
+    const trip = this.store.activeTrip(isoDate(this.now()));
+    const profile = travelProfile(homeProfile, trip);
     const from = addDays(date, -profile.historyDays);
     const yesterday = addDays(date, -1);
     const checkIns = this.store.checkIns(from, yesterday);
@@ -98,7 +105,7 @@ export class Planner {
     const medical = medicalFlags(profile);
     const flags = [...medical, ...recoveryFlags(checkIns, yesterday)];
     if (needsClearance(profile, medical)) flags.push("needs_clearance");
-    const split = chooseSplit(profile, medical);
+    const split = chooseSplit(homeProfile, medical);
     const recentSessions = plans.map((p) => ({
       date: p.date,
       sessionType: p.workout.sessionType,
@@ -136,7 +143,9 @@ export class Planner {
     const equipment = availableEquipment(profile);
     const guardrails = workoutGuardrails(profile, flags, recent);
 
-    progress(`planning ${weekday} ${date}: ${split.label}, ${sessionType}`);
+    progress(
+      `planning ${weekday} ${date}: ${split.label}, ${sessionType}${trip ? `, travelling in ${trip.location}` : ""}`,
+    );
     const [exercise, diet] = await Promise.all([
       runExerciseAgent(
         this.app,
@@ -152,6 +161,7 @@ export class Planner {
           equipment,
           guardrails,
           history,
+          ...(trip ? { trip } : {}),
         },
         progress,
       ),
@@ -168,6 +178,7 @@ export class Planner {
           recent: recent.slice(-7),
           limits,
           history,
+          ...(trip ? { trip } : {}),
         },
         progress,
       ),
@@ -181,6 +192,7 @@ export class Planner {
       workout: exercise.workout,
       meals: diet.meals,
       models: { exercise: exercise.model, diet: diet.model },
+      ...(trip ? { travel: planTravel(trip) } : {}),
     };
     this.store.savePlan(plan);
     return plan;

@@ -507,6 +507,8 @@
           Plans stay at moderate intensity until you tick "cleared" on your profile.
         </div>
 
+        <div id="travel-banner" class="banner travel" role="status" hidden></div>
+
         <div class="plan-bar">
           <span id="plan-status" class="muted"></span>
           <button type="button" id="build-plan" class="primary">Build plan</button>
@@ -517,6 +519,75 @@
           <article class="card" id="meals-card"></article>
 
           <aside class="side">
+            <article class="card" id="travel-card">
+              <h2>Travel mode</h2>
+              <p class="muted small">
+                Going on a trip? Plans use your travel equipment and where you'll get food, while
+                keeping every allergy, injury and OT/PT rule. Your home profile stays as it is and
+                comes back when the trip ends.
+              </p>
+              <div id="travel-active" hidden>
+                <div id="travel-summary"></div>
+                <div class="plan-bar">
+                  <button type="button" id="travel-plan" class="primary">Build trip plan</button>
+                  <button type="button" id="travel-end">End trip</button>
+                </div>
+              </div>
+              <form id="travel-form" novalidate>
+                <label
+                  >Where are you going?
+                  <input name="location" maxlength="120" placeholder="e.g. Tokyo" required />
+                </label>
+                <div class="grid two">
+                  <label
+                    >Trip length (days)
+                    <input name="durationDays" type="number" min="1" max="90" value="5" />
+                  </label>
+                  <label
+                    >Equipment on the trip
+                    <select name="equipment">
+                      <option value="bodyweight">Bodyweight only</option>
+                      <option value="bands">Resistance bands</option>
+                      <option value="dumbbells">Dumbbells</option>
+                      <option value="home_barbell">Barbell and rack</option>
+                      <option value="full_gym">Full gym (hotel or local gym)</option>
+                    </select>
+                  </label>
+                </div>
+                <label
+                  >Equipment details
+                  <input
+                    name="equipmentNotes"
+                    maxlength="2000"
+                    placeholder="e.g. hotel gym with dumbbells to 25 kg"
+                  />
+                </label>
+                <label
+                  >Where most food comes from
+                  <select name="primaryFoodSource">
+                    <option value="restaurants">Restaurants</option>
+                    <option value="restaurants_and_convenience">
+                      Restaurants and convenience stores
+                    </option>
+                    <option value="convenience_store">Convenience stores</option>
+                    <option value="grocery_no_kitchen">Grocery store, no kitchen</option>
+                    <option value="kitchenette">Kitchenette or microwave</option>
+                    <option value="full_kitchen">Full kitchen</option>
+                  </select>
+                </label>
+                <label
+                  >Food details
+                  <input
+                    name="foodNotes"
+                    maxlength="2000"
+                    placeholder="e.g. hotel breakfast buffet included"
+                  />
+                </label>
+                <button type="submit" class="primary">Start trip</button>
+              </form>
+              <p id="travel-msg" class="muted small" role="status"></p>
+            </article>
+
             <article class="card">
               <h2>Check in for <span id="checkin-date"></span></h2>
               <form id="checkin-form" novalidate>

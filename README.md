@@ -147,6 +147,10 @@ Added Capacitor devDependencies (excluded from production Docker images via `npm
 
 The dashboard's "Weekly shopping list" card sums every ingredient in seven days of meals (planning any day that has no plan yet) into one list, compares the meals' cost estimates with your food budget, and flags ingredients that may break your diet rules. Ticking an item saves it per account. API: `POST /api/shopping-list` (`{startDate, days}`), `GET /api/shopping-list?startDate=`, `PUT /api/shopping-list/check` (`{startDate, key, checked}`).
 
+### Travel mode
+
+The dashboard's "Travel mode" card starts a trip with a location, length in days, the equipment you'll have and where most of your food will come from (restaurants, convenience stores, a grocery store with no kitchen, a kitchenette or a full kitchen). While the trip is on, workouts use only the travel equipment and meals come from that food source with its cooking limit. Allergies, diet rules, injuries, OT/PT routines and clinician restrictions still apply. The trip is stored next to your profile, not in it, so your home settings never change. Ending the trip, or reaching its last day, switches plans back to the home settings and drops travel plans already made for later days so they are rebuilt. API: `GET /api/travel`, `POST /api/travel` (`{location, durationDays, equipment, equipmentNotes, primaryFoodSource, foodNotes}`), `POST /api/travel/end` (or `DELETE /api/travel`), `POST /api/travel/plan` (`{date}`). `POST /api/plan` also builds trip plans while a trip is on.
+
 ### Your data
 
 Everything lives in `data/coach.json` (gitignored), or in the folder `APP_DATA_DIR` names. That covers the profile, medical notes, plans, check-ins and shopping lists. Nothing leaves your machine except the prompts sent to your own model accounts, and the server answers only on 127.0.0.1. The history window (2–6 weeks, 3 by default) sets how far back the agents look.

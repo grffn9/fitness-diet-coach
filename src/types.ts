@@ -276,6 +276,8 @@ export interface DayPlan {
   meals: MealPlan;
   /** The models that wrote each part. */
   models: { exercise: string; diet: string };
+  /** The trip this plan was adapted to. Missing on home plans. */
+  travel?: PlanTravel;
 }
 
 /** One earlier day's main meals and workout, kept to avoid repeating them. */
@@ -323,4 +325,49 @@ export interface ShoppingList {
   withinBudget: boolean | null;
   /** Budget and dietary problems found, from the app's check. */
   warnings: string[];
+}
+
+/** Where most of a trip's food comes from. Sets how much cooking the meal plan may ask for. */
+export const FOOD_SOURCES = [
+  "restaurants",
+  "restaurants_and_convenience",
+  "convenience_store",
+  "grocery_no_kitchen",
+  "kitchenette",
+  "full_kitchen",
+] as const;
+export type FoodSource = (typeof FOOD_SOURCES)[number];
+
+/**
+ * A trip in Travel mode. While a trip is active, plans use its equipment and food source in place
+ * of the home profile's; the saved profile itself is never changed.
+ */
+export interface Trip {
+  id: string;
+  location: string;
+  /** Length of the trip in days, counting the start day. */
+  durationDays: number;
+  /** The day the trip started, "YYYY-MM-DD". */
+  startDate: string;
+  /** The trip's last day, "YYYY-MM-DD". After it the trip ends on its own. */
+  endDate: string;
+  /** What the user can train with while away. */
+  equipment: Equipment;
+  /** Specifics, such as "hotel gym with dumbbells to 25 kg". */
+  equipmentNotes: string;
+  primaryFoodSource: FoodSource;
+  /** Specifics, such as "hotel breakfast buffet included". */
+  foodNotes: string;
+  active: boolean;
+  startedAt: string;
+  /** When the trip was ended by hand or found past its last day. Null while active. */
+  endedAt: string | null;
+}
+
+/** The trip a plan was adapted to, kept on the plan so it can be shown and rebuilt at home. */
+export interface PlanTravel {
+  tripId: string;
+  location: string;
+  equipment: Equipment;
+  primaryFoodSource: FoodSource;
 }
