@@ -14,20 +14,13 @@ import {
   TripRequiredError,
 } from "./dining.ts";
 import { dailyTargets, mealDrinks, weightTrend } from "./nutrition.ts";
-import { planDue, Planner, targetDate } from "./planner.ts";
+import { planDue, Planner, targetDate, trainingForDay } from "./planner.ts";
 import { parseCheckIn, parseProfile, ValidationError } from "./profile.ts";
 import { buildShoppingList, DEFAULT_SHOPPING_DAYS, MAX_SHOPPING_DAYS } from "./shopping.ts";
 import type { Store } from "./store.ts";
 import { EQUIPMENT_LABELS, FOOD_SOURCE_INFO, MAX_TRIP_DAYS, parseTrip } from "./travel.ts";
 import { EQUIPMENT, FOOD_SOURCES } from "./types.ts";
-import {
-  addDays,
-  chooseSplit,
-  isoDate,
-  isTrainingDay,
-  medicalFlags,
-  needsClearance,
-} from "./training.ts";
+import { addDays, chooseSplit, isoDate, medicalFlags, needsClearance } from "./training.ts";
 
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_DINING_BODY_BYTES = 8 * 1024 * 1024;
@@ -235,7 +228,21 @@ export function dashboardState(deps: DashboardDeps) {
   const tomorrow = addDays(today, 1);
   const from = addDays(today, -profile.historyDays);
   const checkIns = store.checkIns(from, today);
+  const plans = store.plans(from, today);
   const flags = medicalFlags(profile);
+  const split = chooseSplit(profile, flags);
+  const todayTraining = trainingForDay(profile, today, split, checkIns, plans);
+  const targetsFor = (date: string, trainingDay: boolean) =>
+    dailyTargets(profile, checkIns, {
+      date,
+      trainingDay,
+      pregnancy: flags.includes("pregnancy"),
+    });
+  const todayTargets = targetsFor(today, todayTraining.trainingDay);
+  const tomorrowTargets = targetsFor(
+    tomorrow,
+    trainingForDay(profile, tomorrow, split, checkIns, plans).trainingDay,
+  );
   return {
     profile,
     trip,
@@ -244,16 +251,15 @@ export function dashboardState(deps: DashboardDeps) {
     next,
     plans: { [today]: store.plan(today), [tomorrow]: store.plan(tomorrow) },
     planning: [today, tomorrow].filter((d) => planner.isPlanning(d)),
-    split: chooseSplit(profile, flags),
+    split,
     medicalFlags: flags,
     needsClearance: needsClearance(profile, flags),
-    targets: dailyTargets(profile, checkIns, {
-      trainingDay: isTrainingDay(profile, next),
-      pregnancy: flags.includes("pregnancy"),
-    }),
+    readiness: todayTraining.readiness,
+    targets: next === today ? todayTargets : tomorrowTargets,
+    targetsByDate: { [today]: todayTargets, [tomorrow]: tomorrowTargets },
     trend: weightTrend(profile, checkIns),
     checkIns,
-    history: store.plans(from, today).map((p) => ({
+    history: plans.map((p) => ({
       date: p.date,
       title: p.workout.title,
       sessionType: p.workout.sessionType,

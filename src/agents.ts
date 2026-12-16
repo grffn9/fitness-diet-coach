@@ -29,6 +29,7 @@ import type {
   MealLimits,
   MealPlan,
   Profile,
+  Readiness,
   Split,
   Targets,
   Trip,
@@ -172,6 +173,9 @@ export interface ExerciseContext {
   recent: { date: string; plan?: DayPlan; checkIn?: CheckIn }[];
   equipment?: EquipmentContext;
   guardrails?: WorkoutGuardrails;
+  readiness?: Readiness;
+  recovery?: "reduced" | "recovery";
+  rotationNote?: string | null;
   /** Earlier days' sessions, oldest first, for the back-to-back variety check. */
   history?: HistoryDay[];
   /** The active trip, when planning in Travel mode. */
@@ -181,7 +185,8 @@ export interface ExerciseContext {
 /** The profile fields and history the exercise agent needs, as a prompt. */
 export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
   const equip = ctx.equipment ?? availableEquipment(profile);
-  const guardrails = ctx.guardrails ?? workoutGuardrails(profile, ctx.flags, ctx.recent);
+  const guardrails =
+    ctx.guardrails ?? workoutGuardrails(profile, ctx.flags, ctx.recent, ctx.recovery);
   const rules = ctx.flags.flatMap((flag) => {
     const key = flag.split(":")[0] ?? flag;
     return FLAG_RULES[key] ? [FLAG_RULES[key]] : flag.includes(":") ? [flag] : [];
@@ -256,6 +261,7 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
         maxTotalSets: guardrails.maxTotalSets,
         rules: guardrails.rules,
       },
+      ...(ctx.readiness ? { readiness: ctx.readiness, rotationNote: ctx.rotationNote } : {}),
       ...(ctx.trip ? { travel: exerciseTravelPrompt(ctx.trip) } : {}),
       recentHistory: history,
       avoidRepeating: ctx.history
@@ -274,6 +280,7 @@ export function checkWorkout(
     profile?: Profile;
     flags?: string[];
     recent?: { date: string; plan?: DayPlan; checkIn?: CheckIn }[];
+    recovery?: "reduced" | "recovery";
     date?: string;
     history?: HistoryDay[];
   },
@@ -314,6 +321,7 @@ export function checkWorkout(
         trainingDay: ctx.trainingDay,
         flags: ctx.flags ?? [],
         recent: ctx.recent ?? [],
+        recovery: ctx.recovery,
       }),
     );
   }
@@ -339,10 +347,11 @@ export async function runExerciseAgent(
         profile,
         flags: ctx.flags,
         recent: ctx.recent,
+        recovery: ctx.recovery,
         date: ctx.date,
         history: ctx.history,
       });
-      if (result.value && ctx.trainingDay) result.value.sessionType = ctx.sessionType;
+      if (result.value) result.value.sessionType = ctx.trainingDay ? ctx.sessionType : "rest";
       return result;
     },
     (m) => progress(`exercise agent: ${m}`),

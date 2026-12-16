@@ -5,10 +5,12 @@ import {
   DIET_STYLES,
   DRINKING_LEVELS,
   EQUIPMENT,
+  EXTERNAL_WORKOUT_INTENSITIES,
   GOALS,
   SPLITS,
   TRAINING_LOCATIONS,
   type CheckIn,
+  type ExternalWorkout,
   type OtPtStatus,
   type Profile,
 } from "./types.ts";
@@ -211,7 +213,14 @@ export function parseCheckIn(input: unknown): CheckIn {
   }
   const r = new Reader(input as Input);
   const date = r.text("date");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) r.problems.push("Date must be YYYY-MM-DD");
+  const day = new Date(`${date}T00:00:00Z`);
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+    !Number.isFinite(day.getTime()) ||
+    day.toISOString().slice(0, 10) !== date
+  ) {
+    r.problems.push("Date must be a calendar day in YYYY-MM-DD format");
+  }
   const checkIn: CheckIn = { date };
   const weight = r.optionalNumber("weightKg", "Weight (kg)", 30, 350);
   if (weight !== null) checkIn.weightKg = weight;
@@ -232,6 +241,9 @@ export function parseCheckIn(input: unknown): CheckIn {
   if (energy !== null) checkIn.energy = energy;
   const sleep = r.optionalNumber("sleepHours", "Sleep", 0, 16);
   if (sleep !== null) checkIn.sleepHours = sleep;
+  if (raw.externalWorkouts !== undefined) {
+    checkIn.externalWorkouts = parseExternalWorkouts(raw.externalWorkouts, r.problems);
+  }
   if (raw.mealAdherence) {
     checkIn.mealAdherence = r.choice("mealAdherence", "Meal adherence", [
       "all",
@@ -246,4 +258,29 @@ export function parseCheckIn(input: unknown): CheckIn {
   }
   if (r.problems.length) throw new ValidationError(r.problems);
   return checkIn;
+}
+
+function parseExternalWorkouts(raw: unknown, problems: string[]): ExternalWorkout[] {
+  if (!Array.isArray(raw) || raw.length > 12) {
+    problems.push("External workouts must be a list of up to 12 activities");
+    return [];
+  }
+  const workouts = raw.flatMap((entry: unknown, index) => {
+    const label = `External workout ${index + 1}`;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      problems.push(`${label} must be an object`);
+      return [];
+    }
+    const row = new Reader(entry as Input);
+    const type = row.text("type", 80);
+    if (!type) row.problems.push("type is required");
+    const durationMinutes = row.number("durationMinutes", "duration (minutes)", 1, 1440);
+    const intensity = row.choice("intensity", "intensity", EXTERNAL_WORKOUT_INTENSITIES);
+    problems.push(...row.problems.map((problem) => `${label}: ${problem}`));
+    return [{ type, durationMinutes, intensity }];
+  });
+  if (workouts.reduce((sum, workout) => sum + workout.durationMinutes, 0) > 1440) {
+    problems.push("External workouts cannot add up to more than 24 hours in one day");
+  }
+  return workouts;
 }
