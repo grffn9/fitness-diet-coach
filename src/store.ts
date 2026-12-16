@@ -2,13 +2,15 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { withProfileDefaults } from "./profile.ts";
 import { addDays } from "./training.ts";
-import type { CheckIn, DayPlan, HistoryDay, Profile } from "./types.ts";
+import type { CheckIn, DayPlan, HistoryDay, Profile, ShoppingList } from "./types.ts";
 
 export interface CoachData {
   version: 1;
   profile: Profile | null;
   plans: Record<string, DayPlan>;
   checkIns: Record<string, CheckIn>;
+  /** Shopping lists by start date, with the items the user has ticked off. */
+  shoppingLists: Record<string, ShoppingList>;
 }
 
 export const emptyCoachData = (): CoachData => ({
@@ -16,6 +18,7 @@ export const emptyCoachData = (): CoachData => ({
   profile: null,
   plans: {},
   checkIns: {},
+  shoppingLists: {},
 });
 
 /**
@@ -89,6 +92,30 @@ export class Store {
     }));
   }
 
+  /** The shopping list that starts on `startDate`, or null when none was made. */
+  shoppingList(startDate: string): ShoppingList | null {
+    return this.data.shoppingLists[startDate] ?? null;
+  }
+
+  saveShoppingList(list: ShoppingList): void {
+    this.update((data) => {
+      data.shoppingLists[list.startDate] = list;
+    });
+  }
+
+  /** Ticks or unticks one item and keeps it. Returns the list, or null when item or list is unknown. */
+  setShoppingItemChecked(startDate: string, key: string, checked: boolean): ShoppingList | null {
+    let result: ShoppingList | null = null;
+    this.update((data) => {
+      const list = data.shoppingLists[startDate];
+      const item = list?.items.find((i) => i.key === key);
+      if (!list || !item) return;
+      item.checked = checked;
+      result = list;
+    });
+    return result;
+  }
+
   saveCheckIn(checkIn: CheckIn): CheckIn {
     let merged = checkIn;
     this.update((data) => {
@@ -117,6 +144,7 @@ export function loadCoachData(file: string): CoachData {
     profile: raw.profile ? withProfileDefaults(raw.profile) : null,
     plans: raw.plans ?? {},
     checkIns: raw.checkIns ?? {},
+    shoppingLists: raw.shoppingLists ?? {},
     version: 1,
   }));
 }

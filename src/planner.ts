@@ -64,6 +64,23 @@ export class Planner {
     return job;
   }
 
+  /**
+   * Plans for `days` days from `startDate`, building any that are missing one after another
+   * (each day's variety check needs the day before). Days that already have a plan are kept.
+   */
+  async planRange(
+    startDate: string,
+    days: number,
+    progress: Progress = () => {},
+  ): Promise<DayPlan[]> {
+    const plans: DayPlan[] = [];
+    for (let i = 0; i < days; i++) {
+      const date = addDays(startDate, i);
+      plans.push(this.store.plan(date) ?? (await this.plan(date, progress)));
+    }
+    return plans;
+  }
+
   isPlanning(date: string): boolean {
     return this.running.has(date);
   }
