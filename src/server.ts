@@ -11,6 +11,13 @@ import { parseCheckIn, parseProfile, ValidationError } from "./profile.ts";
 import { buildShoppingList, DEFAULT_SHOPPING_DAYS, MAX_SHOPPING_DAYS } from "./shopping.ts";
 import type { Store } from "./store.ts";
 import {
+  EQUIPMENT_LABELS,
+  FOOD_SOURCE_INFO,
+  MAX_TRIP_DAYS,
+  parseTrip,
+} from "./travel.ts";
+import { EQUIPMENT, FOOD_SOURCES } from "./types.ts";
+import {
   addDays,
   chooseSplit,
   isoDate,
@@ -218,7 +225,8 @@ export function dashboardState(deps: DashboardDeps) {
   const now = (deps.now ?? (() => new Date()))();
   const profile = store.profile;
   const today = isoDate(now);
-  if (!profile) return { profile: null, today };
+  const trip = store.activeTrip(today);
+  if (!profile) return { profile: null, today, trip };
   const next = targetDate(profile, now);
   const tomorrow = addDays(today, 1);
   const from = addDays(today, -profile.historyDays);
@@ -226,6 +234,7 @@ export function dashboardState(deps: DashboardDeps) {
   const flags = medicalFlags(profile);
   return {
     profile,
+    trip,
     today,
     tomorrow,
     next,
@@ -250,15 +259,31 @@ export function dashboardState(deps: DashboardDeps) {
   };
 }
 
+/** The Travel mode options and the user's current and past trips. */
+export function travelState(store: Store, today: string) {
+  return {
+    trip: store.activeTrip(today),
+    pastTrips: store.pastTrips,
+    maxDays: MAX_TRIP_DAYS,
+    equipment: EQUIPMENT.map((value) => ({ value, label: EQUIPMENT_LABELS[value] })),
+    foodSources: FOOD_SOURCES.map((value) => ({
+      value,
+      label: FOOD_SOURCE_INFO[value].label,
+      guidance: FOOD_SOURCE_INFO[value].guidance,
+    })),
+  };
+}
+
 function getUserPlanner(
   planners: Map<string, Planner>,
   userId: string,
   store: Store,
   asker: Asker,
+  now?: () => Date,
 ): Planner {
   let planner = planners.get(userId);
   if (!planner) {
-    planner = new Planner(asker, store);
+    planner = new Planner(asker, store, now);
     planners.set(userId, planner);
   }
   return planner;
@@ -293,7 +318,7 @@ export function createServer(deps: ServerDeps): http.Server {
     const user = deps.auth.authenticate(token);
     if (!user) throw new HttpError(401, "Authentication required");
     const store = deps.auth.storeFor(user.id);
-    const planner = getUserPlanner(planners, user.id, store, deps.asker!);
+    const planner = getUserPlanner(planners, user.id, store, deps.asker!, deps.now);
     return { user, store, planner };
   };
 
@@ -477,6 +502,45 @@ export function createServer(deps: ServerDeps): http.Server {
           if (!list) throw new HttpError(404, "No such shopping list item");
           return sendJson(res, 200, list, cors);
         }
+        case "GET /api/travel": {
+          const { store } = requireUserContext(req);
+          const today = isoDate((deps.now ?? (() => new Date()))());
+          return sendJson(res, 200, travelState(store, today), cors);
+        }
+        case "POST /api/travel":
+        case "POST /api/trips": {
+          const { store } = requireUserContext(req);
+          const now = (deps.now ?? (() => new Date()))();
+          const today = isoDate(now);
+          const trip = parseTrip(await readJson(req), today, now);
+          if (store.activeTrip(today)) {
+            throw new HttpError(409, "A trip is already active. End it before starting another.");
+          }
+          store.startTrip(trip, today);
+          return sendJson(res, 201, travelState(store, today), cors);
+        }
+        case "POST /api/travel/end":
+        case "DELETE /api/travel": {
+          const { store } = requireUserContext(req);
+          const today = isoDate((deps.now ?? (() => new Date()))());
+          if (!store.activeTrip(today)) throw new HttpError(409, "No trip is active");
+          const ended = store.endTrip(today);
+          return sendJson(res, 200, { ...travelState(store, today), ended }, cors);
+        }
+        case "POST /api/travel/plan": {
+          const { store, planner } = requireUserContext(req);
+          const profile = store.profile;
+          if (!profile) throw new HttpError(409, "Fill in your profile first");
+          const now = (deps.now ?? (() => new Date()))();
+          if (!store.activeTrip(isoDate(now))) throw new HttpError(409, "No trip is active");
+          const body = (await readJson(req)) as { date?: unknown };
+          const date = body?.date === undefined ? targetDate(profile, now) : body.date;
+          if (typeof date !== "string" || !DATE.test(date)) {
+            throw new HttpError(400, "date must be YYYY-MM-DD");
+          }
+          const plan = await planner.plan(date, (m) => log(m));
+          return sendJson(res, 200, plan, cors);
+        }
         case "GET /api/models": {
           requireUserContext(req);
           const accounts = await deps.app.status();
@@ -540,12 +604,18 @@ export function startScheduler(
     if (deps.auth && deps.asker) {
       for (const user of deps.auth.listUsers()) {
         const store = deps.auth.storeFor(user.id);
-        const planner = getUserPlanner(planners, user.id, store, deps.asker);
+        const planner = getUserPlanner(planners, user.id, store, deps.asker, deps.now);
         scheduleFor(user.id, store, planner);
       }
       const legacy = deps.auth.legacyStore();
       if (legacy?.profile) {
-        const legacyPlanner = getUserPlanner(planners, "__legacy__", legacy, deps.asker);
+        const legacyPlanner = getUserPlanner(
+          planners,
+          "__legacy__",
+          legacy,
+          deps.asker,
+          deps.now,
+        );
         scheduleFor("__legacy__", legacy, legacyPlanner);
       }
       return;

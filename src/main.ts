@@ -7,6 +7,7 @@ import { AuthStore } from "./auth.ts";
 import { Planner, targetDate } from "./planner.ts";
 import { createServer, parseAllowedOrigins, startScheduler } from "./server.ts";
 import { Store } from "./store.ts";
+import { EQUIPMENT_LABELS, FOOD_SOURCE_INFO } from "./travel.ts";
 import { addDays, isoDate } from "./training.ts";
 import type { DayPlan, Profile } from "./types.ts";
 
@@ -59,6 +60,12 @@ export function formatPlan(plan: DayPlan): string {
     `# ${plan.date}: ${w.title}`,
     `Split: ${plan.split.label} (${plan.split.why})`,
     ...(plan.flags.length ? [`Flags: ${plan.flags.join(", ")}`] : []),
+    ...(plan.travel
+      ? [
+          `Travel: ${plan.travel.location} · ${EQUIPMENT_LABELS[plan.travel.equipment]} · ` +
+            FOOD_SOURCE_INFO[plan.travel.primaryFoodSource].label,
+        ]
+      : []),
     "",
     `## Workout · ${w.sessionType} · ~${w.durationMinutes} min`,
     ...(w.warmup.length ? [`Warm-up: ${w.warmup.join("; ")}`] : []),
