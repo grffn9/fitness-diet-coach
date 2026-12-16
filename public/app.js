@@ -56,6 +56,7 @@ let state = null;
 let currentUser = null;
 let authMode = "login";
 let selectedDay = "today";
+let sessionEpoch = 0;
 
 /** Builds an element. Children may be strings (as text), nodes, or falsy (skipped). */
 function h(tag, attrs = {}, ...children) {
@@ -194,6 +195,8 @@ async function api(method, url, body) {
     const error = new Error(data.error || `Request failed (${res.status})`);
     error.problems = data.problems;
     error.status = res.status;
+    error.code = data.code;
+    error.requiresMenuText = Boolean(data.requiresMenuText);
     throw error;
   }
   return data;
@@ -270,6 +273,7 @@ function showAuthError(error) {
 }
 
 function resetUserState() {
+  sessionEpoch += 1;
   if (polling) {
     clearInterval(polling);
     polling = null;
@@ -297,6 +301,25 @@ function resetUserState() {
   fill($("#travel-summary"));
   fill($("#travel-banner"));
   $("#travel-banner").hidden = true;
+  dining = null;
+  diningImage = null;
+  diningSubmitting = false;
+  activeDiningRecord = null;
+  if ($("#dining-submit")) $("#dining-submit").disabled = false;
+  $("#dining-form").reset();
+  clearDiningImage();
+  $("#dining-status").textContent = "";
+  $("#dining-prompt").hidden = true;
+  $("#dining-prompt").textContent = "";
+  $("#dining-image-note").hidden = true;
+  $("#dining-image-meta").hidden = true;
+  $("#dining-trip-pill").hidden = true;
+  $("#dining-travel-toggle").hidden = true;
+  delete $("#dining-link-travel").dataset.userTouched;
+  fill($("#dining-macros"));
+  fill($("#dining-eaten-slots"));
+  fill($("#dining-results"));
+  fill($("#dining-history"));
 }
 
 async function submitAuth(event) {
@@ -504,6 +527,7 @@ async function saveProfile(event) {
     selectedDay = state.next === state.today ? "today" : "tomorrow";
     renderDashboard();
     show("dashboard");
+    loadDining();
     if (first) buildPlan();
   } catch (error) {
     fill(
@@ -565,6 +589,7 @@ function renderDashboard() {
   renderWeight();
   renderHistory();
   renderShopping();
+  renderDining();
   if (state.planning?.length && !building) pollWhilePlanning();
 }
 
@@ -1074,6 +1099,7 @@ async function startTrip(event) {
   f.reset();
   travelMessage("Trip started. Upcoming plans will be built for the trip.");
   renderDashboard();
+  loadDining();
 }
 
 async function endTrip() {
@@ -1086,6 +1112,7 @@ async function endTrip() {
   }
   travelMessage("Welcome home. Upcoming plans use your home profile again.");
   renderDashboard();
+  loadDining();
 }
 
 async function buildTripPlan() {
@@ -1127,6 +1154,475 @@ async function buildPlan() {
   }
   $("#plan-status").className = "muted";
   renderDashboard();
+  loadDining();
+}
+
+// ---------- Going Out to Eat ----------
+
+let dining = null;
+let diningImage = null;
+let diningImageReadId = 0;
+let diningImagePending = false;
+let diningSubmitting = false;
+let activeDiningRecord = null;
+const MAX_DINING_IMAGE_BYTES = 4 * 1024 * 1024;
+const DINING_IMAGE_MIMES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
+
+function todayPlannedMeals() {
+  if (dining?.todayPlanMeals?.length) return dining.todayPlanMeals;
+  return state?.plans?.[state.today]?.meals?.meals ?? [];
+}
+
+function selectedConsumedSlots() {
+  return [...document.querySelectorAll('#dining-eaten-slots input[type="checkbox"]:checked')].map(
+    (box) => box.value,
+  );
+}
+
+function readEatenInputs() {
+  const f = $("#dining-form");
+  const eaten = {};
+  const map = [
+    ["eatenCalories", "calories"],
+    ["eatenProteinG", "proteinG"],
+    ["eatenCarbsG", "carbsG"],
+    ["eatenFatG", "fatG"],
+    ["eatenDrinks", "drinks"],
+  ];
+  for (const [field, key] of map) {
+    const val = f[field]?.value;
+    if (val !== undefined && val !== "") eaten[key] = Number(val);
+  }
+  return eaten;
+}
+
+function remainingDiningMacros() {
+  const base = dining?.targets ?? state?.targets;
+  if (!base) return null;
+  const slots = new Set(selectedConsumedSlots().map((s) => s.toLowerCase()));
+  let calories = base.calories;
+  let proteinG = base.proteinG;
+  let carbsG = base.carbsG;
+  let fatG = base.fatG;
+  for (const meal of todayPlannedMeals()) {
+    if (slots.has(String(meal.slot).toLowerCase())) {
+      calories -= meal.calories || 0;
+      proteinG -= meal.proteinG || 0;
+      carbsG -= meal.carbsG || 0;
+      fatG -= meal.fatG || 0;
+    }
+  }
+  const eaten = readEatenInputs();
+  calories -= eaten.calories || 0;
+  proteinG -= eaten.proteinG || 0;
+  carbsG -= eaten.carbsG || 0;
+  fatG -= eaten.fatG || 0;
+  return {
+    calories: Math.max(0, Math.round(calories)),
+    proteinG: Math.max(0, Math.round(proteinG)),
+    carbsG: Math.max(0, Math.round(carbsG)),
+    fatG: Math.max(0, Math.round(fatG)),
+  };
+}
+
+function renderDiningRemaining() {
+  const rem = remainingDiningMacros();
+  const box = $("#dining-macros");
+  if (!rem) {
+    fill(box);
+    return;
+  }
+  const drinkLine = dining?.drinkingNote
+    ? `Drinks today: ${dining.maxDrinksToday} max · ${dining.drinkingNote}`
+    : null;
+  fill(
+    box,
+    h("p", { class: "eyebrow" }, "Remaining today"),
+    h(
+      "p",
+      { class: "small" },
+      `${rem.calories} kcal · ${rem.proteinG} g protein · ${rem.carbsG} g carbs · ${rem.fatG} g fat`,
+    ),
+    drinkLine ? h("p", { class: "muted small" }, drinkLine) : null,
+  );
+}
+
+function renderDiningItem(item) {
+  const macros = `${item.calories} kcal · ${item.proteinG}P ${item.carbsG}C ${item.fatG}F`;
+  const alcoholBadge =
+    item.category === "drink" && item.alcoholDrinks > 0
+      ? ` · ${item.alcoholDrinks} standard drink${item.alcoholDrinks === 1 ? "" : "s"}`
+      : "";
+  return h(
+    "li",
+    { class: "dining-item" },
+    h(
+      "div",
+      { class: "meal-head" },
+      h("h4", {}, h("span", { class: "dining-rank" }, `#${item.rank}`), item.name),
+      h("span", { class: "muted small" }, `${macros}${alcoholBadge}`),
+    ),
+    item.description ? h("p", { class: "small" }, item.description) : null,
+    item.modifications?.length
+      ? h("p", { class: "small" }, `How to order: ${item.modifications.join("; ")}`)
+      : null,
+    item.ingredients?.length
+      ? h("p", { class: "muted small" }, `Ingredients: ${item.ingredients.join(", ")}`)
+      : null,
+    item.why ? h("p", { class: "why" }, item.why) : null,
+    item.warnings?.length
+      ? h("div", { class: "banner warn" }, list(item.warnings, "plain small"))
+      : null,
+  );
+}
+
+function renderDiningResults(record) {
+  const box = $("#dining-results");
+  if (!record) {
+    fill(box);
+    return;
+  }
+  const rec = record.recommendations;
+  const headerParts = [
+    record.venue || "Menu recommendations",
+    record.sourceType === "image"
+      ? `from photo (${record.imageName || "image"})`
+      : "from menu text",
+    record.travel ? `Trip: ${record.travel.location}` : null,
+  ].filter(Boolean);
+  fill(
+    box,
+    h("hr"),
+    h(
+      "div",
+      { class: "card-head" },
+      h("div", {}, h("p", { class: "eyebrow" }, "Recommendations"), h("h3", {}, headerParts[0])),
+      h("span", { class: "muted small" }, headerParts.slice(1).join(" · ")),
+    ),
+    h(
+      "p",
+      { class: "muted small" },
+      `Matched to ${record.remainingMacros.calories} kcal (${record.remainingMacros.proteinG}P / ${record.remainingMacros.carbsG}C / ${record.remainingMacros.fatG}F) · max ${record.maxDrinksToday} alcoholic drink${record.maxDrinksToday === 1 ? "" : "s"}`,
+    ),
+    rec.warnings?.length
+      ? h(
+          "div",
+          { class: "banner danger" },
+          h("strong", {}, "Check these against your dietary & drinking rules:"),
+          list(rec.warnings, "plain small"),
+        )
+      : null,
+    h(
+      "div",
+      { class: "dining-columns" },
+      h(
+        "div",
+        {},
+        h("h3", {}, "Ranked meals"),
+        rec.meals.length
+          ? h("ol", { class: "dining-list" }, rec.meals.map(renderDiningItem))
+          : h("p", { class: "muted small" }, "No matching meals returned."),
+      ),
+      h(
+        "div",
+        {},
+        h("h3", {}, "Ranked drinks"),
+        rec.drinks.length
+          ? h("ol", { class: "dining-list" }, rec.drinks.map(renderDiningItem))
+          : h("p", { class: "muted small" }, "No drink suggestions returned."),
+      ),
+    ),
+    rec.notes ? h("p", { class: "why" }, rec.notes) : null,
+    h("p", { class: "muted small" }, `Written by ${record.model}`),
+  );
+}
+
+function renderDiningHistory() {
+  const box = $("#dining-history");
+  const records = dining?.records ?? [];
+  if (!records.length) {
+    fill(box);
+    return;
+  }
+  fill(
+    box,
+    h("h3", {}, "Recent dining picks"),
+    h(
+      "ul",
+      { class: "dining-history-list" },
+      records.slice(0, 8).map((rec) =>
+        h(
+          "li",
+          {},
+          h(
+            "span",
+            { class: "small" },
+            `${rec.date} · ${rec.venue || rec.menuSummary || "Menu"}${rec.travel ? ` (${rec.travel.location})` : ""}`,
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              onclick: () => {
+                activeDiningRecord = rec;
+                renderDiningResults(rec);
+              },
+            },
+            "View",
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+function syncDiningTripBanner() {
+  const trip = state?.trip ?? dining?.trip ?? null;
+  const pill = $("#dining-trip-pill");
+  const toggle = $("#dining-travel-toggle");
+  const box = $("#dining-link-travel");
+  const labelEl = $("#dining-link-travel-label");
+  if (!trip) {
+    toggle.hidden = true;
+    box.checked = false;
+    pill.hidden = true;
+    pill.textContent = "";
+    return;
+  }
+  toggle.hidden = false;
+  labelEl.textContent = `Link active trip: ${trip.location} (${FOOD_SOURCES[trip.primaryFoodSource] ?? label(trip.primaryFoodSource)})`;
+  pill.hidden = !box.checked;
+  pill.textContent = `Trip: ${trip.location}`;
+}
+
+function renderDining() {
+  if (!state?.profile) return;
+  const mealsList = todayPlannedMeals();
+  const slotsBox = $("#dining-eaten-slots");
+  const previouslyChecked = new Set(selectedConsumedSlots());
+  if (mealsList.length) {
+    slotsBox.hidden = false;
+    fill(
+      slotsBox,
+      h("p", { class: "label" }, "Planned meals already eaten today"),
+      h(
+        "div",
+        { class: "chips" },
+        mealsList.map((m) =>
+          h(
+            "label",
+            { class: "chip" },
+            h("input", {
+              type: "checkbox",
+              name: "consumedSlots",
+              value: m.slot,
+              checked: previouslyChecked.has(m.slot),
+            }),
+            h("span", {}, `${m.slot}: ${m.title} (${m.calories} kcal)`),
+          ),
+        ),
+      ),
+    );
+  } else {
+    slotsBox.hidden = true;
+    fill(slotsBox);
+  }
+
+  const imageNote = $("#dining-image-note");
+  if (dining?.imageCapable === false) {
+    imageNote.textContent =
+      "Only CLI model backends are currently configured, and CLI backends cannot read menu photos. Paste menu text below or configure an API backend.";
+    imageNote.hidden = false;
+  } else {
+    imageNote.hidden = true;
+    imageNote.textContent = "";
+  }
+
+  syncDiningTripBanner();
+  renderDiningRemaining();
+  renderDiningResults(activeDiningRecord);
+  renderDiningHistory();
+}
+
+async function loadDining() {
+  const epoch = sessionEpoch;
+  try {
+    const data = await api("GET", "/api/dining");
+    if (epoch !== sessionEpoch || !state?.profile) return;
+    dining = data;
+    if (!activeDiningRecord && dining.records?.length) {
+      activeDiningRecord = dining.records[0];
+    }
+    const trip = state?.trip ?? dining?.trip ?? null;
+    if (trip && !$("#dining-link-travel").dataset.userTouched) {
+      $("#dining-link-travel").checked = true;
+    }
+  } catch {
+    if (epoch !== sessionEpoch) return;
+    dining = null;
+  }
+  if (epoch === sessionEpoch) renderDining();
+}
+
+function clearDiningImage() {
+  diningImageReadId += 1;
+  diningImagePending = false;
+  diningImage = null;
+  $("#dining-image").value = "";
+  $("#dining-image-name").textContent = "";
+  $("#dining-image-meta").hidden = true;
+}
+
+function readDiningImage(event) {
+  const file = event.target.files?.[0];
+  if (!file) {
+    clearDiningImage();
+    return;
+  }
+  const mime = file.type === "image/jpg" ? "image/jpeg" : file.type;
+  if (!DINING_IMAGE_MIMES.has(mime)) {
+    $("#dining-status").textContent = "Please choose a JPEG, PNG, GIF, or WebP menu photo.";
+    $("#dining-status").className = "error small";
+    clearDiningImage();
+    return;
+  }
+  if (file.size > MAX_DINING_IMAGE_BYTES) {
+    $("#dining-status").textContent = "That photo is over 4 MB. Please use a smaller image.";
+    $("#dining-status").className = "error small";
+    clearDiningImage();
+    return;
+  }
+  const epoch = sessionEpoch;
+  const readId = ++diningImageReadId;
+  diningImage = null;
+  diningImagePending = true;
+  $("#dining-image-name").textContent = `Loading ${file.name}…`;
+  $("#dining-image-meta").hidden = false;
+  $("#dining-status").textContent = "";
+  $("#dining-prompt").hidden = true;
+
+  const reader = new FileReader();
+  reader.onload = () => {
+    if (epoch !== sessionEpoch || readId !== diningImageReadId) return;
+    diningImagePending = false;
+    const result = String(reader.result ?? "");
+    const comma = result.indexOf(",");
+    const data = comma >= 0 ? result.slice(comma + 1) : result;
+    diningImage = { name: file.name, mime, data };
+    $("#dining-image-name").textContent = `${file.name} (${Math.round(file.size / 1024)} KB)`;
+    $("#dining-image-meta").hidden = false;
+    $("#dining-status").textContent = "";
+    $("#dining-prompt").hidden = true;
+  };
+  reader.onerror = () => {
+    if (epoch !== sessionEpoch || readId !== diningImageReadId) return;
+    diningImagePending = false;
+    $("#dining-status").textContent = "Could not read that image file.";
+    $("#dining-status").className = "error small";
+    clearDiningImage();
+  };
+  reader.readAsDataURL(file);
+}
+
+/** Puts a just-saved record at the top of the local history so it shows without a refetch. */
+function rememberDiningRecord(record) {
+  if (!dining) return;
+  const records = (dining.records ?? []).filter((r) => r.id !== record.id);
+  dining = { ...dining, records: [record, ...records] };
+}
+
+/** Refetches dining history after a save. A failure keeps the record already shown. */
+async function refreshDiningHistory(epoch) {
+  try {
+    const refreshed = await api("GET", "/api/dining");
+    if (epoch !== sessionEpoch) return;
+    dining = refreshed;
+    renderDining();
+  } catch {
+    // The recommendation is saved and on screen; the history list catches up on the next load.
+  }
+}
+
+async function submitDining(event) {
+  event.preventDefault();
+  if (diningSubmitting) return;
+  const epoch = sessionEpoch;
+  const f = $("#dining-form");
+  const status = $("#dining-status");
+  const promptBox = $("#dining-prompt");
+  const button = $("#dining-submit");
+  promptBox.hidden = true;
+  promptBox.textContent = "";
+  if (diningImagePending) {
+    status.textContent = "Still loading the selected menu photo. Please wait a moment.";
+    status.className = "muted small";
+    return;
+  }
+  const menuText = f.menuText.value.trim();
+  if (!menuText && !diningImage) {
+    status.textContent = "Paste menu text or upload a menu photo first.";
+    status.className = "error small";
+    return;
+  }
+  // The photo object sent with this request, so a late 422 only clears that photo, never one the
+  // user picked while the request was running.
+  const submittedImage = diningImage;
+  diningSubmitting = true;
+  button.disabled = true;
+  status.textContent = diningImage
+    ? "Reading menu photo and ranking recommendations…"
+    : "Analyzing menu and ranking recommendations…";
+  status.className = "muted small";
+  try {
+    const trip = state?.trip ?? dining?.trip ?? null;
+    const body = {
+      venue: f.venue.value.trim(),
+      date: state.today,
+      menuText,
+      ...(submittedImage ? { menuImage: submittedImage } : {}),
+      consumedSlots: selectedConsumedSlots(),
+      eaten: readEatenInputs(),
+      linkTravel: trip ? Boolean($("#dining-link-travel").checked) : false,
+    };
+    const record = await api("POST", "/api/dining", body);
+    if (epoch !== sessionEpoch) return;
+    // The server has saved the record: show it now, whatever happens to the history refresh.
+    activeDiningRecord = record;
+    rememberDiningRecord(record);
+    status.textContent = "Recommendations ready.";
+    status.className = "ok small";
+    renderDining();
+    await refreshDiningHistory(epoch);
+  } catch (error) {
+    if (epoch !== sessionEpoch) return;
+    if (error.requiresMenuText) {
+      if (submittedImage && diningImage === submittedImage) clearDiningImage();
+      promptBox.textContent = error.message;
+      promptBox.hidden = false;
+      status.textContent = "";
+      $("#dining-menu-text").focus();
+    } else {
+      status.textContent = `Couldn't get recommendations: ${error.problems?.join("; ") || error.message}`;
+      status.className = "error small";
+    }
+  } finally {
+    if (epoch === sessionEpoch) {
+      diningSubmitting = false;
+      button.disabled = false;
+    }
+  }
+}
+
+function openDiningFromTravel(event) {
+  event?.preventDefault?.();
+  const box = $("#dining-link-travel");
+  if (state?.trip ?? dining?.trip) {
+    box.checked = true;
+    box.dataset.userTouched = "1";
+    syncDiningTripBanner();
+  }
+  $("#dining-card").scrollIntoView({ behavior: "smooth", block: "start" });
+  $("#dining-menu-text").focus();
 }
 
 // ---------- Shopping list ----------
@@ -1200,12 +1696,16 @@ function renderShopping() {
 }
 
 async function loadShopping() {
+  const epoch = sessionEpoch;
   try {
-    shopping = await api("GET", `/api/shopping-list?startDate=${shoppingStart()}`);
+    const nextShopping = await api("GET", `/api/shopping-list?startDate=${shoppingStart()}`);
+    if (epoch !== sessionEpoch || !state?.profile) return;
+    shopping = nextShopping;
   } catch {
+    if (epoch !== sessionEpoch) return;
     shopping = null;
   }
-  renderShopping();
+  if (epoch === sessionEpoch) renderShopping();
 }
 
 async function buildShopping() {
@@ -1241,21 +1741,26 @@ async function toggleShoppingItem(key, checked, box) {
 }
 
 async function loadModels() {
+  const epoch = sessionEpoch;
   try {
     const accounts = await api("GET", "/api/models");
+    if (epoch !== sessionEpoch) return;
     const linked = accounts.filter((a) => a.linked);
     $("#models-line").textContent = linked.length
       ? `Models: ${linked.map((a) => a.label).join(", ")}`
       : "No model linked. Run `npm start -- status` to see how to link one.";
   } catch {
-    $("#models-line").textContent = "";
+    if (epoch === sessionEpoch) $("#models-line").textContent = "";
   }
 }
 
 // ---------- Start ----------
 
 async function loadInitialView() {
-  state = await api("GET", "/api/state");
+  const epoch = ++sessionEpoch;
+  const nextState = await api("GET", "/api/state");
+  if (epoch !== sessionEpoch) return;
+  state = nextState;
   if (state.user) currentUser = state.user;
   if (!state.profile) {
     fillProfile(null);
@@ -1269,6 +1774,7 @@ async function loadInitialView() {
   show("dashboard");
   loadModels();
   loadShopping();
+  loadDining();
 }
 
 async function initializeSession() {
@@ -1386,6 +1892,16 @@ async function start() {
   $("#travel-form").addEventListener("submit", startTrip);
   $("#travel-end").addEventListener("click", endTrip);
   $("#travel-plan").addEventListener("click", buildTripPlan);
+  $("#travel-dining-link").addEventListener("click", openDiningFromTravel);
+  $("#dining-form").addEventListener("submit", submitDining);
+  $("#dining-image").addEventListener("change", readDiningImage);
+  $("#dining-image-clear").addEventListener("click", clearDiningImage);
+  $("#dining-link-travel").addEventListener("change", (event) => {
+    event.target.dataset.userTouched = "1";
+    syncDiningTripBanner();
+  });
+  $("#dining-eaten-slots").addEventListener("change", renderDiningRemaining);
+  $("#dining-form").addEventListener("input", renderDiningRemaining);
   document.querySelectorAll(".day-switch [data-day]").forEach((b) =>
     b.addEventListener("click", () => {
       selectedDay = b.dataset.day;

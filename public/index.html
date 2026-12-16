@@ -532,6 +532,11 @@
                   <button type="button" id="travel-plan" class="primary">Build trip plan</button>
                   <button type="button" id="travel-end">End trip</button>
                 </div>
+                <p class="small">
+                  <a href="#dining-card" id="travel-dining-link" class="travel-dining-link">
+                    Going out to eat on this trip →
+                  </a>
+                </p>
               </div>
               <form id="travel-form" novalidate>
                 <label
@@ -686,6 +691,92 @@
             </article>
           </aside>
         </div>
+
+        <article class="card dining-section" id="dining-card">
+          <div class="card-head">
+            <div>
+              <p class="eyebrow">Dining</p>
+              <h2>Going out to eat</h2>
+            </div>
+            <span id="dining-trip-pill" class="pill" hidden></span>
+          </div>
+          <p class="muted small">
+            Paste menu text or upload a menu photo to get ranked meal and drink picks matched to
+            your allergies, restrictions, drinking preferences and remaining daily macros.
+          </p>
+          <div id="dining-macros" class="meal-guidance"></div>
+          <div id="dining-image-note" class="banner warn" hidden></div>
+          <div id="dining-prompt" class="banner warn" role="alert" hidden></div>
+          <form id="dining-form" novalidate>
+            <div class="grid">
+              <label>
+                Restaurant or venue (optional)
+                <input name="venue" maxlength="120" placeholder="e.g. Neighborhood bistro" />
+              </label>
+              <label class="file">
+                Menu photo (optional)
+                <input
+                  type="file"
+                  id="dining-image"
+                  name="menuImage"
+                  accept="image/jpeg,image/png,image/gif,image/webp"
+                />
+              </label>
+            </div>
+            <div id="dining-image-meta" class="dining-image-meta" hidden>
+              <span id="dining-image-name" class="small muted"></span>
+              <button type="button" id="dining-image-clear">Remove photo</button>
+            </div>
+            <div id="dining-travel-toggle" class="dining-travel-toggle" hidden>
+              <label class="check">
+                <input type="checkbox" id="dining-link-travel" name="linkTravel" />
+                <span id="dining-link-travel-label">Use active trip context</span>
+              </label>
+            </div>
+            <div id="dining-eaten-slots" hidden></div>
+            <details class="dining-eaten-details">
+              <summary>Adjust macros already eaten today (optional)</summary>
+              <div class="grid">
+                <label>
+                  Calories eaten
+                  <input name="eatenCalories" type="number" min="0" max="10000" />
+                </label>
+                <label>
+                  Protein eaten (g)
+                  <input name="eatenProteinG" type="number" min="0" max="1000" />
+                </label>
+                <label>
+                  Carbs eaten (g)
+                  <input name="eatenCarbsG" type="number" min="0" max="2000" />
+                </label>
+                <label>
+                  Fat eaten (g)
+                  <input name="eatenFatG" type="number" min="0" max="1000" />
+                </label>
+                <label>
+                  Drinks already had today
+                  <input name="eatenDrinks" type="number" min="0" max="20" step="0.5" />
+                </label>
+              </div>
+            </details>
+            <label>
+              Menu text
+              <textarea
+                id="dining-menu-text"
+                name="menuText"
+                rows="5"
+                maxlength="20000"
+                placeholder="Paste menu items, ingredients, or drink list here…"
+              ></textarea>
+            </label>
+            <p id="dining-status" class="muted small" role="status"></p>
+            <div class="actions">
+              <button type="submit" id="dining-submit" class="primary">Get recommendations</button>
+            </div>
+          </form>
+          <div id="dining-results"></div>
+          <div id="dining-history"></div>
+        </article>
 
         <footer class="footer muted small">
           <span id="models-line"></span>

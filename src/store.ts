@@ -3,7 +3,17 @@ import path from "node:path";
 import { withProfileDefaults } from "./profile.ts";
 import { addDays } from "./training.ts";
 import { MAX_PAST_TRIPS, tripIsOver } from "./travel.ts";
-import type { CheckIn, DayPlan, HistoryDay, Profile, ShoppingList, Trip } from "./types.ts";
+import type {
+  CheckIn,
+  DayPlan,
+  DiningRecord,
+  HistoryDay,
+  Profile,
+  ShoppingList,
+  Trip,
+} from "./types.ts";
+
+export const MAX_DINING_RECORDS = 50;
 
 export interface CoachData {
   version: 1;
@@ -16,6 +26,8 @@ export interface CoachData {
   trip: Trip | null;
   /** Ended trips, oldest first. */
   pastTrips: Trip[];
+  /** Saved Going Out to Eat recommendations, oldest first. */
+  diningRecords: DiningRecord[];
 }
 
 export const emptyCoachData = (): CoachData => ({
@@ -26,6 +38,7 @@ export const emptyCoachData = (): CoachData => ({
   shoppingLists: {},
   trip: null,
   pastTrips: [],
+  diningRecords: [],
 });
 
 /**
@@ -192,6 +205,19 @@ export class Store {
       .filter((c) => c.date >= from && c.date <= to)
       .sort((a, b) => a.date.localeCompare(b.date));
   }
+
+  /** Saved Going Out to Eat recommendations, oldest first. */
+  get diningRecords(): DiningRecord[] {
+    return [...this.data.diningRecords];
+  }
+
+  /** Saves a Going Out to Eat record under this user's store, keeping the newest MAX_DINING_RECORDS. */
+  saveDiningRecord(record: DiningRecord): DiningRecord {
+    this.update((data) => {
+      data.diningRecords = [...data.diningRecords, record].slice(-MAX_DINING_RECORDS);
+    });
+    return record;
+  }
 }
 
 function archive(data: CoachData, trip: Trip): Trip {
@@ -218,6 +244,7 @@ export function loadCoachData(file: string): CoachData {
     shoppingLists: raw.shoppingLists ?? {},
     trip: raw.trip ?? null,
     pastTrips: raw.pastTrips ?? [],
+    diningRecords: raw.diningRecords ?? [],
     version: 1,
   }));
 }

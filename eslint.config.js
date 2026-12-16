@@ -11,6 +11,7 @@ const browser = Object.fromEntries(
     "localStorage",
     "URL",
     "Node",
+    "FileReader",
     "setInterval",
     "clearInterval",
     "console",

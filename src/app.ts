@@ -1,5 +1,7 @@
 import path from "node:path";
 import {
+  BackendError,
+  checkBackend,
   CLI_ADAPTERS,
   defaultAdapters,
   defaultReaders,
@@ -7,11 +9,13 @@ import {
   findCommand,
   LiveUsage,
   loadConnections,
+  lookupOnce,
   runWithFallback,
   UsageLedger,
 } from "model-backends";
 import type {
   Adapter,
+  Attachment,
   Backend,
   ChatMessage,
   LimitUsage,
@@ -55,9 +59,59 @@ export interface AskOptions {
   folder?: string;
   /** A system prompt. */
   instructions?: string;
+  /** Files attached to the prompt, such as menu photos. */
+  attachments?: Attachment[];
   /** A label for the usage ledger, such as "code". Never prompt text. */
   task?: string;
   signal?: AbortSignal;
+}
+
+/** Raised when an image prompt cannot run because no image-capable non-CLI backend is available. */
+export class ImageBackendUnavailableError extends Error {
+  constructor(
+    message = "No image-capable model backend is available (CLI backends cannot read images). Paste the menu text instead.",
+  ) {
+    super(message);
+    this.name = "ImageBackendUnavailableError";
+  }
+}
+
+/**
+ * A backend's rejection of an attachment because the model reads only text, such as "This model
+ * only accepts text" or DeepSeek's "unknown variant `image_url`, expected `text`". These become a
+ * paste-the-menu-text prompt. Deliberately narrow: a bare mention of an image is not enough.
+ */
+export const TEXT_ONLY_REJECTION =
+  /\b(?:only|just) (?:accepts?|supports?|takes?|handles?|allows?|reads?) text\b|\btext[- ]only\b|\b(?:does ?n[o']t|do ?n[o']t|cannot|can't|unable to) (?:support|accept|read|handle|process|take) (?:images?|image[_ ]?urls?|image inputs?|attachments?|vision|multimodal|multi-modal)\b|\b(?:images?|image[_ ]?urls?|image inputs?|attachments?|vision|multimodal(?: inputs?)?) (?:is |are )?(?:not supported|unsupported|not (?:enabled|allowed|available))\b|\bnot a (?:vision|multimodal|multi-modal)(?:[- ]capable)? model\b|\bno (?:vision|image) (?:support|capability)\b|unknown variant `?image_url`?|\bexpected (?:a )?`?(?:text|string)`?\b.*\bimage|\bimage.*\bexpected (?:a )?`?(?:text|string)`?|\bcontent.*\bmust be (?:a )?string\b|\bno backend is available\b/i;
+
+/**
+ * A backend's rejection of the image itself (corrupt, undecodable, wrong format or too large).
+ * The model could read images, so this is a bad request, not a reason to ask for menu text.
+ */
+export const INVALID_IMAGE =
+  /\bcorrupt(?:ed)?\b|\bmalformed\b|\btruncated\b|\bdamaged\b|\b(?:could ?n[o']t|cannot|can't|unable to|failed to) (?:decode|parse|process|load|open|read) (?:the |this |your )?(?:provided |uploaded )?image\b|\binvalid (?:base64|image (?:data|file|format|content|encoding))\b|\bimage (?:data |file )?(?:is )?(?:invalid|too large|exceeds)\b/i;
+
+/**
+ * True when a backend error means the model cannot take image attachments at all, so the user
+ * should paste the menu text instead. False for corrupt or invalid images, which are bad requests.
+ */
+export function isTextOnlyRejection(message: string): boolean {
+  return TEXT_ONLY_REJECTION.test(message) && !INVALID_IMAGE.test(message);
+}
+
+/** True when a backend error says the attached image itself is corrupt or invalid. */
+export function isInvalidImageError(message: string): boolean {
+  return INVALID_IMAGE.test(message);
+}
+
+/**
+ * True when a backend may be sent image attachments. Only CLI backends are skipped upfront: they
+ * run tool-free and cannot read attachments. Model names are not guessed at (an alias such as
+ * text-vision can be a working vision model), so a text-only API model is found by its rejection,
+ * which isTextOnlyRejection() turns into a paste-menu-text prompt.
+ */
+export function backendAcceptsImages(backend: Backend): boolean {
+  return !CLI_ADAPTERS.includes(backend.adapter);
 }
 
 /** Where an account's usage numbers come from, or why it has none. */
@@ -102,7 +156,7 @@ export class App {
   }
 
   /** The backends a request may use, in the order they are tried. */
-  candidates(options: Pick<AskOptions, "backend" | "folder"> = {}): Backend[] {
+  candidates(options: Pick<AskOptions, "backend" | "folder" | "attachments"> = {}): Backend[] {
     let backends = this.connections.backends;
     if (options.backend) {
       backends = backends.filter((backend) => backend.id === options.backend);
@@ -112,33 +166,83 @@ export class App {
       backends = backends.filter((backend) => CLI_ADAPTERS.includes(backend.adapter));
       if (!backends.length) throw new Error("Agent mode needs a CLI backend");
     }
+    if (options.attachments?.length) {
+      backends = backends.filter(backendAcceptsImages);
+      if (!backends.length) throw new ImageBackendUnavailableError();
+    }
     return backends;
+  }
+
+  /** True when at least one non-CLI backend, which may take image attachments, is available. */
+  hasImageBackend(): boolean {
+    const hasCommand = lookupOnce(this.hasCommand);
+    return this.connections.backends.some(
+      (backend) =>
+        backendAcceptsImages(backend) &&
+        Boolean(this.adapters[backend.adapter]) &&
+        checkBackend(backend, this.env, hasCommand).available,
+    );
   }
 
   /** Runs a prompt, or a conversation, on the first backend that can take it. */
   async *ask(prompt: string | ChatMessage[], options: AskOptions = {}): AsyncGenerator<RunEvent> {
+    const backends = this.candidates(options);
     const messages: ChatMessage[] =
       typeof prompt === "string" ? [{ role: "user", content: prompt }] : prompt;
-    const accounts = [...this.connections.accounts.values()].filter((a) => a.liveUsage);
+    const candidateAccounts = new Set(backends.map((b) => b.account));
+    const accounts = [...this.connections.accounts.values()].filter(
+      (a) => a.liveUsage && candidateAccounts.has(a.id),
+    );
     await this.live.refresh(accounts);
-    yield* runWithFallback({
-      backends: this.candidates(options),
-      adapters: this.adapters,
-      accounts: this.connections.accounts,
-      ledger: this.ledger,
-      live: this.live,
-      task: options.task ?? (options.folder ? "agent" : "chat"),
-      env: this.env,
-      hasCommand: this.hasCommand,
-      now: this.now,
-      input: {
-        messages,
-        attachments: [],
-        ...(options.folder ? { folder: options.folder } : {}),
-        ...(options.instructions ? { instructions: options.instructions } : {}),
-        ...(options.signal ? { signal: options.signal } : {}),
-      },
-    });
+    const attachments = options.attachments ?? [];
+    let attempted = 0;
+    // A backend that read the image and found it corrupt outranks a later text-only refusal.
+    let invalidImage: BackendError | null = null;
+    try {
+      for await (const event of runWithFallback({
+        backends,
+        adapters: this.adapters,
+        accounts: this.connections.accounts,
+        ledger: this.ledger,
+        live: this.live,
+        task: options.task ?? (options.folder ? "agent" : "chat"),
+        env: this.env,
+        hasCommand: this.hasCommand,
+        now: this.now,
+        input: {
+          messages,
+          attachments,
+          ...(options.folder ? { folder: options.folder } : {}),
+          ...(options.instructions ? { instructions: options.instructions } : {}),
+          ...(options.signal ? { signal: options.signal } : {}),
+        },
+      })) {
+        if (event.type === "attempt") attempted++;
+        if (
+          event.type === "fallback" &&
+          attachments.length &&
+          !invalidImage &&
+          isInvalidImageError(event.reason)
+        ) {
+          invalidImage = new BackendError("bad_request", event.reason);
+        }
+        yield event;
+      }
+    } catch (error) {
+      if (invalidImage) throw invalidImage;
+      if (
+        attachments.length &&
+        error instanceof BackendError &&
+        ((attempted === 0 && error.kind === "unavailable") ||
+          ((error.kind === "bad_request" ||
+            error.kind === "unavailable" ||
+            error.kind === "refused") &&
+            isTextOnlyRejection(error.message)))
+      ) {
+        throw new ImageBackendUnavailableError();
+      }
+      throw error;
+    }
   }
 
   /** Each account: whether it is linked, how to link it, and its real usage numbers if any. */

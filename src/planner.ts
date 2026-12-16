@@ -58,6 +58,10 @@ export class Planner {
     this.now = now;
   }
 
+  get asker(): Asker {
+    return this.app;
+  }
+
   /** Builds the plan for a date, or joins the build already running for it. */
   plan(date: string, progress: Progress = () => {}): Promise<DayPlan> {
     const running = this.running.get(date);

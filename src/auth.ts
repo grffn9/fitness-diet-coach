@@ -173,7 +173,8 @@ export class AuthStore {
         if (
           legacy.profile !== null ||
           Object.keys(legacy.plans).length > 0 ||
-          Object.keys(legacy.checkIns).length > 0
+          Object.keys(legacy.checkIns).length > 0 ||
+          legacy.diningRecords.length > 0
         ) {
           writeJsonAtomic(path.join(this.dataDir, "users", id, "coach.json"), legacy);
         }
