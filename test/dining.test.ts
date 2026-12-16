@@ -286,7 +286,10 @@ test("recommendDining checks allergies, constraints, and alcohol limits and retr
     asker,
     store,
     parseDiningRequest(
-      { venue: "River Thai", menuText: "Pad Thai, Grilled Salmon, Sparkling Water, Craft IPA" },
+      {
+        venue: "River Thai",
+        menuText: "Pad Thai, Grilled Salmon, Herb Chicken Salad, Sparkling Water, Craft IPA",
+      },
       TODAY,
     ),
     { now: () => NOW },
@@ -418,6 +421,76 @@ test("recommendDining checks allergies, constraints, and alcohol limits and retr
   assert.deepEqual(noneSafe.recommendations.meals, []);
   assert.ok(
     noneSafe.recommendations.warnings.some((w) => /Excluded meal "Peanut Noodles"/i.test(w)),
+  );
+
+  // Allergens stated only in the dish description (e.g. "served with crushed peanuts") are caught
+  // and excluded, while negated phrasing ("without peanuts") does not trigger a false exclusion.
+  const hiddenInDescription = diningAsker(() => ({
+    meals: [
+      {
+        rank: 1,
+        name: "House Salad",
+        description: "Mixed greens served with crushed peanuts",
+        modifications: [],
+        ingredients: ["greens"],
+        calories: 320,
+        proteinG: 8,
+        carbsG: 18,
+        fatG: 24,
+        why: "Light starter.",
+      },
+      {
+        rank: 2,
+        name: "Chicken Greens Bowl",
+        description: "Mixed greens without peanuts, topped with grilled chicken",
+        modifications: ["No dressing"],
+        ingredients: ["greens", "chicken breast"],
+        calories: 440,
+        proteinG: 44,
+        carbsG: 16,
+        fatG: 18,
+        why: "High protein and safe.",
+      },
+    ],
+    drinks: [],
+    notes: "Confirm salad prep surface.",
+  }));
+  const descChecked = await recommendDining(
+    hiddenInDescription.asker,
+    store,
+    parseDiningRequest({ menuText: "House Salad, Chicken Greens Bowl" }, TODAY),
+    { now: () => NOW },
+  );
+  assert.deepEqual(
+    descChecked.recommendations.meals.map((m) => ({ rank: m.rank, name: m.name })),
+    [{ rank: 1, name: "Chicken Greens Bowl" }],
+  );
+  assert.ok(
+    descChecked.recommendations.warnings.some((w) => /Excluded meal "House Salad"/i.test(w)),
+  );
+
+  // Dishes absent from pasted menu text are rejected on retry and excluded if still returned.
+  const ungrounded = diningAsker(() => goodDiningResponse());
+  const groundedRecord = await recommendDining(
+    ungrounded.asker,
+    store,
+    parseDiningRequest({ menuText: "Grilled salmon $20\nSparkling water $3" }, TODAY),
+    { now: () => NOW },
+  );
+  assert.equal(ungrounded.calls.length, 2);
+  assert.match(ungrounded.calls[1]!.messages.at(-1)!.content, /not on the submitted menu/i);
+  assert.deepEqual(
+    groundedRecord.recommendations.meals.map((m) => m.name),
+    ["Grilled Salmon & Greens"],
+  );
+  assert.deepEqual(
+    groundedRecord.recommendations.drinks.map((d) => d.name),
+    ["Sparkling water with lime"],
+  );
+  assert.ok(
+    groundedRecord.recommendations.warnings.some((w) =>
+      /Excluded meal "Herb Chicken Salad".*not on submitted menu/i.test(w),
+    ),
   );
 });
 
@@ -558,7 +631,10 @@ backends:
     await recommendDining(
       app,
       store,
-      parseDiningRequest({ menuText: "Grilled salmon $22" }, TODAY),
+      parseDiningRequest(
+        { menuText: "Grilled salmon $22\nHerb chicken salad $16\nSparkling water $3" },
+        TODAY,
+      ),
       { now: () => NOW },
     );
     assert.equal(invoked[0]?.backendId, "copilot-cli");
@@ -671,7 +747,11 @@ test("recommendDining includes active trip context when linked from Travel mode"
     asker,
     store,
     parseDiningRequest(
-      { venue: "Izakaya", menuText: "Yakitori, Edamame", linkTravel: true },
+      {
+        venue: "Izakaya",
+        menuText: "Yakitori, Grilled Salmon, Herb Chicken Salad, Edamame, Sparkling Water",
+        linkTravel: true,
+      },
       TODAY,
     ),
     { now: () => NOW },
@@ -686,7 +766,10 @@ test("recommendDining includes active trip context when linked from Travel mode"
   const standalone = await recommendDining(
     asker,
     store,
-    parseDiningRequest({ menuText: "Salad bar", linkTravel: false }, TODAY),
+    parseDiningRequest(
+      { menuText: "Herb Chicken Salad, Grilled Salmon, Sparkling Water", linkTravel: false },
+      TODAY,
+    ),
     { now: () => NOW },
   );
   const standalonePrompt = JSON.parse(calls[1]!.messages[0]!.content);
@@ -799,7 +882,16 @@ backends:
     const aliceRecord = aliceRes.data as DiningRecord;
     assert.equal(aliceRecord.venue, "Pontocho Grill");
     assert.equal(aliceRecord.travel?.location, "Kyoto");
-    assert.equal(aliceRecord.recommendations.meals.length, 2);
+    // Only dishes grounded in the submitted menu text remain ranked; invented dishes are excluded.
+    assert.deepEqual(
+      aliceRecord.recommendations.meals.map((m) => m.name),
+      ["Grilled Salmon & Greens"],
+    );
+    assert.ok(
+      aliceRecord.recommendations.warnings.some((w) =>
+        /Excluded meal "Herb Chicken Salad"/i.test(w),
+      ),
+    );
 
     // Image submission with only CLI backends prompts user to paste menu text (HTTP 422).
     const imgRes = await alice("POST", "/api/dining", {
@@ -980,6 +1072,92 @@ backends:
     textOnlyApp.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+
+  // OpenAI-compatible Llama 3.2 Vision model name is NOT blocked, and unrelated bad_request errors
+  // (such as prompt length errors) are returned as HTTP 400 rather than 422 MENU_TEXT_REQUIRED.
+  const llamaVisionConfig = writeTempConfig(`
+accounts:
+  local: { label: Local Vision, kind: api }
+backends:
+  - { id: llama-vision, account: local, adapter: openai, baseUrl: https://local.test/v1, apiKeyEnv: LOCAL_KEY, model: llama-3.2-11b }
+`);
+  let failPromptTooLong = false;
+  const llamaApp = new App({
+    configFile: llamaVisionConfig,
+    dataDir: ":memory:",
+    env: { LOCAL_KEY: "test-key" },
+    adapters: {
+      openai: async function* (_backend, input) {
+        if (failPromptTooLong) {
+          throw new BackendError("bad_request", "Prompt exceeds maximum context length");
+        }
+        assert.equal(input.attachments.length, 1);
+        yield { type: "text", text: JSON.stringify(goodDiningResponse()) };
+        yield { type: "usage", inputTokens: 1, outputTokens: 1 };
+      },
+    },
+    hasCommand: () => true,
+  });
+  const llamaServer = createServer({
+    app: llamaApp,
+    auth: new AuthStore(":memory:"),
+    asker: llamaApp,
+    publicDir: path.join(ROOT, "public"),
+    now: () => NOW,
+    log: () => {},
+  });
+  await new Promise<void>((resolve) => llamaServer.listen(0, "127.0.0.1", resolve));
+  const llamaBase = `http://127.0.0.1:${(llamaServer.address() as AddressInfo).port}`;
+  try {
+    assert.equal(llamaApp.hasImageBackend(), true);
+    const reg = await fetch(`${llamaBase}/api/auth/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "llamauser", password: "llama-password-123" }),
+    });
+    const { token } = (await reg.json()) as { token: string };
+    await fetch(`${llamaBase}/api/profile`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        name: "L",
+        age: 30,
+        sex: "female",
+        heightCm: 165,
+        weightKg: 60,
+        goal: "general_health",
+        experience: "intermediate",
+        trainingDays: [1, 3, 5],
+        equipment: "full_gym",
+      }),
+    });
+
+    const okRes = await fetch(`${llamaBase}/api/dining`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        menuImage: { name: "vision.png", mime: "image/png", data: TINY_PNG_BASE64 },
+      }),
+    });
+    assert.equal(okRes.status, 200);
+    assert.equal(((await okRes.json()) as DiningRecord).sourceType, "image");
+
+    failPromptTooLong = true;
+    const errRes = await fetch(`${llamaBase}/api/dining`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        menuImage: { name: "vision.png", mime: "image/png", data: TINY_PNG_BASE64 },
+      }),
+    });
+    assert.equal(errRes.status, 400);
+    const errBody = (await errRes.json()) as { error: string; requiresMenuText?: boolean };
+    assert.equal(errBody.requiresMenuText, undefined);
+    assert.match(errBody.error, /context length/i);
+  } finally {
+    llamaApp.close();
+    await new Promise<void>((resolve) => llamaServer.close(() => resolve()));
+  }
 });
 
 interface MockNode {
@@ -1140,13 +1318,18 @@ function createUiHarness(
   ]);
 
   const NodeCtor = class {};
+  const readers: MockFileReader[] = [];
+  let deferredReads = false;
   class MockFileReader {
     result: string | null = null;
     onload: (() => void) | null = null;
     onerror: (() => void) | null = null;
-    readAsDataURL() {
-      this.result = `data:image/png;base64,${TINY_PNG_BASE64}`;
-      this.onload?.();
+    file?: { name: string; type: string; size: number };
+    readAsDataURL(file: { name: string; type: string; size: number }) {
+      this.file = file;
+      readers.push(this);
+      this.result = `data:${file.type};base64,${Buffer.from(file.name).toString("base64")}`;
+      if (!deferredReads) this.onload?.();
     }
   }
 
@@ -1198,6 +1381,10 @@ function createUiHarness(
     elements,
     diningForm,
     diningMenuText,
+    readers,
+    setDeferredReads: (flag: boolean) => {
+      deferredReads = flag;
+    },
     ctx: context as {
       loadInitialView: () => Promise<void>;
       signOutUser: () => Promise<void>;
@@ -1412,4 +1599,97 @@ test("UI discards delayed dining responses from an earlier user session after si
   assert.doesNotMatch(nodeText(harness.elements.get("#dining-results")!), /Alice Secret Bistro/);
   assert.doesNotMatch(nodeText(harness.elements.get("#dining-history")!), /Alice Secret Bistro/);
   assert.equal(harness.elements.get("#dining-status")?.textContent, "");
+});
+
+test("UI clears prior photo immediately when selecting a replacement and ignores stale FileReader completions", async () => {
+  const submittedImages: Array<{ name: string; data: string } | undefined> = [];
+  const harness = createUiHarness(async (url, options) => {
+    const body = options.body ? (JSON.parse(String(options.body)) as Record<string, unknown>) : {};
+    if (url === "/api/dining" && options.method === "POST") {
+      submittedImages.push(body.menuImage as { name: string; data: string } | undefined);
+      return {
+        status: 200,
+        body: {
+          id: "rec-photo",
+          date: TODAY,
+          createdAt: NOW.toISOString(),
+          venue: "Harbor",
+          sourceType: "image",
+          imageName: (body.menuImage as { name?: string })?.name ?? "photo",
+          menuSummary: "Menu photo",
+          remainingMacros: { calories: 2200, proteinG: 150, carbsG: 220, fatG: 70 },
+          maxDrinksToday: 0,
+          drinkingNote: "No alcohol",
+          recommendations: goodDiningResponse(),
+          model: "Gemini",
+        },
+      };
+    }
+    if (url === "/api/dining") {
+      return {
+        status: 200,
+        body: {
+          records: [],
+          trip: null,
+          imageCapable: true,
+          targets: { calories: 2200, proteinG: 150, carbsG: 220, fatG: 70 },
+          maxDrinksToday: 0,
+          drinkingNote: "No alcohol",
+          todayPlanMeals: [],
+        },
+      };
+    }
+    if (url === "/api/state") {
+      return {
+        status: 200,
+        body: {
+          profile: profile(),
+          today: TODAY,
+          tomorrow: "2026-12-02",
+          next: TODAY,
+          plans: {},
+          planning: [],
+          split: { label: "Full body", why: "" },
+          needsClearance: false,
+          targets: { calories: 2200, proteinG: 150, carbsG: 220, fatG: 70, why: [] },
+          trend: { points: [], kgPerWeek: null },
+          checkIns: [],
+          history: [],
+        },
+      };
+    }
+    return { status: 200, body: [] };
+  });
+
+  await harness.ctx.loadInitialView();
+
+  // Select photo A (loaded immediately).
+  harness.ctx.readDiningImage({
+    target: { files: [{ name: "photoA.png", type: "image/png", size: 128 }] },
+  });
+  assert.match(harness.elements.get("#dining-image-name")?.textContent ?? "", /photoA\.png/);
+
+  // Enable deferred FileReader reads and select photo B, then immediately submit before B finishes.
+  harness.setDeferredReads(true);
+  harness.ctx.readDiningImage({
+    target: { files: [{ name: "photoB.png", type: "image/png", size: 256 }] },
+  });
+  const readerB = harness.readers.at(-1)!;
+  await harness.ctx.submitDining({ preventDefault() {} });
+  assert.equal(submittedImages.length, 0, "must not submit stale photo A while photo B loads");
+  assert.match(harness.elements.get("#dining-status")?.textContent ?? "", /Still loading/i);
+
+  // Select photo C (still deferred), finish photo B first (stale!) then finish photo C.
+  harness.ctx.readDiningImage({
+    target: { files: [{ name: "photoC.png", type: "image/png", size: 512 }] },
+  });
+  const readerC = harness.readers.at(-1)!;
+  readerB.onload?.();
+  await harness.ctx.submitDining({ preventDefault() {} });
+  assert.equal(submittedImages.length, 0, "stale photo B completion must be ignored");
+
+  readerC.onload?.();
+  await harness.ctx.submitDining({ preventDefault() {} });
+  assert.equal(submittedImages.length, 1);
+  assert.equal(submittedImages[0]?.name, "photoC.png");
 });
