@@ -384,6 +384,11 @@ export function startScheduler(
         const planner = getUserPlanner(planners, user.id, store, deps.asker);
         scheduleFor(user.id, store, planner);
       }
+      const legacy = deps.auth.legacyStore();
+      if (legacy?.profile) {
+        const legacyPlanner = getUserPlanner(planners, "__legacy__", legacy, deps.asker);
+        scheduleFor("__legacy__", legacy, legacyPlanner);
+      }
       return;
     }
     if (deps.store && deps.planner) {

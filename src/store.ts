@@ -2,14 +2,19 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { CheckIn, DayPlan, Profile } from "./types.ts";
 
-interface Data {
+export interface CoachData {
   version: 1;
   profile: Profile | null;
   plans: Record<string, DayPlan>;
   checkIns: Record<string, CheckIn>;
 }
 
-const empty = (): Data => ({ version: 1, profile: null, plans: {}, checkIns: {} });
+export const emptyCoachData = (): CoachData => ({
+  version: 1,
+  profile: null,
+  plans: {},
+  checkIns: {},
+});
 
 /**
  * The profile, plans and check-ins, kept in one JSON file (data/coach.json by default).
@@ -18,18 +23,18 @@ const empty = (): Data => ({ version: 1, profile: null, plans: {}, checkIns: {} 
  */
 export class Store {
   private readonly file: string | null;
-  private memory = empty();
+  private memory = emptyCoachData();
 
   constructor(dataDir: string) {
     this.file = dataDir === ":memory:" ? null : path.join(dataDir, "coach.json");
-    if (this.file) load(this.file); // Fail now, not on first use, if the file is broken.
+    if (this.file) loadCoachData(this.file); // Fail now, not on first use, if the file is broken.
   }
 
-  private get data(): Data {
-    return this.file ? load(this.file) : this.memory;
+  private get data(): CoachData {
+    return this.file ? loadCoachData(this.file) : this.memory;
   }
 
-  private update(change: (data: Data) => void): void {
+  private update(change: (data: CoachData) => void): void {
     const data = this.data;
     change(data);
     if (!this.file) return;
@@ -84,8 +89,15 @@ export class Store {
   }
 }
 
-function load(file: string): Data {
-  return readJsonFile(file, empty, (raw) => ({ ...empty(), ...raw, version: 1 }));
+export function loadCoachData(file: string): CoachData {
+  return readJsonFile(file, emptyCoachData, (raw) => ({
+    ...emptyCoachData(),
+    ...raw,
+    profile: raw.profile ?? null,
+    plans: raw.plans ?? {},
+    checkIns: raw.checkIns ?? {},
+    version: 1,
+  }));
 }
 
 export function readJsonFile<T>(

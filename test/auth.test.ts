@@ -456,3 +456,188 @@ test("CLI plan --user targets the requested user's isolated store", async () => 
     /Unknown user "nobody"/,
   );
 });
+
+test("existing single-user coach.json works in scheduler/CLI before signup and migrates to first account", async () => {
+  const dir = mkdtempSync(path.join(tempRoot, "upgrade-"));
+  const legacyStore = new Store(dir);
+  legacyStore.saveProfile(
+    profile({
+      name: "Legacy Sam",
+      planMode: "evening",
+      planTime: "20:00",
+      trainingDays: [1, 3, 5],
+    }),
+  );
+  legacyStore.saveCheckIn({ date: "2026-11-30", weightKg: 79.5, rpe: 7 });
+
+  const auth = new AuthStore(dir);
+  const { asker } = scriptedAsker((agent) => (agent === "exercise" ? WORKOUT : meals(2600, 150)));
+
+  // Before any user registers, startScheduler schedules for legacy coach.json.
+  const stop = startScheduler(
+    {
+      app: { status: async () => [] },
+      auth,
+      asker,
+      publicDir: path.join(ROOT, "public"),
+      now: () => new Date(2026, 10, 30, 20, 5),
+      log: () => {},
+    },
+    60_000,
+  );
+  await new Promise((r) => setTimeout(r, 50));
+  stop();
+  assert.ok(legacyStore.plan("2026-12-01"), "scheduler should build plan into legacy coach.json");
+
+  // CLI `plan` without --user uses legacy coach.json before registration.
+  const preSignupCli = await execFileAsync(
+    process.execPath,
+    [path.join(ROOT, "src", "main.ts"), "plan", "--date", "2026-12-01"],
+    { cwd: ROOT, env: { ...process.env, APP_DATA_DIR: dir } },
+  );
+  assert.match(preSignupCli.stdout, /2026-12-01: Push day/);
+
+  // Start multi-user HTTP server and register first user -> migrates coach.json to Alice.
+  const server = createServer({
+    app: { status: async () => [] },
+    auth,
+    asker,
+    publicDir: path.join(ROOT, "public"),
+    log: () => {},
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const regAlice = await fetch(`${base}/api/auth/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "alice", password: "alice-password-123" }),
+    });
+    assert.equal(regAlice.status, 201);
+    const aliceCookie = extractCookie(regAlice);
+    assert.equal(
+      existsSync(path.join(dir, "coach.json")),
+      false,
+      "legacy coach.json removed after migration",
+    );
+
+    const aliceState = await (
+      await fetch(`${base}/api/state`, { headers: { cookie: aliceCookie } })
+    ).json();
+    assert.equal(aliceState.profile.name, "Legacy Sam");
+    assert.equal(aliceState.checkIns.at(-1).weightKg, 79.5);
+    assert.ok(auth.storeFor(aliceState.user.id).plan("2026-12-01"));
+
+    // Second user registers and does NOT see Alice's migrated data.
+    const regBob = await fetch(`${base}/api/auth/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "bob", password: "bob-password-456" }),
+    });
+    assert.equal(regBob.status, 201);
+    const bobCookie = extractCookie(regBob);
+    const bobState = await (
+      await fetch(`${base}/api/state`, { headers: { cookie: bobCookie } })
+    ).json();
+    assert.equal(bobState.profile, null);
+
+    // Existing cron/launchd `plan` command (no --user) now writes to Alice's migrated store, visible in dashboard.
+    const fakeModelServer = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req as AsyncIterable<Buffer>) chunks.push(c);
+      const bodyText = Buffer.concat(chunks).toString("utf8");
+      const parsed = JSON.parse(bodyText) as { stream?: boolean };
+      const content = JSON.stringify(
+        /meal|diet|calories/i.test(bodyText) && !/exercise|split/i.test(bodyText)
+          ? meals(2600, 150)
+          : WORKOUT,
+      );
+      if (parsed.stream) {
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+        res.write(
+          `data: ${JSON.stringify({
+            id: "chatcmpl-1",
+            object: "chat.completion.chunk",
+            choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }],
+          })}\n\n`,
+        );
+        res.write(
+          `data: ${JSON.stringify({
+            id: "chatcmpl-1",
+            object: "chat.completion.chunk",
+            choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          })}\n\n`,
+        );
+        res.write("data: [DONE]\n\n");
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          id: "chatcmpl-1",
+          object: "chat.completion",
+          choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+      );
+    });
+    await new Promise<void>((resolve) => fakeModelServer.listen(0, "127.0.0.1", resolve));
+    const modelPort = (fakeModelServer.address() as AddressInfo).port;
+    const configPath = path.join(dir, "connections.yaml");
+    writeFileSync(
+      configPath,
+      [
+        "accounts:",
+        "  test-openai:",
+        "    label: Test OpenAI",
+        "    kind: api",
+        "backends:",
+        "  - id: test-model",
+        "    label: Test Model",
+        "    account: test-openai",
+        "    adapter: openai",
+        `    baseUrl: http://127.0.0.1:${modelPort}/v1`,
+        "    apiKeyEnv: TEST_OPENAI_KEY",
+        "    model: fake-model",
+        "",
+      ].join("\n"),
+    );
+
+    try {
+      const postSignupCli = await execFileAsync(
+        process.execPath,
+        [path.join(ROOT, "src", "main.ts"), "plan", "--date", "2026-12-03"],
+        {
+          cwd: ROOT,
+          env: {
+            ...process.env,
+            APP_DATA_DIR: dir,
+            APP_CONFIG: configPath,
+            TEST_OPENAI_KEY: "fake-key",
+          },
+        },
+      );
+      assert.match(postSignupCli.stdout, /2026-12-03: Push day/);
+      assert.ok(
+        auth.storeFor(aliceState.user.id).plan("2026-12-03"),
+        "CLI plan without --user must write into migrated user store",
+      );
+    } finally {
+      await new Promise<void>((resolve) => fakeModelServer.close(() => resolve()));
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("corrupt legacy coach.json fails first registration without creating a partial user", () => {
+  const dir = mkdtempSync(path.join(tempRoot, "bad-upgrade-"));
+  writeFileSync(path.join(dir, "coach.json"), "{broken");
+  const auth = new AuthStore(dir);
+  assert.throws(() => auth.register("alice", "alice-password-123"), /is not valid JSON/);
+  assert.equal(auth.listUsers().length, 0);
+  assert.equal(existsSync(path.join(dir, "coach.json")), true);
+});

@@ -193,21 +193,24 @@ async function main(argv: string[]): Promise<number> {
           }
           targets.push({ store: userStore, profile: userStore.profile });
         } else {
-          const legacyStore = new Store(dataDir);
-          if (legacyStore.profile) {
-            targets.push({ store: legacyStore, profile: legacyStore.profile });
-          } else {
-            const users = auth.listUsers();
-            for (const user of users) {
-              const userStore = auth.storeFor(user.id);
-              if (userStore.profile) {
-                targets.push({
-                  label: user.username,
-                  store: userStore,
-                  profile: userStore.profile,
-                });
-              }
+          const users = auth.listUsers();
+          for (const user of users) {
+            const userStore = auth.storeFor(user.id);
+            if (userStore.profile) {
+              targets.push({
+                label: user.username,
+                store: userStore,
+                profile: userStore.profile,
+              });
             }
+          }
+          const legacyStore = auth.legacyStore();
+          if (legacyStore?.profile) {
+            targets.push({
+              label: users.length ? "legacy" : undefined,
+              store: legacyStore,
+              profile: legacyStore.profile,
+            });
           }
         }
         if (!targets.length) {

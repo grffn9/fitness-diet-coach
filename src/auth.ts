@@ -1,7 +1,8 @@
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
 import { ValidationError } from "./profile.ts";
-import { readJsonFile, Store, writeJsonAtomic } from "./store.ts";
+import { loadCoachData, readJsonFile, Store, writeJsonAtomic } from "./store.ts";
 import type { PublicUser, UserAccount } from "./types.ts";
 
 interface SessionRecord {
@@ -159,11 +160,26 @@ export class AuthStore {
   ): { user: PublicUser; token: string } {
     const { username, password } = parseCredentials(rawUsername, rawPassword, true);
     const key = username.toLowerCase();
-    return this.update((data) => {
+    const legacyFile = this.file ? path.join(this.dataDir, "coach.json") : null;
+    let removeLegacy = false;
+
+    const result = this.update((data) => {
       const taken = Object.values(data.users).some((u) => u.username.toLowerCase() === key);
       if (taken) throw new AuthError(409, "Username is already taken");
 
       const id = randomUUID();
+      if (Object.keys(data.users).length === 0 && legacyFile && existsSync(legacyFile)) {
+        const legacy = loadCoachData(legacyFile);
+        if (
+          legacy.profile !== null ||
+          Object.keys(legacy.plans).length > 0 ||
+          Object.keys(legacy.checkIns).length > 0
+        ) {
+          writeJsonAtomic(path.join(this.dataDir, "users", id, "coach.json"), legacy);
+        }
+        removeLegacy = true;
+      }
+
       const account: UserAccount = {
         id,
         username,
@@ -174,6 +190,11 @@ export class AuthStore {
       const token = this.createSession(data, id, options.previousToken);
       return { user: toPublicUser(account), token };
     });
+
+    if (removeLegacy && legacyFile) {
+      rmSync(legacyFile, { force: true });
+    }
+    return result;
   }
 
   login(
@@ -234,6 +255,13 @@ export class AuthStore {
     return Object.values(this.load().users)
       .map(toPublicUser)
       .sort((a, b) => a.username.localeCompare(b.username));
+  }
+
+  /** Returns the unmigrated single-user coach.json store if it still exists on disk. */
+  legacyStore(): Store | null {
+    if (this.dataDir === ":memory:") return null;
+    if (!existsSync(path.join(this.dataDir, "coach.json"))) return null;
+    return new Store(this.dataDir);
   }
 
   storeFor(userId: string): Store {
