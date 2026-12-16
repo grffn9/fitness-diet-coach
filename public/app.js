@@ -385,6 +385,8 @@ function syncOtPtVisibility() {
 
 function fillProfile(p) {
   const f = $("#profile-form");
+  // Start from the form defaults so missing fields cannot retain a previous profile's values.
+  f.reset();
   const days = p?.trainingDays ?? [1, 3, 5];
   chips(
     $("#training-days"),
@@ -396,7 +398,6 @@ function fillProfile(p) {
   chips($("#constraints"), "constraints", CONSTRAINTS, p?.constraints ?? []);
   $("#profile-title").textContent = p ? "Your profile" : "Set up your profile";
   if (!p) {
-    f.reset();
     setUnitLabels();
     syncOtPtVisibility();
     return;

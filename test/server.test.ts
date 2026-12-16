@@ -196,8 +196,18 @@ test("profile UI renders expanded fields with CSP-safe DOM updates", () => {
   assert.equal(js.includes("innerHTML"), false);
   assert.equal(/\sstyle=/.test(html), false);
   assert.match(html, /name="eatingMinutes"[^>]*step="any"/);
+  assert.match(html, /name="cookingMinutes"[^>]*step="any"/);
   assert.match(html, /name="foodBudgetAmount"[^>]*step="any"/);
   assert.match(html, /name="drinksPerWeek"[^>]*step="any"/);
   assert.match(html, /<textarea\b[^>]*name="foodBudgetNotes"/);
   assert.match(html, /<textarea\b[^>]*name="otPtCondition"/);
+  for (const name of [
+    "homeEquipment",
+    "gymEquipment",
+    "drinkingNotes",
+    "otPtRecommendedExercises",
+    "otPtClinicianRestrictions",
+  ]) {
+    assert.match(html, new RegExp(`<textarea\\b[^>]*name="${name}"`));
+  }
 });
