@@ -1,0 +1,4 @@
+{
+  "checks": ["npm ci", "npm test", "npm run lint", "npm run typecheck"],
+  "acceptance": "node --test acceptance/"
+}
