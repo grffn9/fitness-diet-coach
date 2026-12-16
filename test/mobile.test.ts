@@ -261,6 +261,43 @@ test("server serves manifest/icons and handles Capacitor mobile-origin CORS and 
     assert.match(String(preflight.headers["access-control-allow-methods"] ?? ""), /PUT/);
     assert.match(String(preflight.headers["access-control-allow-headers"] ?? ""), /Authorization/i);
 
+    // Same-host, different-scheme Capacitor origins still receive CORS headers
+    const sameHostCapacitor = await rawRequest(port, "GET", "/api/health", {
+      host: "localhost",
+      origin: "capacitor://localhost",
+    });
+    assert.equal(sameHostCapacitor.status, 200);
+    assert.equal(sameHostCapacitor.headers["access-control-allow-origin"], "capacitor://localhost");
+    assert.equal(sameHostCapacitor.headers["access-control-allow-credentials"], "true");
+
+    const sameHostHttps = await rawRequest(port, "OPTIONS", "/api/state", {
+      host: "localhost",
+      origin: "https://localhost",
+      "access-control-request-method": "GET",
+      "access-control-request-headers": "authorization",
+    });
+    assert.equal(sameHostHttps.status, 204);
+    assert.equal(sameHostHttps.headers["access-control-allow-origin"], "https://localhost");
+    assert.match(String(sameHostHttps.headers["access-control-allow-headers"]), /Authorization/i);
+
+    const trueSameOrigin = await rawRequest(port, "GET", "/api/health", {
+      host: "localhost:80",
+      origin: "http://localhost",
+    });
+    assert.equal(trueSameOrigin.status, 200);
+    assert.equal(trueSameOrigin.headers["access-control-allow-origin"], undefined);
+
+    const proxiedHttpsCrossScheme = await rawRequest(port, "GET", "/api/health", {
+      host: "localhost",
+      origin: "http://localhost",
+      "x-forwarded-proto": "https",
+    });
+    assert.equal(proxiedHttpsCrossScheme.status, 200);
+    assert.equal(
+      proxiedHttpsCrossScheme.headers["access-control-allow-origin"],
+      "http://localhost",
+    );
+
     // Unconfigured cross-origin rejected with 403 and no CORS header
     const rejected = await rawRequest(port, "GET", "/api/health", {
       host,
@@ -268,6 +305,12 @@ test("server serves manifest/icons and handles Capacitor mobile-origin CORS and 
     });
     assert.equal(rejected.status, 403);
     assert.equal(rejected.headers["access-control-allow-origin"], undefined);
+    const unlistedScheme = await rawRequest(port, "GET", "/api/health", {
+      host,
+      origin: `https://${host}`,
+    });
+    assert.equal(unlistedScheme.status, 403);
+    assert.equal(unlistedScheme.headers["access-control-allow-origin"], undefined);
 
     // 401 still carries CORS headers for configured Capacitor origin so WebView can read it
     const unauth = await rawRequest(port, "GET", "/api/state", {

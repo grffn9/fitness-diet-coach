@@ -97,33 +97,26 @@ export function isAllowedRequest(
   origin?: string,
   allowRemote = false,
   allowedOrigins: Iterable<string> = DEFAULT_MOBILE_ORIGINS,
+  requestOrigin = normalizeOrigin(`http://${host}`),
 ): boolean {
   if (!host || /[\s/@]/.test(host)) return false;
   if (!allowRemote && !LOOPBACK.has(host.replace(/:\d+$/, "").toLowerCase())) return false;
   if (!origin) return true;
   const normalizedOrigin = normalizeOrigin(origin);
   if (!normalizedOrigin) return false;
-  try {
-    if (new URL(origin).host.toLowerCase() === host.toLowerCase()) return true;
-  } catch {
-    return false;
-  }
+  if (normalizedOrigin === requestOrigin) return true;
   const allowed = allowedOrigins instanceof Set ? allowedOrigins : new Set(allowedOrigins);
   return allowed.has(normalizedOrigin);
 }
 
-function corsHeadersFor(req: IncomingMessage, allowedOrigins: Set<string>): Record<string, string> {
-  const originHeader = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+function corsHeadersFor(
+  originHeader: string | undefined,
+  requestOrigin: string | null,
+  allowedOrigins: Set<string>,
+): Record<string, string> {
   if (!originHeader) return {};
   const normalized = normalizeOrigin(originHeader);
-  if (!normalized) return {};
-  const host = typeof req.headers.host === "string" ? req.headers.host.trim().toLowerCase() : "";
-  try {
-    if (host && new URL(originHeader).host.toLowerCase() === host) return {};
-  } catch {
-    return {};
-  }
-  if (!allowedOrigins.has(normalized)) return {};
+  if (!normalized || normalized === requestOrigin || !allowedOrigins.has(normalized)) return {};
   return {
     "access-control-allow-origin": originHeader,
     "access-control-allow-credentials": "true",
@@ -304,9 +297,14 @@ export function createServer(deps: ServerDeps): http.Server {
   };
 
   return http.createServer(async (req, res) => {
-    const cors = corsHeadersFor(req, allowedOrigins);
+    const { host, origin } = req.headers;
+    // TLS may terminate at a reverse proxy in front of this HTTP listener.
+    const forwarded = req.headers["x-forwarded-proto"];
+    const https = typeof forwarded === "string" && forwarded.split(",")[0]?.trim() === "https";
+    const requestOrigin = normalizeOrigin(`${https ? "https" : "http"}://${host}`);
+    const cors = corsHeadersFor(origin, requestOrigin, allowedOrigins);
     try {
-      if (!isAllowedRequest(req.headers.host, req.headers.origin, allowRemote, allowedOrigins)) {
+      if (!isAllowedRequest(host, origin, allowRemote, allowedOrigins, requestOrigin)) {
         throw new HttpError(
           403,
           allowRemote ? "Cross-origin request rejected" : "Only local requests are allowed",
