@@ -9,6 +9,7 @@ import {
   mealLimits,
   minutesOfDay,
 } from "./nutrition.ts";
+import { dietTravelPrompt, exerciseTravelPrompt } from "./travel.ts";
 import {
   availableEquipment,
   checkWorkoutRotation,
@@ -30,6 +31,7 @@ import type {
   Profile,
   Split,
   Targets,
+  Trip,
   WorkoutPlan,
 } from "./types.ts";
 
@@ -137,6 +139,7 @@ ${SAFETY}
 Use the split and session type you are given; do not switch splits. Never repeat the previous session's exact exercise list; vary exercises or variations. Fit the entire session (warm-up, exercises, cool-down) within the available workout time and only use equipment available at the user's training location.
 If the user has an active OT/PT routine, incorporate their recommended OT/PT exercises into the session and strictly obey all clinician restrictions and injury rules.
 Enforce safety guardrails: respect clinician-clearance holds (keep RPE 6 or below, no high-impact or heavy axial lifts), respect deloads (reduce sets and keep RPE 7 or below), and keep progression bounded (small increments only when recent sessions went well; hold or reduce after pain, high RPE, or skipped sessions). Mention loads from the notes when you have them.
+When the prompt has a travel section, the user is away from home: use only the travel equipment it lists, suited to a hotel room, hotel gym or park, and still obey every medical, injury and OT/PT rule.
 On a rest day, give a short recovery routine (walking, mobility, stretching, and any gentle OT/PT work if enrolled) and no lifting.
 Reply with one JSON object only, no prose, in this shape:
 {"title": string, "sessionType": string, "rest": boolean, "durationMinutes": number,
@@ -152,6 +155,7 @@ The limits are hard rules too: keep the day's total prep time inside cookingMinu
 Respect the drinking limit: with maxAlcoholicDrinksToday at 0, use no alcohol anywhere, including cooking wine, beer batter or mirin; otherwise include at most that many standard drinks, only if they fit the day, and count their calories in that meal.
 Give each meal a suggested eating time ("HH:MM", 24-hour) spread sensibly through the day, at least the eating time apart; on a training day put a carb-rich meal or snack 1-3 hours before training and a protein-rich meal soon after.
 Give a step-by-step recipe for every meal that takes more than 5 minutes to make: short, numbered-in-order steps with heat, times and amounts. A no-prep meal can have an empty recipe.
+When the prompt has a travel section, plan meals the user can actually get from its primary food source where they are (for example ordered restaurant dishes or convenience-store items when there is no kitchen), list each dish's main ingredients, and still obey every allergy, constraint and diet rule.
 Name ingredients plainly with amounts, such as "150 g chicken breast" or "1 cup cooked brown rice". Use the qualified name for a safe swap, such as "gluten-free pasta" or "oat milk".
 Reply with one JSON object only, no prose, in this shape:
 {"meals": [{"slot": string, "suggestedTime": "HH:MM", "title": string, "ingredients": [string], "instructions": string, "recipe": [string], "prepMinutes": number, "eatingMinutes": number, "estimatedCost": number, "drink": string, "alcoholDrinks": number, "calories": number, "proteinG": number, "carbsG": number, "fatG": number}],
@@ -170,6 +174,8 @@ export interface ExerciseContext {
   guardrails?: WorkoutGuardrails;
   /** Earlier days' sessions, oldest first, for the back-to-back variety check. */
   history?: HistoryDay[];
+  /** The active trip, when planning in Travel mode. */
+  trip?: Trip;
 }
 
 /** The profile fields and history the exercise agent needs, as a prompt. */
@@ -218,7 +224,7 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
         targetWeightKg: profile.targetWeightKg,
         goalNotes: profile.goalNotes,
         experience: profile.experience,
-        trainingLocation: equip.location,
+        trainingLocation: ctx.trip ? `travelling in ${ctx.trip.location}` : equip.location,
         equipment: equip.tier,
         homeEquipment: profile.homeEquipment,
         gymEquipment: profile.gymEquipment,
@@ -250,6 +256,7 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
         maxTotalSets: guardrails.maxTotalSets,
         rules: guardrails.rules,
       },
+      ...(ctx.trip ? { travel: exerciseTravelPrompt(ctx.trip) } : {}),
       recentHistory: history,
       avoidRepeating: ctx.history
         ?.filter((d) => d.workout)
@@ -361,6 +368,8 @@ export interface DietContext {
   limits?: MealLimits;
   /** Earlier days' main meals, oldest first, for the 3-day cooldown. */
   history?: HistoryDay[];
+  /** The active trip, when planning in Travel mode. */
+  trip?: Trip;
 }
 
 const CONSTRAINT_TEXT: Record<string, string> = {
@@ -424,6 +433,7 @@ export function dietPrompt(profile: Profile, ctx: DietContext): string {
         dislikes: profile.dislikes,
         notes: profile.dietNotes,
       },
+      ...(ctx.trip ? { travel: dietTravelPrompt(ctx.trip) } : {}),
       goal: profile.goal,
       weightTrendKgPerWeek: ctx.weightKgPerWeek,
       mealCooldown: {

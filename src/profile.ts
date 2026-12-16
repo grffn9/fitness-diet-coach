@@ -25,7 +25,7 @@ export class ValidationError extends Error {
 
 type Input = Record<string, unknown>;
 
-class Reader {
+export class Reader {
   readonly problems: string[] = [];
   private readonly input: Input;
 
