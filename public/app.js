@@ -1161,6 +1161,8 @@ async function buildPlan() {
 
 let dining = null;
 let diningImage = null;
+let diningImageReadId = 0;
+let diningImagePending = false;
 let diningSubmitting = false;
 let activeDiningRecord = null;
 const MAX_DINING_IMAGE_BYTES = 4 * 1024 * 1024;
@@ -1463,6 +1465,8 @@ async function loadDining() {
 }
 
 function clearDiningImage() {
+  diningImageReadId += 1;
+  diningImagePending = false;
   diningImage = null;
   $("#dining-image").value = "";
   $("#dining-image-name").textContent = "";
@@ -1489,9 +1493,18 @@ function readDiningImage(event) {
     return;
   }
   const epoch = sessionEpoch;
+  const readId = ++diningImageReadId;
+  diningImage = null;
+  diningImagePending = true;
+  $("#dining-image-name").textContent = `Loading ${file.name}…`;
+  $("#dining-image-meta").hidden = false;
+  $("#dining-status").textContent = "";
+  $("#dining-prompt").hidden = true;
+
   const reader = new FileReader();
   reader.onload = () => {
-    if (epoch !== sessionEpoch) return;
+    if (epoch !== sessionEpoch || readId !== diningImageReadId) return;
+    diningImagePending = false;
     const result = String(reader.result ?? "");
     const comma = result.indexOf(",");
     const data = comma >= 0 ? result.slice(comma + 1) : result;
@@ -1502,7 +1515,8 @@ function readDiningImage(event) {
     $("#dining-prompt").hidden = true;
   };
   reader.onerror = () => {
-    if (epoch !== sessionEpoch) return;
+    if (epoch !== sessionEpoch || readId !== diningImageReadId) return;
+    diningImagePending = false;
     $("#dining-status").textContent = "Could not read that image file.";
     $("#dining-status").className = "error small";
     clearDiningImage();
@@ -1520,6 +1534,11 @@ async function submitDining(event) {
   const button = $("#dining-submit");
   promptBox.hidden = true;
   promptBox.textContent = "";
+  if (diningImagePending) {
+    status.textContent = "Still loading the selected menu photo. Please wait a moment.";
+    status.className = "muted small";
+    return;
+  }
   const menuText = f.menuText.value.trim();
   if (!menuText && !diningImage) {
     status.textContent = "Paste menu text or upload a menu photo first.";
