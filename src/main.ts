@@ -5,7 +5,7 @@ import type { AccountStatus } from "./app.ts";
 import { collectText } from "./agents.ts";
 import { AuthStore } from "./auth.ts";
 import { Planner, targetDate } from "./planner.ts";
-import { createServer, startScheduler } from "./server.ts";
+import { createServer, parseAllowedOrigins, startScheduler } from "./server.ts";
 import { Store } from "./store.ts";
 import { addDays, isoDate } from "./training.ts";
 import type { DayPlan, Profile } from "./types.ts";
@@ -85,7 +85,13 @@ export function formatPlan(plan: DayPlan): string {
   return lines.join("\n");
 }
 
-async function serve(app: App, auth: AuthStore, host: string, port: number): Promise<void> {
+async function serve(
+  app: App,
+  auth: AuthStore,
+  host: string,
+  port: number,
+  allowedOrigins: string[],
+): Promise<void> {
   const planners = new Map<string, Planner>();
   const deps = {
     app,
@@ -93,6 +99,7 @@ async function serve(app: App, auth: AuthStore, host: string, port: number): Pro
     asker: app,
     planners,
     host,
+    allowedOrigins,
     publicDir: path.join(ROOT, "public"),
   };
   const server = createServer(deps);
@@ -172,7 +179,8 @@ async function main(argv: string[]): Promise<number> {
           return 1;
         }
         const auth = new AuthStore(dataDir);
-        await serve(app, auth, host, port);
+        const allowedOrigins = parseAllowedOrigins(process.env.CORS_ORIGINS);
+        await serve(app, auth, host, port, allowedOrigins);
         return 0;
       }
       case "plan": {

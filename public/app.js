@@ -29,6 +29,11 @@ const CONSTRAINTS = {
   halal: "Halal",
   kosher: "Kosher",
 };
+const SERVER_URL_KEY = "fdc_server_url";
+// Switching servers reloads the bundle. Pending requests and their responses stay
+// bound to the server (and storage key) this document started with.
+const serverUrl = getServerUrl();
+const tokenKey = serverUrl ? `fdc_session_token:${serverUrl}` : "";
 const KG_PER_LB = 0.45359237;
 const CM_PER_IN = 2.54;
 
@@ -58,15 +63,115 @@ function fill(el, ...children) {
   el.replaceChildren(...h("div", {}, ...children).childNodes);
 }
 
+function readStorage(key) {
+  try {
+    return localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeStorage(key, value) {
+  try {
+    if (value) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors in restricted contexts.
+  }
+}
+
+function isNativeShell() {
+  const cap = window.Capacitor;
+  if (cap && typeof cap.isNativePlatform === "function" && cap.isNativePlatform()) return true;
+  const proto = window.location?.protocol ?? "";
+  return proto === "capacitor:" || proto === "ionic:";
+}
+
+function normalizeServerUrl(raw) {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return "";
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("Enter a full URL starting with http:// or https://");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Server URL must use http:// or https://");
+  }
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+}
+
+function getServerUrl() {
+  if (!isNativeShell()) return "";
+  try {
+    return normalizeServerUrl(readStorage(SERVER_URL_KEY) || window.__FDC_SERVER_URL__);
+  } catch {
+    return "";
+  }
+}
+
+function resolveApiUrl(path) {
+  return `${serverUrl}${path}`;
+}
+
+function showServerStatus(message, isError = false) {
+  const box = $("#server-status");
+  if (!message) {
+    box.textContent = "";
+    box.hidden = true;
+    return;
+  }
+  box.textContent = message;
+  box.className = isError ? "small error" : "small ok";
+  box.hidden = false;
+}
+
+function syncServerUi() {
+  const native = isNativeShell();
+  const form = $("#server-form");
+  if (form) form.serverUrl.value = serverUrl;
+  const badge = $("#server-mode-badge");
+  if (badge) badge.textContent = serverUrl ? "Configured" : "Not configured";
+  const btn = $("#server-settings-btn");
+  if (btn) {
+    btn.hidden = !native;
+    btn.textContent = serverUrl ? "Server (custom)" : "Server";
+  }
+  if (!native) {
+    const panel = $("#server-panel");
+    if (panel) panel.hidden = true;
+  }
+}
+
+function toggleServerPanel(open) {
+  const panel = $("#server-panel");
+  if (!panel) return;
+  if (open && !isNativeShell()) return;
+  panel.hidden = !open;
+  $("#server-settings-btn")?.classList.toggle("active", open);
+  if (open) syncServerUi();
+}
+
 async function api(method, url, body) {
-  const res = await fetch(url, {
+  const headers = {};
+  if (body) headers["content-type"] = "application/json";
+  const token = tokenKey ? readStorage(tokenKey) : "";
+  if (token) headers.authorization = `Bearer ${token}`;
+  const options = {
     method,
-    headers: body ? { "content-type": "application/json" } : {},
+    headers,
     body: body ? JSON.stringify(body) : undefined,
-  });
+  };
+  if (serverUrl) {
+    options.credentials = "omit";
+    options.redirect = "error";
+  }
+  const res = await fetch(resolveApiUrl(url), options);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401 && url !== "/api/auth/login" && url !== "/api/auth/register") {
+      if (tokenKey && readStorage(tokenKey) === token) writeStorage(tokenKey, "");
       resetUserState();
       show("auth");
       showAuthError(data.error || "Please sign in to continue.");
@@ -183,6 +288,7 @@ async function submitAuth(event) {
       password: f.password.value,
     });
     f.password.value = "";
+    if (tokenKey && data.token) writeStorage(tokenKey, data.token);
     currentUser = data.user ?? null;
     await loadInitialView();
   } catch (error) {
@@ -198,6 +304,7 @@ async function signOutUser() {
   } catch {
     // Clear client state even if session already expired.
   }
+  if (tokenKey) writeStorage(tokenKey, "");
   resetUserState();
   setAuthMode("login");
   show("auth");
@@ -493,33 +600,37 @@ function renderWorkout(plan) {
     list(w.warmup, "plain"),
     w.exercises.length
       ? h(
-          "table",
-          { class: "exercises" },
+          "div",
+          { class: "table-wrap" },
           h(
-            "thead",
-            {},
+            "table",
+            { class: "exercises" },
             h(
-              "tr",
+              "thead",
               {},
-              ["Exercise", "Sets × reps", "Intensity", "Rest"].map((t) => h("th", {}, t)),
-            ),
-          ),
-          h(
-            "tbody",
-            {},
-            w.exercises.map((e) =>
               h(
                 "tr",
                 {},
+                ["Exercise", "Sets × reps", "Intensity", "Rest"].map((t) => h("th", {}, t)),
+              ),
+            ),
+            h(
+              "tbody",
+              {},
+              w.exercises.map((e) =>
                 h(
-                  "td",
+                  "tr",
                   {},
-                  h("strong", {}, e.name),
-                  e.notes ? h("div", { class: "muted small" }, e.notes) : null,
+                  h(
+                    "td",
+                    {},
+                    h("strong", {}, e.name),
+                    e.notes ? h("div", { class: "muted small" }, e.notes) : null,
+                  ),
+                  h("td", {}, `${e.sets} × ${e.reps}`),
+                  h("td", {}, e.intensity),
+                  h("td", {}, e.rest),
                 ),
-                h("td", {}, `${e.sets} × ${e.reps}`),
-                h("td", {}, e.intensity),
-                h("td", {}, e.rest),
               ),
             ),
           ),
@@ -821,7 +932,84 @@ async function loadInitialView() {
   loadModels();
 }
 
+async function initializeSession() {
+  if (isNativeShell() && !serverUrl) {
+    $("#loading").hidden = true;
+    toggleServerPanel(true);
+    showServerStatus("Enter your coach server URL to connect.");
+    return;
+  }
+
+  try {
+    const session = await api("GET", "/api/auth/session");
+    if (!session.authenticated) {
+      setAuthMode("login");
+      show("auth");
+      return;
+    }
+    currentUser = session.user ?? null;
+  } catch (error) {
+    if (serverUrl && error.status === undefined) {
+      toggleServerPanel(true);
+      showServerStatus(`Couldn't reach server at ${serverUrl}: ${error.message}`, true);
+      setAuthMode("login");
+      show("auth");
+      return;
+    }
+    if (error.status !== 404) throw error;
+  }
+
+  await loadInitialView();
+}
+
+function selectServer(url) {
+  writeStorage(SERVER_URL_KEY, url);
+  if (readStorage(SERVER_URL_KEY) === url) window.location.reload();
+  else showServerStatus("The app could not save the server URL on this device.", true);
+}
+
+async function saveServerConfig(event) {
+  event.preventDefault();
+  if (!isNativeShell()) return;
+  const f = $("#server-form");
+  const saveBtn = $("#server-save");
+  showServerStatus("");
+  let normalized;
+  try {
+    normalized = normalizeServerUrl(f.serverUrl.value);
+  } catch (error) {
+    showServerStatus(error.message, true);
+    return;
+  }
+  if (!normalized) {
+    selectServer("");
+    return;
+  }
+  saveBtn.disabled = true;
+  $("#server-reset").disabled = true;
+  try {
+    const res = await fetch(`${normalized}/api/health`, { credentials: "omit", redirect: "error" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || `Health check returned ${res.status}`);
+    }
+    selectServer(normalized);
+  } catch (error) {
+    showServerStatus(`Couldn't connect to ${normalized}: ${error.message}`, true);
+  } finally {
+    saveBtn.disabled = false;
+    $("#server-reset").disabled = false;
+  }
+}
+
 async function start() {
+  syncServerUi();
+  $("#server-settings-btn").addEventListener("click", () => {
+    toggleServerPanel($("#server-panel").hidden);
+  });
+  $("#server-close").addEventListener("click", () => toggleServerPanel(false));
+  $("#server-form").addEventListener("submit", saveServerConfig);
+  $("#server-reset").addEventListener("click", () => selectServer(""));
   $("#auth-form").addEventListener("submit", submitAuth);
   document
     .querySelectorAll(".auth-tabs [data-auth-mode]")
@@ -869,19 +1057,7 @@ async function start() {
     }),
   );
 
-  try {
-    const session = await api("GET", "/api/auth/session");
-    if (!session.authenticated) {
-      setAuthMode("login");
-      show("auth");
-      return;
-    }
-    currentUser = session.user ?? null;
-  } catch (error) {
-    if (error.status !== 404) throw error;
-  }
-
-  await loadInitialView();
+  await initializeSession();
 }
 
 start().catch((error) => {

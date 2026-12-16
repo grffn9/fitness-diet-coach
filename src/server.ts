@@ -21,14 +21,24 @@ import {
 const MAX_BODY_BYTES = 256 * 1024;
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const SESSION_COOKIE = "fdc_session";
+export const DEFAULT_MOBILE_ORIGINS = [
+  "capacitor://localhost",
+  "ionic://localhost",
+  "https://localhost",
+  "http://localhost",
+] as const;
 const STATIC_FILES: Record<string, [string, string]> = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/app.js": ["app.js", "text/javascript; charset=utf-8"],
   "/styles.css": ["styles.css", "text/css; charset=utf-8"],
+  "/manifest.webmanifest": ["manifest.webmanifest", "application/manifest+json; charset=utf-8"],
+  "/icon.svg": ["icon.svg", "image/svg+xml"],
+  "/icon-192.png": ["icon-192.png", "image/png"],
+  "/icon-512.png": ["icon-512.png", "image/png"],
 };
 const SECURITY_HEADERS = {
   "content-security-policy":
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
 };
@@ -52,20 +62,77 @@ export function isLoopbackHost(host: string): boolean {
   );
 }
 
+export function normalizeOrigin(raw: string): string | null {
+  try {
+    const parsed = new URL(raw.trim());
+    if (!parsed.host || parsed.username || parsed.password) return null;
+    if (parsed.pathname !== "/" && parsed.pathname !== "") return null;
+    if (parsed.search || parsed.hash) return null;
+    return `${parsed.protocol}//${parsed.host}`.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+export function parseAllowedOrigins(raw?: string): string[] {
+  const trimmed = raw?.trim();
+  if (!trimmed) return [...DEFAULT_MOBILE_ORIGINS];
+  if (trimmed.toLowerCase() === "none") return [];
+  const merged = new Set<string>(DEFAULT_MOBILE_ORIGINS);
+  for (const part of trimmed.split(",")) {
+    const normalized = normalizeOrigin(part);
+    if (normalized) merged.add(normalized);
+  }
+  return [...merged];
+}
+
 /**
  * Blocks DNS rebinding and cross-site requests: this server holds medical notes and spends quota.
  * On loopback bindings, only loopback Host headers are allowed; on non-loopback bindings
- * (e.g. 0.0.0.0 behind session auth), any valid Host is allowed while enforcing same-origin.
+ * (e.g. 0.0.0.0 behind session auth), any valid Host is allowed while enforcing same-origin
+ * or configured mobile/Capacitor origins.
  */
-export function isAllowedRequest(host?: string, origin?: string, allowRemote = false): boolean {
+export function isAllowedRequest(
+  host?: string,
+  origin?: string,
+  allowRemote = false,
+  allowedOrigins: Iterable<string> = DEFAULT_MOBILE_ORIGINS,
+  requestOrigin = normalizeOrigin(`http://${host}`),
+): boolean {
   if (!host || /[\s/@]/.test(host)) return false;
   if (!allowRemote && !LOOPBACK.has(host.replace(/:\d+$/, "").toLowerCase())) return false;
   if (!origin) return true;
-  try {
-    return new URL(origin).host.toLowerCase() === host.toLowerCase();
-  } catch {
-    return false;
-  }
+  const normalizedOrigin = normalizeOrigin(origin);
+  if (!normalizedOrigin) return false;
+  if (normalizedOrigin === requestOrigin) return true;
+  const allowed = allowedOrigins instanceof Set ? allowedOrigins : new Set(allowedOrigins);
+  return allowed.has(normalizedOrigin);
+}
+
+function corsHeadersFor(
+  originHeader: string | undefined,
+  requestOrigin: string | null,
+  allowedOrigins: Set<string>,
+): Record<string, string> {
+  if (!originHeader) return {};
+  const normalized = normalizeOrigin(originHeader);
+  if (!normalized || normalized === requestOrigin || !allowedOrigins.has(normalized)) return {};
+  return {
+    "access-control-allow-origin": originHeader,
+    "access-control-allow-credentials": "true",
+    vary: "Origin",
+  };
+}
+
+function readBearerToken(req: IncomingMessage): string | undefined {
+  const header = req.headers.authorization;
+  if (!header) return undefined;
+  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
+  return match?.[1];
+}
+
+function readAuthToken(req: IncomingMessage): string | undefined {
+  return readBearerToken(req) ?? readCookie(req, SESSION_COOKIE);
 }
 
 function readCookie(req: IncomingMessage, name: string): string | undefined {
@@ -132,6 +199,7 @@ export interface ServerDeps {
   asker?: Asker;
   planners?: Map<string, Planner>;
   host?: string;
+  allowedOrigins?: readonly string[];
   publicDir: string;
   now?: () => Date;
   log?: (message: string) => void;
@@ -210,12 +278,17 @@ export function createServer(deps: ServerDeps): http.Server {
 
   const log = deps.log ?? ((m: string) => console.log(m));
   const planners = deps.planners ?? new Map<string, Planner>();
+  const allowedOrigins = new Set(
+    (deps.allowedOrigins ?? DEFAULT_MOBILE_ORIGINS)
+      .map((o) => normalizeOrigin(o))
+      .filter((o): o is string => Boolean(o)),
+  );
 
   const requireUserContext = (req: IncomingMessage) => {
     if (!deps.auth) {
       return { user: null, store: deps.store!, planner: deps.planner! };
     }
-    const token = readCookie(req, SESSION_COOKIE);
+    const token = readAuthToken(req);
     const user = deps.auth.authenticate(token);
     if (!user) throw new HttpError(401, "Authentication required");
     const store = deps.auth.storeFor(user.id);
@@ -224,18 +297,39 @@ export function createServer(deps: ServerDeps): http.Server {
   };
 
   return http.createServer(async (req, res) => {
+    const { host, origin } = req.headers;
+    // TLS may terminate at a reverse proxy in front of this HTTP listener.
+    const forwarded = req.headers["x-forwarded-proto"];
+    const https = typeof forwarded === "string" && forwarded.split(",")[0]?.trim() === "https";
+    const requestOrigin = normalizeOrigin(`${https ? "https" : "http"}://${host}`);
+    const cors = corsHeadersFor(origin, requestOrigin, allowedOrigins);
     try {
-      if (!isAllowedRequest(req.headers.host, req.headers.origin, allowRemote)) {
+      if (!isAllowedRequest(host, origin, allowRemote, allowedOrigins, requestOrigin)) {
         throw new HttpError(
           403,
           allowRemote ? "Cross-origin request rejected" : "Only local requests are allowed",
         );
       }
+      if (req.method === "OPTIONS") {
+        res.writeHead(204, {
+          ...SECURITY_HEADERS,
+          ...cors,
+          ...(cors["access-control-allow-origin"]
+            ? {
+                "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+                "access-control-allow-headers": "Content-Type, Authorization",
+                "access-control-max-age": "600",
+              }
+            : {}),
+        });
+        res.end();
+        return;
+      }
       const url = new URL(req.url ?? "/", "http://localhost");
       const route = `${req.method} ${url.pathname}`;
 
       if (route === "GET /health" || route === "GET /api/health") {
-        return sendJson(res, 200, { ok: true, status: "ok" });
+        return sendJson(res, 200, { ok: true, status: "ok" }, cors);
       }
 
       const asset = STATIC_FILES[url.pathname];
@@ -245,17 +339,18 @@ export function createServer(deps: ServerDeps): http.Server {
           "content-type": asset[1],
           "cache-control": "no-cache",
           ...SECURITY_HEADERS,
+          ...cors,
         });
         res.end(body);
         return;
       }
 
       if (deps.auth) {
-        const currentToken = readCookie(req, SESSION_COOKIE);
+        const currentToken = readAuthToken(req);
         switch (route) {
           case "GET /api/auth/session": {
             const user = deps.auth.authenticate(currentToken);
-            return sendJson(res, 200, { authenticated: Boolean(user), user });
+            return sendJson(res, 200, { authenticated: Boolean(user), user }, cors);
           }
           case "POST /api/auth/register": {
             const body = (await readJson(req)) as Record<string, unknown>;
@@ -265,8 +360,11 @@ export function createServer(deps: ServerDeps): http.Server {
             return sendJson(
               res,
               201,
-              { authenticated: true, user },
-              { "set-cookie": sessionCookieHeader(token, deps.auth.sessionMaxAgeSeconds) },
+              { authenticated: true, user, token },
+              {
+                ...cors,
+                "set-cookie": sessionCookieHeader(token, deps.auth.sessionMaxAgeSeconds),
+              },
             );
           }
           case "POST /api/auth/login": {
@@ -277,8 +375,11 @@ export function createServer(deps: ServerDeps): http.Server {
             return sendJson(
               res,
               200,
-              { authenticated: true, user },
-              { "set-cookie": sessionCookieHeader(token, deps.auth.sessionMaxAgeSeconds) },
+              { authenticated: true, user, token },
+              {
+                ...cors,
+                "set-cookie": sessionCookieHeader(token, deps.auth.sessionMaxAgeSeconds),
+              },
             );
           }
           case "POST /api/auth/logout": {
@@ -287,7 +388,7 @@ export function createServer(deps: ServerDeps): http.Server {
               res,
               200,
               { ok: true, authenticated: false },
-              { "set-cookie": sessionCookieHeader("", 0) },
+              { ...cors, "set-cookie": sessionCookieHeader("", 0) },
             );
           }
         }
@@ -297,13 +398,13 @@ export function createServer(deps: ServerDeps): http.Server {
         case "GET /api/state": {
           const { user, store, planner } = requireUserContext(req);
           const state = dashboardState({ store, planner, now: deps.now });
-          return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state);
+          return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
         }
         case "PUT /api/profile": {
           const { user, store, planner } = requireUserContext(req);
           store.saveProfile(parseProfile(await readJson(req)));
           const state = dashboardState({ store, planner, now: deps.now });
-          return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state);
+          return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
         }
         case "POST /api/plan": {
           const { store, planner } = requireUserContext(req);
@@ -312,12 +413,12 @@ export function createServer(deps: ServerDeps): http.Server {
           if (!DATE.test(date)) throw new HttpError(400, "date must be YYYY-MM-DD");
           if (!store.profile) throw new HttpError(409, "Fill in your profile first");
           const plan = await planner.plan(date, (m) => log(m));
-          return sendJson(res, 200, plan);
+          return sendJson(res, 200, plan, cors);
         }
         case "POST /api/checkin": {
           const { store } = requireUserContext(req);
           const checkIn = store.saveCheckIn(parseCheckIn(await readJson(req)));
-          return sendJson(res, 200, checkIn);
+          return sendJson(res, 200, checkIn, cors);
         }
         case "GET /api/models": {
           requireUserContext(req);
@@ -326,21 +427,22 @@ export function createServer(deps: ServerDeps): http.Server {
             res,
             200,
             accounts.map((a) => ({ label: a.label, linked: a.linked, reason: a.reason ?? null })),
+            cors,
           );
         }
       }
       throw new HttpError(404, "Not found");
     } catch (error) {
       if (error instanceof ValidationError) {
-        return sendJson(res, 400, { error: error.message, problems: error.problems });
+        return sendJson(res, 400, { error: error.message, problems: error.problems }, cors);
       }
       if (error instanceof AuthError) {
-        return sendJson(res, error.status, { error: error.message });
+        return sendJson(res, error.status, { error: error.message }, cors);
       }
       const status = error instanceof HttpError ? error.status : 500;
       const message = error instanceof Error ? error.message : String(error);
       if (status === 500) log(`error: ${message}`);
-      sendJson(res, status, { error: message });
+      sendJson(res, status, { error: message }, cors);
     }
   });
 }
