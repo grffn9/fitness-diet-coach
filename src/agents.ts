@@ -1,7 +1,15 @@
 import type { ChatMessage, RunEvent } from "model-backends";
 import type { AskOptions } from "./app.ts";
 import { checkMeals } from "./nutrition.ts";
-import { FLAG_RULES } from "./training.ts";
+import {
+  availableEquipment,
+  checkWorkoutSafety,
+  FLAG_RULES,
+  needsClearance,
+  workoutGuardrails,
+  type EquipmentContext,
+  type WorkoutGuardrails,
+} from "./training.ts";
 import type {
   CheckIn,
   DayPlan,
@@ -115,9 +123,10 @@ const SAFETY = `You are not a doctor. Never diagnose or change medications. Trea
 
 export const EXERCISE_INSTRUCTIONS = `You are an expert strength and conditioning coach writing one day's training session.
 ${SAFETY}
-Use the split and session type you are given; do not switch splits. Fit the session to the time and equipment available.
-Progress from the recent history: where a session went well (done, RPE 8 or below, no pain), add a little load or a rep; where it was hard, painful or skipped, hold or reduce. Mention loads from the notes when you have them.
-On a rest day, give a short recovery routine (walking, mobility, stretching) and no lifting.
+Use the split and session type you are given; do not switch splits. Fit the entire session (warm-up, exercises, cool-down) within the available workout time and only use equipment available at the user's training location.
+If the user has an active OT/PT routine, incorporate their recommended OT/PT exercises into the session and strictly obey all clinician restrictions and injury rules.
+Enforce safety guardrails: respect clinician-clearance holds (keep RPE 6 or below, no high-impact or heavy axial lifts), respect deloads (reduce sets and keep RPE 7 or below), and keep progression bounded (small increments only when recent sessions went well; hold or reduce after pain, high RPE, or skipped sessions). Mention loads from the notes when you have them.
+On a rest day, give a short recovery routine (walking, mobility, stretching, and any gentle OT/PT work if enrolled) and no lifting.
 Reply with one JSON object only, no prose, in this shape:
 {"title": string, "sessionType": string, "rest": boolean, "durationMinutes": number,
  "warmup": [string], "exercises": [{"name": string, "sets": number, "reps": string, "rest": string, "intensity": string, "notes": string}],
@@ -142,10 +151,14 @@ export interface ExerciseContext {
   sessionType: string;
   flags: string[];
   recent: { date: string; plan?: DayPlan; checkIn?: CheckIn }[];
+  equipment?: EquipmentContext;
+  guardrails?: WorkoutGuardrails;
 }
 
 /** The profile fields and history the exercise agent needs, as a prompt. */
 export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
+  const equip = ctx.equipment ?? availableEquipment(profile);
+  const guardrails = ctx.guardrails ?? workoutGuardrails(profile, ctx.flags, ctx.recent);
   const rules = ctx.flags.flatMap((flag) => {
     const key = flag.split(":")[0] ?? flag;
     return FLAG_RULES[key] ? [FLAG_RULES[key]] : flag.includes(":") ? [flag] : [];
@@ -188,7 +201,16 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
         targetWeightKg: profile.targetWeightKg,
         goalNotes: profile.goalNotes,
         experience: profile.experience,
-        equipment: profile.equipment,
+        trainingLocation: equip.location,
+        equipment: equip.tier,
+        homeEquipment: profile.homeEquipment,
+        gymEquipment: profile.gymEquipment,
+        availableEquipment: {
+          location: equip.location,
+          tier: equip.tier,
+          notes: equip.notes,
+          unavailable: [...equip.disallowed],
+        },
         sessionMinutes: profile.sessionMinutes,
         trainingDaysPerWeek: profile.trainingDays.length,
       },
@@ -198,7 +220,18 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
         medications: profile.medications,
         records: profile.medicalNotes.slice(0, 8000),
         clearedByDoctor: profile.doctorCleared,
+        needsClearance: needsClearance(profile, ctx.flags),
+        otPt: profile.otPt,
         hardRules: rules,
+      },
+      guardrails: {
+        clearanceHold: guardrails.clearanceHold,
+        deload: guardrails.deload,
+        holdOrReduce: guardrails.holdOrReduce,
+        maxRpe: guardrails.maxRpe,
+        maxSetsPerExercise: guardrails.maxSetsPerExercise,
+        maxTotalSets: guardrails.maxTotalSets,
+        rules: guardrails.rules,
       },
       recentHistory: history,
     },
@@ -207,7 +240,15 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
   );
 }
 
-export function checkWorkout(raw: unknown, ctx: { trainingDay: boolean }): Check<WorkoutPlan> {
+export function checkWorkout(
+  raw: unknown,
+  ctx: {
+    trainingDay: boolean;
+    profile?: Profile;
+    flags?: string[];
+    recent?: { date: string; plan?: DayPlan; checkIn?: CheckIn }[];
+  },
+): Check<WorkoutPlan> {
   const o = obj(raw);
   const exercises: ExerciseItem[] = (Array.isArray(o.exercises) ? o.exercises : []).flatMap((e) => {
     const x = obj(e);
@@ -238,6 +279,15 @@ export function checkWorkout(raw: unknown, ctx: { trainingDay: boolean }): Check
   const problems: string[] = [];
   if (ctx.trainingDay && exercises.length === 0) problems.push("exercises is empty");
   if (!plan.rationale) problems.push("rationale is missing");
+  if (ctx.profile) {
+    problems.push(
+      ...checkWorkoutSafety(ctx.profile, plan, {
+        trainingDay: ctx.trainingDay,
+        flags: ctx.flags ?? [],
+        recent: ctx.recent ?? [],
+      }),
+    );
+  }
   return { value: plan, problems };
 }
 
@@ -247,17 +297,28 @@ export async function runExerciseAgent(
   ctx: ExerciseContext,
   progress: Progress = () => {},
 ): Promise<{ workout: WorkoutPlan; model: string }> {
-  const { value, model } = await askChecked(
+  const { value, problems, model } = await askChecked(
     app,
     exercisePrompt(profile, ctx),
     { instructions: EXERCISE_INSTRUCTIONS, task: "exercise-plan" },
     (raw) => {
-      const result = checkWorkout(raw, ctx);
+      const result = checkWorkout(raw, {
+        trainingDay: ctx.trainingDay,
+        profile,
+        flags: ctx.flags,
+        recent: ctx.recent,
+      });
       if (result.value && ctx.trainingDay) result.value.sessionType = ctx.sessionType;
       return result;
     },
     (m) => progress(`exercise agent: ${m}`),
   );
+  if (problems.length) {
+    const existing = new Set(value.cautions);
+    for (const p of problems) {
+      if (!existing.has(p)) value.cautions.push(p);
+    }
+  }
   return { workout: value, model };
 }
 
