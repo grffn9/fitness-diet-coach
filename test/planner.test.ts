@@ -347,11 +347,17 @@ test("limits the model doesn't fix stay on the plan as issues and in the text pl
 
 test("drinks planned earlier in the week count toward the weekly drinking amount", async () => {
   const { store, targets } = setup({ drinkingLevel: "occasional", drinksPerWeek: 2 });
-  const answer = (drink: boolean) =>
-    meals(targets.calories, targets.proteinG, ["rice"], (i) =>
-      drink && i === 2 ? { drink: "1 beer", alcoholDrinks: 1 } : {},
-    );
-  const first = scriptedAsker((agent) => (agent === "exercise" ? WORKOUT : answer(true)));
+  // Titles differ per day so the meal cooldown doesn't interfere.
+  const answer = (drink: boolean, tag: string) =>
+    meals(targets.calories, targets.proteinG, ["rice"], (i) => ({
+      title: `${tag} meal ${i}`,
+      ...(drink && i === 2 ? { drink: "1 beer", alcoholDrinks: 1 } : {}),
+    }));
+  const first = scriptedAsker((agent, attempt, messages) =>
+    agent === "exercise"
+      ? WORKOUT
+      : answer(true, /2026-11-26/.test(messages[0]?.content ?? "") ? "a" : "b"),
+  );
   await new Planner(first.asker, store).plan("2026-11-26");
   await new Planner(first.asker, store).plan("2026-11-27");
   // The first diet prompt for a date, whether or not the model was asked again.
@@ -363,7 +369,7 @@ test("drinks planned earlier in the week count toward the weekly drinking amount
   assert.equal(prompt(first.calls, "2026-11-26").limits.drinking.maxAlcoholicDrinksToday, 2);
   assert.equal(prompt(first.calls, "2026-11-27").limits.drinking.maxAlcoholicDrinksToday, 1);
 
-  const later = scriptedAsker((agent) => (agent === "exercise" ? WORKOUT : answer(false)));
+  const later = scriptedAsker((agent) => (agent === "exercise" ? WORKOUT : answer(false, "c")));
   const plan = await new Planner(later.asker, store).plan(MONDAY);
   const limits = prompt(later.calls, MONDAY).limits;
   assert.equal(limits.drinking.maxAlcoholicDrinksToday, 0);
@@ -386,4 +392,67 @@ test("Mifflin-St Jeor targets reach the diet agent unchanged next to the new lim
     fatG: targets.fatG,
   });
   assert.deepEqual(plan.meals.targets, targets);
+});
+
+test("a main meal planned in the last 3 days is rejected, then fixed on retry", async () => {
+  const { store, targets } = setup();
+  const day = (tag: string) =>
+    meals(targets.calories, targets.proteinG, ["rice"], (i) => ({ title: `${tag} ${i}` }));
+  const first = scriptedAsker((agent) => (agent === "exercise" ? WORKOUT : day("old")));
+  await new Planner(first.asker, store).plan("2026-11-28");
+
+  // Day 3 after: identical titles are still on cooldown; a snack may repeat.
+  const second = scriptedAsker((agent, attempt) =>
+    agent === "exercise"
+      ? WORKOUT
+      : attempt === 1
+        ? day("old")
+        : meals(targets.calories, targets.proteinG, ["rice"], (i) => ({ title: `new ${i}` })),
+  );
+  const plan = await new Planner(second.asker, store).plan("2026-12-01");
+  const dietCalls = second.calls.filter((c) => c.agent === "diet");
+  assert.equal(dietCalls.length, 2);
+  assert.match(dietCalls[1]?.messages.at(-1)?.content ?? "", /already planned on 2026-11-28/);
+  assert.equal(plan.meals.meals[0]?.title, "new 0");
+  assert.deepEqual(plan.meals.issues, []);
+  const prompt = JSON.parse(dietCalls[0]?.messages[0]?.content ?? "");
+  assert.equal(prompt.mealCooldown.days, 3);
+  assert.equal(prompt.mealCooldown.recentMainMeals[0].date, "2026-11-28");
+
+  // Four days after 2026-11-28 the cooldown has passed, so no retry.
+  const third = scriptedAsker((agent) => (agent === "exercise" ? WORKOUT : day("old")));
+  await new Planner(third.asker, store).plan("2026-12-02");
+  assert.equal(third.calls.filter((c) => c.agent === "diet").length, 1);
+});
+
+test("a meal repeat the model never fixes stays on the plan as an issue", async () => {
+  const { store, targets } = setup();
+  const same = scriptedAsker((agent) =>
+    agent === "exercise" ? WORKOUT : meals(targets.calories, targets.proteinG),
+  );
+  await new Planner(same.asker, store).plan("2026-11-29");
+  const plan = await new Planner(same.asker, store).plan("2026-11-30");
+  assert.ok(plan.meals.issues?.some((p) => /already planned on 2026-11-29/.test(p)));
+});
+
+test("identical workout sessions back-to-back are rejected, then rotated on retry", async () => {
+  const { store, targets } = setup({ trainingDays: [0, 1, 2, 3, 4, 5, 6] });
+  const food = (i: string) =>
+    meals(targets.calories, targets.proteinG, ["rice"], (n) => ({ title: `${i} ${n}` }));
+  const a = scriptedAsker((agent) => (agent === "exercise" ? WORKOUT : food("d1")));
+  await new Planner(a.asker, store).plan("2026-11-30");
+
+  const other = {
+    ...WORKOUT,
+    exercises: [{ ...WORKOUT.exercises[0], name: "Overhead press" }],
+  };
+  const b = scriptedAsker((agent, attempt) =>
+    agent === "exercise" ? (attempt === 1 ? WORKOUT : other) : food("d2"),
+  );
+  const plan = await new Planner(b.asker, store).plan("2026-12-01");
+  const exCalls = b.calls.filter((c) => c.agent === "exercise");
+  assert.equal(exCalls.length, 2);
+  assert.match(exCalls[1]?.messages.at(-1)?.content ?? "", /back-to-back/);
+  assert.equal(plan.workout.exercises[0]?.name, "Overhead press");
+  assert.ok(!plan.workout.cautions.some((c) => /back-to-back/.test(c)));
 });

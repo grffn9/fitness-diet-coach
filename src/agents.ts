@@ -1,14 +1,17 @@
 import type { ChatMessage, RunEvent } from "model-backends";
 import type { AskOptions } from "./app.ts";
 import {
+  checkMealCooldown,
   checkMealLimits,
   checkMeals,
+  MEAL_COOLDOWN_DAYS,
   mealGuidance,
   mealLimits,
   minutesOfDay,
 } from "./nutrition.ts";
 import {
   availableEquipment,
+  checkWorkoutRotation,
   checkWorkoutSafety,
   FLAG_RULES,
   needsClearance,
@@ -20,6 +23,7 @@ import type {
   CheckIn,
   DayPlan,
   ExerciseItem,
+  HistoryDay,
   Meal,
   MealLimits,
   MealPlan,
@@ -130,7 +134,7 @@ const SAFETY = `You are not a doctor. Never diagnose or change medications. Trea
 
 export const EXERCISE_INSTRUCTIONS = `You are an expert strength and conditioning coach writing one day's training session.
 ${SAFETY}
-Use the split and session type you are given; do not switch splits. Fit the entire session (warm-up, exercises, cool-down) within the available workout time and only use equipment available at the user's training location.
+Use the split and session type you are given; do not switch splits. Never repeat the previous session's exact exercise list; vary exercises or variations. Fit the entire session (warm-up, exercises, cool-down) within the available workout time and only use equipment available at the user's training location.
 If the user has an active OT/PT routine, incorporate their recommended OT/PT exercises into the session and strictly obey all clinician restrictions and injury rules.
 Enforce safety guardrails: respect clinician-clearance holds (keep RPE 6 or below, no high-impact or heavy axial lifts), respect deloads (reduce sets and keep RPE 7 or below), and keep progression bounded (small increments only when recent sessions went well; hold or reduce after pain, high RPE, or skipped sessions). Mention loads from the notes when you have them.
 On a rest day, give a short recovery routine (walking, mobility, stretching, and any gentle OT/PT work if enrolled) and no lifting.
@@ -143,7 +147,7 @@ Reply with one JSON object only, no prose, in this shape:
 export const DIET_INSTRUCTIONS = `You are a registered-dietitian-level meal planner writing one day of meals.
 ${SAFETY}
 Every constraint, allergy and diet style is a hard rule: never include an ingredient that breaks one, including hidden sources (soy sauce has wheat, pesto has nuts, many broths have gluten). Avoid the dislikes.
-Hit the calorie and protein targets within about 5%, and carbs and fat within about 10%. Lean on the favorite meals and cuisines, and don't repeat meals from the last few days.
+Hit the calorie and protein targets within about 5%, and carbs and fat within about 10%. Lean on the favorite meals and cuisines, but never repeat an identical main meal (anything but a snack) from the last 3 days.
 The limits are hard rules too: keep the day's total prep time inside cookingMinutesPerDay (batch-cook or use no-cook meals when time is short), make each meal quick enough to eat within eatingMinutesPerMeal, and keep the day's ingredient cost inside foodBudgetPerDay when one is given, choosing cheaper staples (oats, rice, beans, lentils, eggs, frozen vegetables, seasonal produce) when the budget is tight.
 Respect the drinking limit: with maxAlcoholicDrinksToday at 0, use no alcohol anywhere, including cooking wine, beer batter or mirin; otherwise include at most that many standard drinks, only if they fit the day, and count their calories in that meal.
 Give each meal a suggested eating time ("HH:MM", 24-hour) spread sensibly through the day, at least the eating time apart; on a training day put a carb-rich meal or snack 1-3 hours before training and a protein-rich meal soon after.
@@ -164,6 +168,8 @@ export interface ExerciseContext {
   recent: { date: string; plan?: DayPlan; checkIn?: CheckIn }[];
   equipment?: EquipmentContext;
   guardrails?: WorkoutGuardrails;
+  /** Earlier days' sessions, oldest first, for the back-to-back variety check. */
+  history?: HistoryDay[];
 }
 
 /** The profile fields and history the exercise agent needs, as a prompt. */
@@ -245,6 +251,9 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
         rules: guardrails.rules,
       },
       recentHistory: history,
+      avoidRepeating: ctx.history
+        ?.filter((d) => d.workout)
+        .map((d) => ({ date: d.date, session: d.workout?.title, exercises: d.workout?.exercises })),
     },
     null,
     2,
@@ -258,6 +267,8 @@ export function checkWorkout(
     profile?: Profile;
     flags?: string[];
     recent?: { date: string; plan?: DayPlan; checkIn?: CheckIn }[];
+    date?: string;
+    history?: HistoryDay[];
   },
 ): Check<WorkoutPlan> {
   const o = obj(raw);
@@ -299,6 +310,9 @@ export function checkWorkout(
       }),
     );
   }
+  if (ctx.date && ctx.history) {
+    problems.push(...checkWorkoutRotation(plan, ctx.history, ctx.date));
+  }
   return { value: plan, problems };
 }
 
@@ -318,6 +332,8 @@ export async function runExerciseAgent(
         profile,
         flags: ctx.flags,
         recent: ctx.recent,
+        date: ctx.date,
+        history: ctx.history,
       });
       if (result.value && ctx.trainingDay) result.value.sessionType = ctx.sessionType;
       return result;
@@ -343,6 +359,8 @@ export interface DietContext {
   recent: { date: string; plan?: DayPlan; checkIn?: CheckIn }[];
   /** Budget, time and drinking limits. Defaults to the profile's, with no recent drinks. */
   limits?: MealLimits;
+  /** Earlier days' main meals, oldest first, for the 3-day cooldown. */
+  history?: HistoryDay[];
 }
 
 const CONSTRAINT_TEXT: Record<string, string> = {
@@ -408,6 +426,11 @@ export function dietPrompt(profile: Profile, ctx: DietContext): string {
       },
       goal: profile.goal,
       weightTrendKgPerWeek: ctx.weightKgPerWeek,
+      mealCooldown: {
+        days: MEAL_COOLDOWN_DAYS,
+        rule: "Do not repeat any of these main meals (anything but a snack) today.",
+        recentMainMeals: (ctx.history ?? []).map((d) => ({ date: d.date, meals: d.mainMeals })),
+      },
       recentDays: ctx.recent.map(({ date, plan, checkIn }) => ({
         date,
         planned: plan?.meals.meals.map((m) => m.title),
@@ -459,6 +482,7 @@ export function checkMealPlan(
   profile: Profile,
   targets: Targets,
   limits: MealLimits = mealLimits(profile),
+  cooldown?: { date: string; history: HistoryDay[] },
 ): Check<Omit<MealPlan, "warnings">> {
   const o = obj(raw);
   const meals: Meal[] = (Array.isArray(o.meals) ? o.meals : []).flatMap((m) => {
@@ -495,6 +519,7 @@ export function checkMealPlan(
     ...checkMeals(profile, meals).map((p) => `breaks the user's rules: ${p}. Replace it.`),
   );
   problems.push(...checkMealLimits(profile, meals, targets, limits));
+  if (cooldown) problems.push(...checkMealCooldown(meals, cooldown.history, cooldown.date));
   return {
     value: {
       targets,
@@ -519,13 +544,18 @@ export async function runDietAgent(
     app,
     dietPrompt(profile, { ...ctx, limits }),
     { instructions: DIET_INSTRUCTIONS, task: "diet-plan" },
-    (raw) => checkMealPlan(raw, profile, ctx.targets, limits),
+    (raw) =>
+      checkMealPlan(raw, profile, ctx.targets, limits, {
+        date: ctx.date,
+        history: ctx.history ?? [],
+      }),
     (m) => progress(`diet agent: ${m}`),
   );
   // Rule breaks and budget, time, drinking, timing or recipe misses the model didn't fix stay
   // visible on the plan. Macro misses are shown by the totals, so they aren't repeated as issues.
-  const issues = checkMealLimits(profile, value.meals, ctx.targets, limits).filter(
-    (p) => !/^meals (add up to \d+ kcal|have \d+ g )/.test(p),
-  );
+  const issues = [
+    ...checkMealLimits(profile, value.meals, ctx.targets, limits),
+    ...checkMealCooldown(value.meals, ctx.history ?? [], ctx.date),
+  ].filter((p) => !/^meals (add up to \d+ kcal|have \d+ g )/.test(p));
   return { meals: { ...value, warnings: checkMeals(profile, value.meals), issues }, model };
 }

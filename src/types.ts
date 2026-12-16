@@ -277,3 +277,12 @@ export interface DayPlan {
   /** The models that wrote each part. */
   models: { exercise: string; diet: string };
 }
+
+/** One earlier day's main meals and workout, kept to avoid repeating them. */
+export interface HistoryDay {
+  date: string;
+  /** Titles of the day's main meals (every meal except snacks). */
+  mainMeals: string[];
+  /** The day's session, or null on a rest day or when it had no exercises. */
+  workout: { title: string; sessionType: string; exercises: string[] } | null;
+}

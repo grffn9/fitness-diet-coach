@@ -2,6 +2,7 @@ import type {
   CheckIn,
   DayPlan,
   Equipment,
+  HistoryDay,
   Profile,
   Split,
   SplitId,
@@ -658,4 +659,38 @@ export function checkWorkoutSafety(
   }
 
   return problems;
+}
+
+const exerciseKey = (names: string[]): string =>
+  [
+    ...new Set(
+      names.map((n) =>
+        n
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N}]+/gu, " ")
+          .trim(),
+      ),
+    ),
+  ]
+    .sort()
+    .join("|");
+
+/**
+ * Problems when a training session is identical to the previous training session (the same
+ * exercises, whatever the order), worded for the model to fix. `history` is oldest first;
+ * rest days don't count, so the check looks at the latest earlier session before `date`.
+ */
+export function checkWorkoutRotation(
+  plan: Pick<WorkoutPlan, "rest" | "exercises">,
+  history: Pick<HistoryDay, "date" | "workout">[],
+  date: string,
+): string[] {
+  if (plan.rest || !plan.exercises.length) return [];
+  const previous = history.filter((d) => d.date < date && d.workout).at(-1);
+  if (!previous?.workout) return [];
+  const key = exerciseKey(plan.exercises.map((e) => e.name));
+  if (key !== exerciseKey(previous.workout.exercises)) return [];
+  return [
+    `this session repeats the exercises of the previous session ("${previous.workout.title}", ${previous.date}); back-to-back sessions must not be identical. Change the exercises or variations.`,
+  ];
 }

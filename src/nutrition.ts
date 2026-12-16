@@ -4,6 +4,7 @@ import type {
   Constraint,
   DietStyle,
   DrinkingLevel,
+  HistoryDay,
   Meal,
   MealGuidance,
   MealLimits,
@@ -549,4 +550,49 @@ export function checkMealLimits(
     }
   }
   return [...new Set(problems)];
+}
+
+/** Days an identical main meal must stay off the plan after it was last planned. */
+export const MEAL_COOLDOWN_DAYS = 3;
+
+/** A meal title reduced to letters and digits, so "Chicken & Rice Bowl" matches "chicken rice bowl". */
+export function mealKey(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+/**
+ * Problems for main meals (everything but snacks) that match one planned in the previous
+ * MEAL_COOLDOWN_DAYS days, worded for the model to fix. `history` is oldest first.
+ */
+export function checkMealCooldown(
+  meals: Pick<Meal, "slot" | "title">[],
+  history: Pick<HistoryDay, "date" | "mainMeals">[],
+  date: string,
+): string[] {
+  const recent = new Map<string, string>();
+  for (const day of history) {
+    if (day.date >= date || daysBetween(day.date, date) > MEAL_COOLDOWN_DAYS) continue;
+    for (const title of day.mainMeals) recent.set(mealKey(title), day.date);
+  }
+  const problems: string[] = [];
+  const seen = new Set<string>();
+  for (const meal of meals) {
+    if (/snack/i.test(meal.slot)) continue;
+    const key = mealKey(meal.title);
+    const last = recent.get(key);
+    if (key && last && !seen.has(key)) {
+      seen.add(key);
+      problems.push(
+        `"${meal.title}" was already planned on ${last}; no identical main meal within ${MEAL_COOLDOWN_DAYS} days. Replace it with a different meal.`,
+      );
+    }
+  }
+  return problems;
+}
+
+function daysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
 }
