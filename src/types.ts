@@ -184,6 +184,18 @@ export interface MealPlan {
   warnings: string[];
 }
 
+export interface UserAccount {
+  id: string;
+  username: string;
+  passwordHash: string;
+  createdAt: string;
+}
+
+export interface PublicUser {
+  id: string;
+  username: string;
+}
+
 export interface DayPlan {
   date: string;
   createdAt: string;

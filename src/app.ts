@@ -27,6 +27,11 @@ type Env = Record<string, string | undefined>;
 /** The repo root, so the default config and data folder don't depend on the working folder. */
 export const ROOT = path.resolve(import.meta.dirname, "..");
 
+/** Resolves the app data directory (APP_DATA_DIR, or data/ under the repo root). */
+export function resolveDataDir(env: Env = process.env): string {
+  return path.resolve(ROOT, env.APP_DATA_DIR || "data");
+}
+
 export interface AppOptions {
   /** Defaults to APP_CONFIG, then config/connections.yaml. */
   configFile?: string;
@@ -85,7 +90,7 @@ export class App {
       adapters: Object.keys(options.adapters ?? {}),
     });
     this.adapters = defaultAdapters(options.adapters);
-    const dataDir = options.dataDir ?? path.resolve(ROOT, this.env.APP_DATA_DIR || "data");
+    const dataDir = options.dataDir ?? resolveDataDir(this.env);
     this.ledger = new UsageLedger(
       dataDir === ":memory:" ? dataDir : path.join(dataDir, "usage.db"),
     );

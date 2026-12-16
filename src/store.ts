@@ -33,10 +33,7 @@ export class Store {
     const data = this.data;
     change(data);
     if (!this.file) return;
-    mkdirSync(path.dirname(this.file), { recursive: true });
-    const temp = `${this.file}.${process.pid}.tmp`;
-    writeFileSync(temp, JSON.stringify(data, null, 2));
-    renameSync(temp, this.file);
+    writeJsonAtomic(this.file, data);
   }
 
   get profile(): Profile | null {
@@ -88,17 +85,32 @@ export class Store {
 }
 
 function load(file: string): Data {
+  return readJsonFile(file, empty, (raw) => ({ ...empty(), ...raw, version: 1 }));
+}
+
+export function readJsonFile<T>(
+  file: string,
+  fallback: () => T,
+  merge?: (parsed: Partial<T>) => T,
+): T {
   let text: string;
   try {
     text = readFileSync(file, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty();
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return fallback();
     throw error;
   }
   try {
-    const data = JSON.parse(text) as Partial<Data>;
-    return { ...empty(), ...data, version: 1 };
+    const parsed = JSON.parse(text) as Partial<T>;
+    return merge ? merge(parsed) : ({ ...fallback(), ...parsed } as T);
   } catch {
     throw new Error(`${file} is not valid JSON. Fix or move it, then start again.`);
   }
+}
+
+export function writeJsonAtomic(file: string, data: unknown): void {
+  mkdirSync(path.dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.tmp`;
+  writeFileSync(temp, JSON.stringify(data, null, 2));
+  renameSync(temp, file);
 }
