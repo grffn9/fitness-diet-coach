@@ -68,6 +68,24 @@ A crontab line for 8 pm every night:
 0 20 * * * cd /path/to/fitness-diet-coach && npm run plan >> data/plan.log 2>&1
 ```
 
+### Container (Docker)
+
+Run the multi-user web UI in a container with persistent data:
+
+```bash
+cp .env.example .env   # add any API keys you use; PORT is optional (default 4317)
+docker compose up -d --build
+```
+
+The container runs `src/main.ts` directly on Node 24+, binds `0.0.0.0` behind session auth, and sets `APP_DATA_DIR=/data` backed by the `coach_data` volume so registered users, profiles, plans, check-ins and `usage.db` persist across restarts. Check container health with `docker compose ps` (uses `GET /health`).
+
+Or build and run with `docker` directly:
+
+```bash
+docker build -t fitness-diet-coach .
+docker run -d --name fitness-diet-coach -p 4317:4317 -v coach_data:/data --env-file .env fitness-diet-coach
+```
+
 ### Your data
 
 Everything lives in `data/coach.json` (gitignored), or in the folder `APP_DATA_DIR` names. That covers the profile, medical notes, plans and check-ins. Nothing leaves your machine except the prompts sent to your own model accounts, and the server answers only on 127.0.0.1. The history window (2–6 weeks, 3 by default) sets how far back the agents look.
