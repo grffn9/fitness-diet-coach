@@ -3,9 +3,15 @@ import http from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import type { Asker } from "./agents.ts";
-import type { App } from "./app.ts";
+import { ImageBackendUnavailableError, type App } from "./app.ts";
 import { AuthError, type AuthStore } from "./auth.ts";
-import { dailyTargets, weightTrend } from "./nutrition.ts";
+import {
+  computeDiningContext,
+  parseDiningRequest,
+  recommendDining,
+  TripRequiredError,
+} from "./dining.ts";
+import { dailyTargets, mealDrinks, weightTrend } from "./nutrition.ts";
 import { planDue, Planner, targetDate } from "./planner.ts";
 import { parseCheckIn, parseProfile, ValidationError } from "./profile.ts";
 import { buildShoppingList, DEFAULT_SHOPPING_DAYS, MAX_SHOPPING_DAYS } from "./shopping.ts";
@@ -22,6 +28,7 @@ import {
 } from "./training.ts";
 
 const MAX_BODY_BYTES = 256 * 1024;
+const MAX_DINING_BODY_BYTES = 8 * 1024 * 1024;
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const SESSION_COOKIE = "fdc_session";
 export const DEFAULT_MOBILE_ORIGINS = [
@@ -159,7 +166,7 @@ function sessionCookieHeader(token: string, maxAgeSeconds: number): string {
   return `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`;
 }
 
-async function readJson(req: IncomingMessage): Promise<unknown> {
+async function readJson(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<unknown> {
   if (!req.headers["content-type"]?.toLowerCase().startsWith("application/json")) {
     throw new HttpError(415, "Content-Type must be application/json");
   }
@@ -167,7 +174,7 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   let size = 0;
   for await (const chunk of req as AsyncIterable<Buffer>) {
     size += chunk.length;
-    if (size > MAX_BODY_BYTES) throw new HttpError(413, "Request is too large");
+    if (size > maxBytes) throw new HttpError(413, "Request is too large");
     chunks.push(chunk);
   }
   try {
@@ -195,7 +202,7 @@ function sendJson(
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 export interface ServerDeps {
-  app: Pick<App, "status">;
+  app: Pick<App, "status"> & Partial<Pick<App, "hasImageBackend">>;
   store?: Store;
   planner?: Planner;
   auth?: AuthStore;
@@ -266,6 +273,49 @@ export function travelState(store: Store, today: string) {
       label: FOOD_SOURCE_INFO[value].label,
       guidance: FOOD_SOURCE_INFO[value].guidance,
     })),
+  };
+}
+
+/** The Going Out to Eat context (remaining macros, drinking limit, active trip, and past records). */
+export function diningState(store: Store, app: ServerDeps["app"], today: string) {
+  const profile = store.profile;
+  const trip = store.activeTrip(today);
+  const imageCapable = app.hasImageBackend ? app.hasImageBackend() : null;
+  if (!profile) {
+    return {
+      records: store.diningRecords.slice().reverse(),
+      trip,
+      imageCapable,
+      targets: null,
+      maxDrinksToday: 0,
+      drinkingNote: "",
+      todayPlanMeals: [],
+    };
+  }
+  const ctx = computeDiningContext(profile, store, {
+    date: today,
+    eaten: {},
+    remainingMacros: null,
+    consumedSlots: [],
+  });
+  const plan = store.plan(today);
+  return {
+    records: store.diningRecords.slice().reverse(),
+    trip,
+    imageCapable,
+    targets: ctx.targets,
+    maxDrinksToday: ctx.maxDrinksToday,
+    drinkingNote: ctx.drinkingNote,
+    todayPlanMeals:
+      plan?.meals.meals.map((m) => ({
+        slot: m.slot,
+        title: m.title,
+        calories: m.calories,
+        proteinG: m.proteinG,
+        carbsG: m.carbsG,
+        fatG: m.fatG,
+        alcoholDrinks: mealDrinks(m),
+      })) ?? [],
   };
 }
 
@@ -536,6 +586,24 @@ export function createServer(deps: ServerDeps): http.Server {
           const plan = await planner.plan(date, (m) => log(m));
           return sendJson(res, 200, plan, cors);
         }
+        case "GET /api/dining": {
+          const { store } = requireUserContext(req);
+          const today = isoDate((deps.now ?? (() => new Date()))());
+          return sendJson(res, 200, diningState(store, deps.app, today), cors);
+        }
+        case "POST /api/dining": {
+          const { store, planner } = requireUserContext(req);
+          if (!store.profile) throw new HttpError(409, "Fill in your profile first");
+          const now = (deps.now ?? (() => new Date()))();
+          const today = isoDate(now);
+          const parsed = parseDiningRequest(await readJson(req, MAX_DINING_BODY_BYTES), today);
+          const asker = deps.asker ?? planner.asker;
+          const record = await recommendDining(asker, store, parsed, {
+            now: () => now,
+            progress: (m) => log(m),
+          });
+          return sendJson(res, 200, record, cors);
+        }
         case "GET /api/models": {
           requireUserContext(req);
           const accounts = await deps.app.status();
@@ -554,6 +622,21 @@ export function createServer(deps: ServerDeps): http.Server {
       }
       if (error instanceof AuthError) {
         return sendJson(res, error.status, { error: error.message }, cors);
+      }
+      if (error instanceof TripRequiredError) {
+        return sendJson(res, error.status, { error: error.message }, cors);
+      }
+      if (error instanceof ImageBackendUnavailableError) {
+        return sendJson(
+          res,
+          422,
+          {
+            error: error.message,
+            code: "MENU_TEXT_REQUIRED",
+            requiresMenuText: true,
+          },
+          cors,
+        );
       }
       const status = error instanceof HttpError ? error.status : 500;
       const message = error instanceof Error ? error.message : String(error);
