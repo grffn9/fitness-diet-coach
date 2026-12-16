@@ -2,14 +2,19 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { CheckIn, DayPlan, Profile } from "./types.ts";
 
-interface Data {
+export interface CoachData {
   version: 1;
   profile: Profile | null;
   plans: Record<string, DayPlan>;
   checkIns: Record<string, CheckIn>;
 }
 
-const empty = (): Data => ({ version: 1, profile: null, plans: {}, checkIns: {} });
+export const emptyCoachData = (): CoachData => ({
+  version: 1,
+  profile: null,
+  plans: {},
+  checkIns: {},
+});
 
 /**
  * The profile, plans and check-ins, kept in one JSON file (data/coach.json by default).
@@ -18,25 +23,22 @@ const empty = (): Data => ({ version: 1, profile: null, plans: {}, checkIns: {} 
  */
 export class Store {
   private readonly file: string | null;
-  private memory = empty();
+  private memory = emptyCoachData();
 
   constructor(dataDir: string) {
     this.file = dataDir === ":memory:" ? null : path.join(dataDir, "coach.json");
-    if (this.file) load(this.file); // Fail now, not on first use, if the file is broken.
+    if (this.file) loadCoachData(this.file); // Fail now, not on first use, if the file is broken.
   }
 
-  private get data(): Data {
-    return this.file ? load(this.file) : this.memory;
+  private get data(): CoachData {
+    return this.file ? loadCoachData(this.file) : this.memory;
   }
 
-  private update(change: (data: Data) => void): void {
+  private update(change: (data: CoachData) => void): void {
     const data = this.data;
     change(data);
     if (!this.file) return;
-    mkdirSync(path.dirname(this.file), { recursive: true });
-    const temp = `${this.file}.${process.pid}.tmp`;
-    writeFileSync(temp, JSON.stringify(data, null, 2));
-    renameSync(temp, this.file);
+    writeJsonAtomic(this.file, data);
   }
 
   get profile(): Profile | null {
@@ -87,18 +89,40 @@ export class Store {
   }
 }
 
-function load(file: string): Data {
+export function loadCoachData(file: string): CoachData {
+  return readJsonFile(file, emptyCoachData, (raw) => ({
+    ...emptyCoachData(),
+    ...raw,
+    profile: raw.profile ?? null,
+    plans: raw.plans ?? {},
+    checkIns: raw.checkIns ?? {},
+    version: 1,
+  }));
+}
+
+export function readJsonFile<T>(
+  file: string,
+  fallback: () => T,
+  merge?: (parsed: Partial<T>) => T,
+): T {
   let text: string;
   try {
     text = readFileSync(file, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty();
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return fallback();
     throw error;
   }
   try {
-    const data = JSON.parse(text) as Partial<Data>;
-    return { ...empty(), ...data, version: 1 };
+    const parsed = JSON.parse(text) as Partial<T>;
+    return merge ? merge(parsed) : ({ ...fallback(), ...parsed } as T);
   } catch {
     throw new Error(`${file} is not valid JSON. Fix or move it, then start again.`);
   }
+}
+
+export function writeJsonAtomic(file: string, data: unknown): void {
+  mkdirSync(path.dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.tmp`;
+  writeFileSync(temp, JSON.stringify(data, null, 2));
+  renameSync(temp, file);
 }
