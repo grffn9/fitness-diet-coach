@@ -32,3 +32,7 @@ Add multi-user support, Docker containerization, expanded coaching inputs, weekl
 - **Sleep & external workouts:** A user can log sleep hours and external workouts (such as playing a sport, with type, duration, and intensity), and subsequent plans update healthiness/readiness state, calorie/macro targets, and training recovery/rotation accordingly.
 - **Mobile & sideloading:** `public/` renders cleanly on mobile viewports with a PWA manifest, and the Capacitor setup builds a valid web bundle, Android SDK project for sideloadable APK output, and iOS Xcode project for local device sideloading.
 - **Checks pass:** `npm test`, `npm run lint`, and `npm run typecheck` pass cleanly using the scripted model.
+
+## Decisions
+
+- **How should #4 Expand user profile with equipment, budget, time, drinking, and OT/PT fields go on? Its build handed the goal back to be refined, and it isn't built again until you answer.** Use textareas for both: Change the food budget notes and OT/PT condition controls in the profile form from single-line inputs to textareas so multi-line values load and save without stripping line breaks. Matches how the other notes fields in the profile UI already behave.
