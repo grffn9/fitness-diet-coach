@@ -1,6 +1,6 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { App, resolveDataDir, ROOT } from "./app.ts";
+import { App, mealPlanLines, resolveDataDir, ROOT } from "./app.ts";
 import type { AccountStatus } from "./app.ts";
 import { collectText } from "./agents.ts";
 import { AuthStore } from "./auth.ts";
@@ -73,11 +73,7 @@ export function formatPlan(plan: DayPlan): string {
     "",
     `## Meals · target ${m.targets.calories} kcal, ${m.targets.proteinG} g protein, ` +
       `${m.targets.carbsG} g carbs, ${m.targets.fatG} g fat`,
-    ...m.meals.flatMap((meal) => [
-      `- ${meal.slot}: ${meal.title} (${meal.calories} kcal, ${meal.proteinG} g protein, ${meal.prepMinutes} min)`,
-      `  ${meal.ingredients.join(", ")}`,
-    ]),
-    ...m.warnings.map((warning) => `! check: ${warning}`),
+    ...mealPlanLines(m),
     m.rationale,
     "",
     `Written by ${plan.models.exercise} (exercise) and ${plan.models.diet} (diet).`,

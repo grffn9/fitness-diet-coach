@@ -556,6 +556,29 @@ details summary {
   font-size: 0.85rem;
   margin-top: 0.3rem;
 }
+.meal-time {
+  font-variant-numeric: tabular-nums;
+}
+.meal-guidance {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0.5rem 0.75rem;
+  margin: 0.5rem 0 0.75rem;
+}
+.meal-guidance.over {
+  border-color: var(--warn);
+}
+.meal-guidance ul {
+  margin: 0.2rem 0 0;
+}
+ol.recipe-steps {
+  margin: 0.4rem 0;
+  padding-left: 1.3rem;
+  font-size: 0.9rem;
+}
+ol.recipe-steps li + li {
+  margin-top: 0.2rem;
+}
 ul.ingredients {
   margin: 0.4rem 0;
   padding-left: 1.1rem;

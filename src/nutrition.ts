@@ -315,9 +315,10 @@ const BUDGET_DAYS: Record<BudgetPeriod, number> = { daily: 1, weekly: 7, monthly
 const money = (n: number) => (Math.round(n * 100) / 100).toFixed(2);
 
 /** The profile's food budget as a daily amount, with how it was worked out. Null when unset. */
-export function dailyFoodBudget(
-  profile: Pick<Profile, "foodBudgetAmount" | "foodBudgetPeriod">,
-): { amount: number | null; note: string } {
+export function dailyFoodBudget(profile: Pick<Profile, "foodBudgetAmount" | "foodBudgetPeriod">): {
+  amount: number | null;
+  note: string;
+} {
   const amount = profile.foodBudgetAmount;
   if (amount === null || amount === undefined || !(amount > 0)) return { amount: null, note: "" };
   const period = profile.foodBudgetPeriod ?? "weekly";

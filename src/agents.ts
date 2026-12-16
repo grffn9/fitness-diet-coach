@@ -424,7 +424,8 @@ export function dietPrompt(profile: Profile, ctx: DietContext): string {
 /** "7:30", "7.30 pm" or "19:30" as "HH:MM", or the trimmed text when it isn't a time. */
 export function normalizeTime(value: unknown): string {
   const text = str(value);
-  const match = /^(\d{1,2})(?:[:.](\d{2}))?\s*([ap])\.?m?\.?$/i.exec(text) ??
+  const match =
+    /^(\d{1,2})(?:[:.](\d{2}))?\s*([ap])\.?m?\.?$/i.exec(text) ??
     /^(\d{1,2})[:.](\d{2})$/.exec(text);
   if (!match) return text;
   let hours = Number(match[1]);
