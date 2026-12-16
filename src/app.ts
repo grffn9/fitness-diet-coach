@@ -77,9 +77,9 @@ export class ImageBackendUnavailableError extends Error {
 }
 
 const TEXT_ONLY_MODEL =
-  /^(?:deepseek-(?!vl)|gpt-3\.5|o1-mini\b|o3-mini\b|text-|codestral|llama-3(?:\.\d)?-\d+b(?!-vision))/i;
-const IMAGE_REJECTION =
-  /cannot read attachments|no backend is available|image[- ]?url|vision|multimodal|image inputs?|attachments?.*not supported|does not support images?|unsupported (?:image|media|content) type|expected (?:a )?string|must be (?:a )?string/i;
+  /^(?:deepseek-(?:chat|reasoner|flash|coder)\b|gpt-3\.5|o1-mini\b|o3-mini\b|text-)/i;
+export const IMAGE_REJECTION =
+  /cannot read attachments|no backend is available|image[- ]?url|vision|multimodal|image inputs?|attachments?.*not supported|does not support (?:images?|attachments?|vision)|unsupported (?:image|media|content)[ _-]?type|content.*expected (?:a )?string|content.*must be (?:a )?string/i;
 
 /** True when a backend is non-CLI and not a known text-only model or endpoint. */
 export function backendAcceptsImages(backend: Backend): boolean {
@@ -204,8 +204,9 @@ export class App {
         attachments.length &&
         error instanceof BackendError &&
         ((attempted === 0 && error.kind === "unavailable") ||
-          error.kind === "bad_request" ||
-          ((error.kind === "unavailable" || error.kind === "refused") &&
+          ((error.kind === "bad_request" ||
+            error.kind === "unavailable" ||
+            error.kind === "refused") &&
             IMAGE_REJECTION.test(error.message)))
       ) {
         throw new ImageBackendUnavailableError();

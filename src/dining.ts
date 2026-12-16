@@ -12,7 +12,7 @@ import {
   type Check,
   type Progress,
 } from "./agents.ts";
-import { ImageBackendUnavailableError } from "./app.ts";
+import { IMAGE_REJECTION, ImageBackendUnavailableError } from "./app.ts";
 import {
   dailyTargets,
   dietRules,
@@ -305,6 +305,7 @@ export function computeDiningContext(
 
 export const DINING_INSTRUCTIONS = `You are a registered-dietitian-level dining coach helping a user order from a restaurant or cafe menu.
 ${SAFETY}
+Recommend ONLY meals and drinks that actually appear on the provided menu (never invent dishes or drinks absent from the menu).
 Every allergy, dietary constraint, diet style, medical condition, and medication interaction is a hard rule: never recommend a dish or drink that breaks one. Avoid the user's dislikes.
 Rank meals (best fit first, rank 1, 2, 3...) and drinks (rank 1, 2, 3...) tailored to the user's remaining daily macros: prioritize hitting remaining protein without exceeding remaining calories, carbs, or fat.
 Include practical ordering modifications (such as sauce or dressing on the side, swap fries for steamed vegetables, no croutons, grilled instead of fried) so the dish fits safely.
@@ -396,32 +397,161 @@ function parseItems(rawList: unknown, category: "meal" | "drink"): DiningRecomme
   return parsed.map((item, i) => ({ ...item, rank: i + 1 }));
 }
 
+const NEGATED_SPAN =
+  /\b(?:no|without|free of|hold|skip|omit|avoid)\s+(?:(?!\b(?:with|topped|served|contains|including)\b)[^,.;:()])+/gi;
+
+const MENU_STOPWORDS = new Set([
+  "and",
+  "the",
+  "with",
+  "for",
+  "from",
+  "over",
+  "under",
+  "served",
+  "topped",
+  "tossed",
+  "dressed",
+  "made",
+  "style",
+  "side",
+  "extra",
+  "only",
+  "your",
+  "choice",
+  "grilled",
+  "steamed",
+  "roasted",
+  "baked",
+  "pan",
+  "seared",
+  "fried",
+  "crispy",
+  "fresh",
+  "classic",
+  "special",
+  "homemade",
+  "organic",
+  "wild",
+  "local",
+  "hot",
+  "cold",
+  "iced",
+  "warm",
+  "plain",
+  "sparkling",
+  "still",
+  "draft",
+  "no",
+  "without",
+  "free",
+  "low",
+  "high",
+  "menu",
+  "drink",
+  "drinks",
+]);
+
+const CONTAINER_WORDS = new Set([
+  "salad",
+  "soup",
+  "bowl",
+  "sandwich",
+  "wrap",
+  "pasta",
+  "taco",
+  "burger",
+  "pizza",
+  "curry",
+  "noodle",
+  "rice",
+  "plate",
+  "platter",
+  "dish",
+  "combo",
+]);
+
+function singularizeWord(w: string): string {
+  return w.length > 3 && /[^s]s$/.test(w) && !/(ss|us)$/.test(w) ? w.slice(0, -1) : w;
+}
+
+function tokenizeMenu(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+    .split(/\s+/)
+    .map(singularizeWord)
+    .filter((w) => w.length >= 3 && !MENU_STOPWORDS.has(w));
+}
+
+/** True when an item's name aligns with dishes/drinks present in the submitted menu text. */
+export function matchesSubmittedMenu(itemName: string, menuText: string): boolean {
+  const menuTokens = new Set(tokenizeMenu(menuText));
+  if (!menuTokens.size) return true;
+  const itemTokens = tokenizeMenu(itemName);
+  if (!itemTokens.length) return false;
+  const specific = itemTokens.filter((t) => !CONTAINER_WORDS.has(t));
+  const containers = itemTokens.filter((t) => CONTAINER_WORDS.has(t));
+  if (containers.length && !containers.some((c) => menuTokens.has(c))) {
+    return false;
+  }
+  if (specific.length) {
+    return specific.some((t) => menuTokens.has(t));
+  }
+  return containers.every((c) => menuTokens.has(c));
+}
+
+function stripNegations(text: string): string {
+  return text.replace(NEGATED_SPAN, " ");
+}
+
 function inspectItemRules(
   item: DiningRecommendationItem,
   profile: Profile,
   maxDrinksToday: number,
   drinkingNote: string,
+  groundMenuText?: string,
 ): { hardReasons: string[]; softWarnings: string[]; problems: string[] } {
   const rules = dietRules(profile);
   const hardReasons = new Set<string>();
   const softWarnings = new Set<string>();
   const problems: string[] = [];
 
-  for (const field of [item.name, ...item.ingredients]) {
-    const lower = field.toLowerCase();
+  const fields: { label: string; text: string }[] = [
+    { label: item.name, text: item.name },
+    ...item.ingredients.map((ing) => ({ label: ing, text: ing })),
+    ...(item.description
+      ? [{ label: item.description, text: stripNegations(item.description) }]
+      : []),
+  ];
+
+  for (const field of fields) {
+    const lower = field.text.toLowerCase();
     const hits = rules.filter((rule) => {
       const cleaned = rule.allow ? lower.replace(rule.allow, " ") : lower;
       return rule.forbid.test(cleaned);
     });
     for (const rule of hits) {
       if (rule.label.startsWith("dislike:")) {
-        softWarnings.add(`${field} (${rule.label})`);
-        problems.push(`breaks the user's rules: '${field}' (${rule.label}). Replace or fix it.`);
+        softWarnings.add(`${field.label} (${rule.label})`);
+        problems.push(
+          `breaks the user's rules: '${field.label}' (${rule.label}). Replace or fix it.`,
+        );
       } else {
         hardReasons.add(rule.label);
-        problems.push(`breaks the user's rules: '${field}' (${rule.label}). Replace or fix it.`);
+        problems.push(
+          `breaks the user's rules: '${field.label}' (${rule.label}). Replace or fix it.`,
+        );
       }
     }
+  }
+
+  if (groundMenuText && !matchesSubmittedMenu(item.name, groundMenuText)) {
+    hardReasons.add("not on submitted menu");
+    problems.push(
+      `"${item.name}" is not on the submitted menu; recommend only dishes and drinks from the menu.`,
+    );
   }
 
   const effectiveAlcohol = Math.max(
@@ -448,12 +578,13 @@ function inspectItemRules(
   };
 }
 
-/** Validates model dining JSON against allergies, diet rules, and drinking limits. */
+/** Validates model dining JSON against allergies, diet rules, drinking limits, and menu text. */
 export function checkDiningRecommendations(
   raw: unknown,
   profile: Profile,
   maxDrinksToday: number,
   drinkingNote: string,
+  groundMenuText?: string,
 ): Check<DiningRecommendation> {
   const o = obj(raw);
   const meals = parseItems(o.meals, "meal");
@@ -465,7 +596,7 @@ export function checkDiningRecommendations(
   }
 
   for (const item of [...meals, ...drinks]) {
-    const inspected = inspectItemRules(item, profile, maxDrinksToday, drinkingNote);
+    const inspected = inspectItemRules(item, profile, maxDrinksToday, drinkingNote, groundMenuText);
     item.warnings = [...new Set([...inspected.hardReasons, ...inspected.softWarnings])];
     problems.push(...inspected.problems);
   }
@@ -477,18 +608,25 @@ export function checkDiningRecommendations(
   };
 }
 
-/** Drops any item with hard dietary, allergy, or alcohol-limit violations and re-ranks safe picks. */
+/** Drops any item with hard dietary, allergy, alcohol-limit, or ungrounded violations and re-ranks safe picks. */
 function excludeHardViolations(
   rec: DiningRecommendation,
   profile: Profile,
   maxDrinksToday: number,
   drinkingNote: string,
+  groundMenuText?: string,
 ): DiningRecommendation {
   const excludedWarnings: string[] = [];
   const filterCategory = (items: DiningRecommendationItem[]): DiningRecommendationItem[] => {
     const kept: DiningRecommendationItem[] = [];
     for (const item of items) {
-      const inspected = inspectItemRules(item, profile, maxDrinksToday, drinkingNote);
+      const inspected = inspectItemRules(
+        item,
+        profile,
+        maxDrinksToday,
+        drinkingNote,
+        groundMenuText,
+      );
       if (inspected.hardReasons.length) {
         excludedWarnings.push(
           `Excluded ${item.category} "${item.name}" (${inspected.hardReasons.join(", ")})`,
@@ -514,17 +652,13 @@ function excludeHardViolations(
 function isImageUnavailableError(error: unknown): boolean {
   if (error instanceof ImageBackendUnavailableError) return true;
   if (error instanceof BackendError) {
-    if (error.kind === "bad_request") return true;
-    if (error.kind === "unavailable" || error.kind === "refused") {
-      return /cannot read attachments|no backend is available|image|vision|multimodal|attachment|cli/i.test(
-        error.message,
-      );
+    if (error.kind === "bad_request" || error.kind === "unavailable" || error.kind === "refused") {
+      return IMAGE_REJECTION.test(error.message);
     }
+    return false;
   }
   if (error instanceof Error) {
-    return /cannot read attachments|no image-capable|no non-cli|paste.*menu text|does not support images?|image[- ]?url/i.test(
-      error.message,
-    );
+    return IMAGE_REJECTION.test(error.message);
   }
   return false;
 }
@@ -559,6 +693,7 @@ export async function recommendDining(
   const ctx = computeDiningContext(profile, store, req);
   const prompt = diningPrompt(profile, req, ctx, trip);
   const attachments: Attachment[] = req.menuImage ? [req.menuImage] : [];
+  const groundMenuText = !attachments.length && req.menuText ? req.menuText : undefined;
   const progress = options.progress ?? (() => {});
 
   let result: { value: DiningRecommendation; problems: string[]; model: string };
@@ -571,7 +706,14 @@ export async function recommendDining(
         task: "dining-menu",
         ...(attachments.length ? { attachments } : {}),
       },
-      (raw) => checkDiningRecommendations(raw, profile, ctx.maxDrinksToday, ctx.drinkingNote),
+      (raw) =>
+        checkDiningRecommendations(
+          raw,
+          profile,
+          ctx.maxDrinksToday,
+          ctx.drinkingNote,
+          groundMenuText,
+        ),
       (m) => progress(`dining agent: ${m}`),
     );
   } catch (error) {
@@ -586,6 +728,7 @@ export async function recommendDining(
     profile,
     ctx.maxDrinksToday,
     ctx.drinkingNote,
+    groundMenuText,
   );
 
   const record: DiningRecord = {

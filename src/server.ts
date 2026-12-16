@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import http from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
+import { BackendError } from "model-backends";
 import type { Asker } from "./agents.ts";
 import { ImageBackendUnavailableError, type App } from "./app.ts";
 import { AuthError, type AuthStore } from "./auth.ts";
@@ -637,6 +638,9 @@ export function createServer(deps: ServerDeps): http.Server {
           },
           cors,
         );
+      }
+      if (error instanceof BackendError && error.kind === "bad_request") {
+        return sendJson(res, 400, { error: error.message }, cors);
       }
       const status = error instanceof HttpError ? error.status : 500;
       const message = error instanceof Error ? error.message : String(error);
