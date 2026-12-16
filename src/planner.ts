@@ -1,6 +1,12 @@
 import { runDietAgent, runExerciseAgent } from "./agents.ts";
 import type { Asker, Progress } from "./agents.ts";
-import { dailyTargets, mealDrinks, mealLimits, weightTrend } from "./nutrition.ts";
+import {
+  dailyTargets,
+  MEAL_COOLDOWN_DAYS,
+  mealDrinks,
+  mealLimits,
+  weightTrend,
+} from "./nutrition.ts";
 import type { Store } from "./store.ts";
 import {
   addDays,
@@ -69,6 +75,8 @@ export class Planner {
     const yesterday = addDays(date, -1);
     const checkIns = this.store.checkIns(from, yesterday);
     const plans = this.store.plans(from, yesterday);
+    // Per-user main meals and sessions across the cooldown window (and the whole history window).
+    const history = this.store.history(date, Math.max(profile.historyDays, MEAL_COOLDOWN_DAYS));
 
     const medical = medicalFlags(profile);
     const flags = [...medical, ...recoveryFlags(checkIns, yesterday)];
@@ -116,7 +124,18 @@ export class Planner {
       runExerciseAgent(
         this.app,
         profile,
-        { date, weekday, trainingDay, split, sessionType, flags, recent, equipment, guardrails },
+        {
+          date,
+          weekday,
+          trainingDay,
+          split,
+          sessionType,
+          flags,
+          recent,
+          equipment,
+          guardrails,
+          history,
+        },
         progress,
       ),
       runDietAgent(
@@ -131,6 +150,7 @@ export class Planner {
           weightKgPerWeek: trend.kgPerWeek,
           recent: recent.slice(-7),
           limits,
+          history,
         },
         progress,
       ),

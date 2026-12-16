@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
+import type { DayPlan } from "../src/types.ts";
 import { Store } from "../src/store.ts";
 import { profile } from "./helpers.ts";
 
@@ -119,4 +120,36 @@ test("expanded profile fields persist and legacy profiles get defaults", () => {
     recommendedExercises: "",
     clinicianRestrictions: "",
   });
+});
+
+test("history returns the main meals and workouts of the days before a date", async () => {
+  const { meals: mealsHelper, profile, WORKOUT } = await import("./helpers.ts");
+  const { dailyTargets } = await import("../src/nutrition.ts");
+  const store = new Store(":memory:");
+  const targets = dailyTargets(profile(), [], { trainingDay: true });
+  const food = mealsHelper(targets.calories, targets.proteinG);
+  food.meals.push({ ...food.meals[0]!, slot: "Snack", title: "Apple" });
+  const plan = (date: string, rest: boolean) => ({
+    date,
+    createdAt: "",
+    split: { id: "ppl", label: "", rotation: [], why: "" },
+    flags: [],
+    workout: { ...WORKOUT, rest, exercises: rest ? [] : WORKOUT.exercises },
+    meals: { ...food, targets, warnings: [] },
+    models: { exercise: "x", diet: "y" },
+  });
+  for (const [d, r] of [
+    ["2026-11-20", false],
+    ["2026-11-27", false],
+    ["2026-11-28", true],
+  ] as const)
+    store.savePlan(plan(d, r) as unknown as DayPlan);
+  const history = store.history("2026-11-30", 3);
+  assert.deepEqual(
+    history.map((h) => h.date),
+    ["2026-11-27", "2026-11-28"],
+  );
+  assert.deepEqual(history[0]?.mainMeals, ["Breakfast bowl", "Lunch bowl", "Dinner bowl"]);
+  assert.equal(history[0]?.workout?.exercises[0], "Bench press");
+  assert.equal(history[1]?.workout, null);
 });

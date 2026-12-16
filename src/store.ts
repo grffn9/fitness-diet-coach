@@ -1,7 +1,8 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { withProfileDefaults } from "./profile.ts";
-import type { CheckIn, DayPlan, Profile } from "./types.ts";
+import { addDays } from "./training.ts";
+import type { CheckIn, DayPlan, HistoryDay, Profile } from "./types.ts";
 
 export interface CoachData {
   version: 1;
@@ -67,6 +68,25 @@ export class Store {
     return Object.values(this.data.plans)
       .filter((p) => p.date >= from && p.date <= to)
       .sort((a, b) => a.date.localeCompare(b.date));
+  }
+
+  /**
+   * The main meals and workouts of the `days` days before `date`, oldest first. Only days that
+   * have a plan appear. Each store holds one user's data, so the history is per user.
+   */
+  history(date: string, days: number): HistoryDay[] {
+    return this.plans(addDays(date, -days), addDays(date, -1)).map((p) => ({
+      date: p.date,
+      mainMeals: p.meals.meals.filter((m) => !/snack/i.test(m.slot)).map((m) => m.title),
+      workout:
+        p.workout.rest || !p.workout.exercises.length
+          ? null
+          : {
+              title: p.workout.title,
+              sessionType: p.workout.sessionType,
+              exercises: p.workout.exercises.map((e) => e.name),
+            },
+    }));
   }
 
   saveCheckIn(checkIn: CheckIn): CheckIn {
