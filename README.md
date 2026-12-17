@@ -1,11 +1,16 @@
 # fitness-diet-coach
 
-A local exercise and diet coach. Every evening it plans tomorrow, or every morning it plans today: a workout from an **exercise agent** and a day of meals from a **diet agent**. Both read your profile and the last few weeks of check-ins, so each plan follows from what you actually did.
+[![CI](https://github.com/grffn9/fitness-diet-coach/actions/workflows/ci.yml/badge.svg)](https://github.com/grffn9/fitness-diet-coach/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+A self-hosted exercise and diet coach for you and the people you invite, each with their own account and private data. Every evening it plans tomorrow, or every morning it plans today: a workout from an **exercise agent** and a day of meals from a **diet agent**. Both read your profile and the last few weeks of check-ins, so each plan follows from what you actually did.
 
 - **Profile page first.** Age, height, weight, goals, training days, equipment, medical conditions, injuries, medications, pasted medical records, diet style, constraints (gluten-free, dairy-free, halal and more), allergies, dislikes, favorite meals and when to plan.
 - **Exercise agent.** Picks the training split (full body, upper/lower, push/pull/legs, PPL + upper/lower, PPL ×2, or full body + conditioning) from your days, experience, goal and medical flags. It rotates sessions, so a skipped leg day comes back, and progresses from logged loads and RPE. It also turns conditions and injuries into hard rules (knee, shoulder, back, high blood pressure, heart, pregnancy and others). A condition that needs a clinician's go-ahead holds you to moderate full-body sessions until you mark yourself cleared.
 - **Diet agent.** Calorie and macro targets come from Mifflin-St Jeor and your goal, adjusted for training or rest day and for your weight trend: a stalled cut drops 150 kcal, and losing too fast adds it back. The app checks every ingredient against your constraints, allergies and dislikes. If a meal breaks one, the agent is asked again, and anything still left is flagged on the dashboard.
 - **Dashboard.** Today's and tomorrow's plan, macro bars, a daily check-in (workout done, RPE, soreness, pain, weight, meal adherence, sleep, energy and external workouts), readiness, a weight chart and recent history.
+- **Around the plan.** A weekly shopping list from seven days of meals, a travel mode that plans around the equipment and food you will have on a trip without touching your home settings, and menu picks when you eat out, from pasted menu text or a photo.
+- **Anywhere.** Runs on your computer, in Docker, or on your phone as an installable web app or a sideloaded Android or iOS build.
 
 It is built on [agent-app-template](https://github.com/grffn9/agent-app-template), so plans run on whatever AI you already pay for through [model-backends](https://github.com/grffn9/model-backends). That can be a subscription CLI (Claude Code, Copilot, Codex, Antigravity), an API key, or an OpenAI-compatible host. Each request falls back to the next account on a limit or outage.
 
@@ -31,7 +36,7 @@ npm start -- status
 npm start
 ```
 
-Open http://localhost:4317, fill in the profile and save. The dashboard opens and builds the first plan. While the server runs, it builds the next plan at your plan time:
+Open http://localhost:4317, create an account, fill in the profile and save. The dashboard opens and builds the first plan. While the server runs, it builds the next plan at your plan time:
 
 - **Evening mode** at 20:00 plans tomorrow.
 - **Morning mode** at 06:30 plans today.
@@ -41,7 +46,8 @@ If the server was off at plan time, it catches up when it starts. Check in at th
 To plan without the server running, for example from cron or launchd:
 
 ```bash
-npm run plan                    # the next scheduled day
+npm run plan                    # the next scheduled day, for every account with a profile
+npm run plan -- --user sam      # one account
 npm run plan -- --today --force # rebuild today's plan
 ```
 
@@ -136,12 +142,7 @@ npx cap open ios
 
 In Xcode, open the **App** target's **Signing & Capabilities** tab, select your personal Apple Developer team, choose your connected iPhone or iPad (or Simulator), and click **Run** to sideload locally.
 
-Added Capacitor devDependencies (excluded from production Docker images via `npm ci --omit=dev`):
-
-- `@capacitor/core`: Core Capacitor native WebView bridge runtime used by the Android and iOS apps.
-- `@capacitor/cli`: CLI used by `npm run mobile:sync` to copy `public/` and update native projects.
-- `@capacitor/android`: Android platform template and Gradle library for building sideloadable debug APKs.
-- `@capacitor/ios`: iOS platform template and Swift Package Manager integration for Xcode sideloading.
+The Capacitor packages are dev dependencies, so the Docker image (`npm ci --omit=dev`) doesn't include them.
 
 ### Weekly shopping list
 
@@ -151,9 +152,13 @@ The dashboard's "Weekly shopping list" card sums every ingredient in seven days 
 
 The dashboard's "Travel mode" card starts a trip with a location, length in days, the equipment you'll have and where most of your food will come from (restaurants, convenience stores, a grocery store with no kitchen, a kitchenette or a full kitchen). While the trip is on, workouts use only the travel equipment and meals come from that food source with its cooking limit. Allergies, diet rules, injuries, OT/PT routines and clinician restrictions still apply. The trip is stored next to your profile, not in it, so your home settings never change. Ending the trip, or reaching its last day, switches plans back to the home settings and drops travel plans already made for later days so they are rebuilt. API: `GET /api/travel`, `POST /api/travel` (`{location, durationDays, equipment, equipmentNotes, primaryFoodSource, foodNotes}`), `POST /api/travel/end` (or `DELETE /api/travel`), `POST /api/travel/plan` (`{date}`). `POST /api/plan` also builds trip plans while a trip is on.
 
+### Going out to eat
+
+The "Going out to eat" card (also linked from Travel mode) takes a pasted menu or a photo of one and ranks what to order and drink against your allergies, diet rules, drinking preferences and what's left of the day's calories and macros. Photos need an image-capable backend such as an API key; CLI backends are skipped for photos, and with no image-capable backend the card asks you to paste the menu text instead.
+
 ### Your data
 
-Everything lives in `data/coach.json` (gitignored), or in the folder `APP_DATA_DIR` names. That covers the profile, medical notes, plans, check-ins and shopping lists. Nothing leaves your machine except the prompts sent to your own model accounts, and the server answers only on 127.0.0.1. The history window (2–6 weeks, 3 by default) sets how far back the agents look.
+Everything lives in `data/` (gitignored), or in the folder `APP_DATA_DIR` names: accounts in `auth.json`, and each account's profile, medical notes, plans, check-ins, shopping lists, trips and meals out in `users/<id>/coach.json`. No account can read another's. Nothing leaves your machine except the prompts sent to your own model accounts. The server answers only on 127.0.0.1 unless you set `HOST` (LAN or Docker), and every API request needs a signed-in session either way. The history window (2–6 weeks, 3 by default) sets how far back the agents look.
 
 ## How a plan is built
 
@@ -164,6 +169,12 @@ Everything lives in `data/coach.json` (gitignored), or in the folder `APP_DATA_D
 
 Log sleep and any outside activities under **Check in for today**. Each activity takes a type, duration in minutes, and low, moderate, or high intensity. Saving updates the readiness estimate immediately. Use **Rebuild** on an existing plan to apply the latest check-in. API: `POST /api/checkin` (`{date, sleepHours, externalWorkouts: [{type, durationMinutes, intensity}]}`; a supplied list replaces that day's list) and `GET /api/readiness?date=` (readiness, the session the planner would pick, and that day's calorie and macro targets). Both need a signed-in session in LAN mode and only see your own logs.
 
+## How it was built
+
+Most of this code was written by AI coding agents (Claude Code, and agents dispatched by [model-switchboard](https://github.com/grffn9/model-switchboard)) working from GitHub issues. Each issue states the change and its acceptance criteria, and each change landed as a pull request that CI checked. The rules every agent follows are in [AGENTS.md](AGENTS.md).
+
+Multi-user accounts, Docker, the mobile builds, travel, dining and shopping lists came from [CHARTER.md](CHARTER.md), a one-page spec of what to build and what not to. The end-to-end checks in `acceptance/` were written from it before that work started, and every feature had to pass them.
+
 ## Develop
 
 ```bash
@@ -173,3 +184,9 @@ npm run typecheck
 ```
 
 Tests use a scripted model, so they need no account. To update the connection layer, bump the `model-backends` tag in `package.json` and run `npm install`. The committed `.npmrc` sets `allow-git=root`, because npm 12 refuses git dependencies by default.
+
+End-to-end checks from the charter: `node --test "acceptance/**/*.test.ts"`.
+
+## License
+
+[MIT](LICENSE)
