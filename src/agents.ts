@@ -1,16 +1,38 @@
 import type { ChatMessage, RunEvent } from "model-backends";
 import type { AskOptions } from "./app.ts";
-import { checkMeals } from "./nutrition.ts";
-import { FLAG_RULES } from "./training.ts";
+import {
+  checkMealCooldown,
+  checkMealLimits,
+  checkMeals,
+  MEAL_COOLDOWN_DAYS,
+  mealGuidance,
+  mealLimits,
+  minutesOfDay,
+} from "./nutrition.ts";
+import { dietTravelPrompt, exerciseTravelPrompt } from "./travel.ts";
+import {
+  availableEquipment,
+  checkWorkoutRotation,
+  checkWorkoutSafety,
+  FLAG_RULES,
+  needsClearance,
+  workoutGuardrails,
+  type EquipmentContext,
+  type WorkoutGuardrails,
+} from "./training.ts";
 import type {
   CheckIn,
   DayPlan,
   ExerciseItem,
+  HistoryDay,
   Meal,
+  MealLimits,
   MealPlan,
   Profile,
+  Readiness,
   Split,
   Targets,
+  Trip,
   WorkoutPlan,
 } from "./types.ts";
 
@@ -21,7 +43,7 @@ export interface Asker {
 
 export type Progress = (message: string) => void;
 
-type Check<T> = { value: T; problems: string[] } | { value: null; problems: string[] };
+export type Check<T> = { value: T; problems: string[] } | { value: null; problems: string[] };
 
 /** Runs a prompt and returns the full answer text and the model that wrote it. */
 export async function collectText(
@@ -57,7 +79,7 @@ export function extractJson(text: string): unknown {
  * Asks for JSON and checks it. On a parse failure or problems, asks once more with the
  * problems listed. Returns the last valid value with any problems that remain.
  */
-async function askChecked<T>(
+export async function askChecked<T>(
   app: Asker,
   prompt: string,
   options: AskOptions,
@@ -100,24 +122,26 @@ async function askChecked<T>(
   throw new Error(`The model did not return a usable plan: ${lastError}`);
 }
 
-const str = (v: unknown, fallback = ""): string =>
+export const str = (v: unknown, fallback = ""): string =>
   typeof v === "string" ? v.trim() : typeof v === "number" ? String(v) : fallback;
-const num = (v: unknown, fallback = 0): number => {
+export const num = (v: unknown, fallback = 0): number => {
   const n = typeof v === "string" ? Number.parseFloat(v) : v;
   return typeof n === "number" && Number.isFinite(n) ? n : fallback;
 };
-const strings = (v: unknown): string[] =>
+export const strings = (v: unknown): string[] =>
   Array.isArray(v) ? v.map((x) => str(x)).filter(Boolean) : [];
-const obj = (v: unknown): Record<string, unknown> =>
+export const obj = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 
-const SAFETY = `You are not a doctor. Never diagnose or change medications. Treat every listed medical rule as a hard limit, and when something in the medical notes is unclear, choose the safer option and say so in cautions.`;
+export const SAFETY = `You are not a doctor. Never diagnose or change medications. Treat every listed medical rule as a hard limit, and when something in the medical notes is unclear, choose the safer option and say so in cautions.`;
 
 export const EXERCISE_INSTRUCTIONS = `You are an expert strength and conditioning coach writing one day's training session.
 ${SAFETY}
-Use the split and session type you are given; do not switch splits. Fit the session to the time and equipment available.
-Progress from the recent history: where a session went well (done, RPE 8 or below, no pain), add a little load or a rep; where it was hard, painful or skipped, hold or reduce. Mention loads from the notes when you have them.
-On a rest day, give a short recovery routine (walking, mobility, stretching) and no lifting.
+Use the split and session type you are given; do not switch splits. Never repeat the previous session's exact exercise list; vary exercises or variations. Fit the entire session (warm-up, exercises, cool-down) within the available workout time and only use equipment available at the user's training location.
+If the user has an active OT/PT routine, incorporate their recommended OT/PT exercises into the session and strictly obey all clinician restrictions and injury rules.
+Enforce safety guardrails: respect clinician-clearance holds (keep RPE 6 or below, no high-impact or heavy axial lifts), respect deloads (reduce sets and keep RPE 7 or below), and keep progression bounded (small increments only when recent sessions went well; hold or reduce after pain, high RPE, or skipped sessions). Mention loads from the notes when you have them.
+When the prompt has a travel section, the user is away from home: use only the travel equipment it lists, suited to a hotel room, hotel gym or park, and still obey every medical, injury and OT/PT rule.
+On a rest day, give a short recovery routine (walking, mobility, stretching, and any gentle OT/PT work if enrolled) and no lifting.
 Reply with one JSON object only, no prose, in this shape:
 {"title": string, "sessionType": string, "rest": boolean, "durationMinutes": number,
  "warmup": [string], "exercises": [{"name": string, "sets": number, "reps": string, "rest": string, "intensity": string, "notes": string}],
@@ -127,12 +151,17 @@ Reply with one JSON object only, no prose, in this shape:
 export const DIET_INSTRUCTIONS = `You are a registered-dietitian-level meal planner writing one day of meals.
 ${SAFETY}
 Every constraint, allergy and diet style is a hard rule: never include an ingredient that breaks one, including hidden sources (soy sauce has wheat, pesto has nuts, many broths have gluten). Avoid the dislikes.
-Hit the calorie and protein targets within about 5%, and carbs and fat within about 10%. Lean on the favorite meals and cuisines, keep prep inside the cooking time, and don't repeat meals from the last few days.
+Hit the calorie and protein targets within about 5%, and carbs and fat within about 10%. Lean on the favorite meals and cuisines, but never repeat an identical main meal (anything but a snack) from the last 3 days.
+The limits are hard rules too: keep the day's total prep time inside cookingMinutesPerDay (batch-cook or use no-cook meals when time is short), make each meal quick enough to eat within eatingMinutesPerMeal, and keep the day's ingredient cost inside foodBudgetPerDay when one is given, choosing cheaper staples (oats, rice, beans, lentils, eggs, frozen vegetables, seasonal produce) when the budget is tight.
+Respect the drinking limit: with maxAlcoholicDrinksToday at 0, use no alcohol anywhere, including cooking wine, beer batter or mirin; otherwise include at most that many standard drinks, only if they fit the day, and count their calories in that meal.
+Give each meal a suggested eating time ("HH:MM", 24-hour) spread sensibly through the day, at least the eating time apart; on a training day put a carb-rich meal or snack 1-3 hours before training and a protein-rich meal soon after.
+Give a step-by-step recipe for every meal that takes more than 5 minutes to make: short, numbered-in-order steps with heat, times and amounts. A no-prep meal can have an empty recipe.
+When the prompt has a travel section, plan meals the user can actually get from its primary food source where they are (for example ordered restaurant dishes or convenience-store items when there is no kitchen), list each dish's main ingredients, and still obey every allergy, constraint and diet rule.
 Name ingredients plainly with amounts, such as "150 g chicken breast" or "1 cup cooked brown rice". Use the qualified name for a safe swap, such as "gluten-free pasta" or "oat milk".
 Reply with one JSON object only, no prose, in this shape:
-{"meals": [{"slot": string, "title": string, "ingredients": [string], "instructions": string, "prepMinutes": number, "calories": number, "proteinG": number, "carbsG": number, "fatG": number}],
+{"meals": [{"slot": string, "suggestedTime": "HH:MM", "title": string, "ingredients": [string], "instructions": string, "recipe": [string], "prepMinutes": number, "eatingMinutes": number, "estimatedCost": number, "drink": string, "alcoholDrinks": number, "calories": number, "proteinG": number, "carbsG": number, "fatG": number}],
  "hydration": string, "groceryList": [string], "rationale": string}
-"slot" is Breakfast, Lunch, Dinner or Snack. "rationale" is two or three sentences.`;
+"slot" is Breakfast, Lunch, Dinner or Snack. "instructions" is a one-line summary; "recipe" holds the steps. "estimatedCost" is the meal's ingredient cost in the user's budget currency. "drink" is what to drink with the meal. "alcoholDrinks" counts standard alcoholic drinks in the meal, usually 0. "rationale" is two or three sentences.`;
 
 export interface ExerciseContext {
   date: string;
@@ -142,10 +171,22 @@ export interface ExerciseContext {
   sessionType: string;
   flags: string[];
   recent: { date: string; plan?: DayPlan; checkIn?: CheckIn }[];
+  equipment?: EquipmentContext;
+  guardrails?: WorkoutGuardrails;
+  readiness?: Readiness;
+  recovery?: "reduced" | "recovery";
+  rotationNote?: string | null;
+  /** Earlier days' sessions, oldest first, for the back-to-back variety check. */
+  history?: HistoryDay[];
+  /** The active trip, when planning in Travel mode. */
+  trip?: Trip;
 }
 
 /** The profile fields and history the exercise agent needs, as a prompt. */
 export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
+  const equip = ctx.equipment ?? availableEquipment(profile);
+  const guardrails =
+    ctx.guardrails ?? workoutGuardrails(profile, ctx.flags, ctx.recent, ctx.recovery);
   const rules = ctx.flags.flatMap((flag) => {
     const key = flag.split(":")[0] ?? flag;
     return FLAG_RULES[key] ? [FLAG_RULES[key]] : flag.includes(":") ? [flag] : [];
@@ -188,7 +229,16 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
         targetWeightKg: profile.targetWeightKg,
         goalNotes: profile.goalNotes,
         experience: profile.experience,
-        equipment: profile.equipment,
+        trainingLocation: ctx.trip ? `travelling in ${ctx.trip.location}` : equip.location,
+        equipment: equip.tier,
+        homeEquipment: profile.homeEquipment,
+        gymEquipment: profile.gymEquipment,
+        availableEquipment: {
+          location: equip.location,
+          tier: equip.tier,
+          notes: equip.notes,
+          unavailable: [...equip.disallowed],
+        },
         sessionMinutes: profile.sessionMinutes,
         trainingDaysPerWeek: profile.trainingDays.length,
       },
@@ -198,16 +248,43 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
         medications: profile.medications,
         records: profile.medicalNotes.slice(0, 8000),
         clearedByDoctor: profile.doctorCleared,
+        needsClearance: needsClearance(profile, ctx.flags),
+        otPt: profile.otPt,
         hardRules: rules,
       },
+      guardrails: {
+        clearanceHold: guardrails.clearanceHold,
+        deload: guardrails.deload,
+        holdOrReduce: guardrails.holdOrReduce,
+        maxRpe: guardrails.maxRpe,
+        maxSetsPerExercise: guardrails.maxSetsPerExercise,
+        maxTotalSets: guardrails.maxTotalSets,
+        rules: guardrails.rules,
+      },
+      ...(ctx.readiness ? { readiness: ctx.readiness, rotationNote: ctx.rotationNote } : {}),
+      ...(ctx.trip ? { travel: exerciseTravelPrompt(ctx.trip) } : {}),
       recentHistory: history,
+      avoidRepeating: ctx.history
+        ?.filter((d) => d.workout)
+        .map((d) => ({ date: d.date, session: d.workout?.title, exercises: d.workout?.exercises })),
     },
     null,
     2,
   );
 }
 
-export function checkWorkout(raw: unknown, ctx: { trainingDay: boolean }): Check<WorkoutPlan> {
+export function checkWorkout(
+  raw: unknown,
+  ctx: {
+    trainingDay: boolean;
+    profile?: Profile;
+    flags?: string[];
+    recent?: { date: string; plan?: DayPlan; checkIn?: CheckIn }[];
+    recovery?: "reduced" | "recovery";
+    date?: string;
+    history?: HistoryDay[];
+  },
+): Check<WorkoutPlan> {
   const o = obj(raw);
   const exercises: ExerciseItem[] = (Array.isArray(o.exercises) ? o.exercises : []).flatMap((e) => {
     const x = obj(e);
@@ -238,6 +315,19 @@ export function checkWorkout(raw: unknown, ctx: { trainingDay: boolean }): Check
   const problems: string[] = [];
   if (ctx.trainingDay && exercises.length === 0) problems.push("exercises is empty");
   if (!plan.rationale) problems.push("rationale is missing");
+  if (ctx.profile) {
+    problems.push(
+      ...checkWorkoutSafety(ctx.profile, plan, {
+        trainingDay: ctx.trainingDay,
+        flags: ctx.flags ?? [],
+        recent: ctx.recent ?? [],
+        recovery: ctx.recovery,
+      }),
+    );
+  }
+  if (ctx.date && ctx.history) {
+    problems.push(...checkWorkoutRotation(plan, ctx.history, ctx.date));
+  }
   return { value: plan, problems };
 }
 
@@ -247,17 +337,31 @@ export async function runExerciseAgent(
   ctx: ExerciseContext,
   progress: Progress = () => {},
 ): Promise<{ workout: WorkoutPlan; model: string }> {
-  const { value, model } = await askChecked(
+  const { value, problems, model } = await askChecked(
     app,
     exercisePrompt(profile, ctx),
     { instructions: EXERCISE_INSTRUCTIONS, task: "exercise-plan" },
     (raw) => {
-      const result = checkWorkout(raw, ctx);
-      if (result.value && ctx.trainingDay) result.value.sessionType = ctx.sessionType;
+      const result = checkWorkout(raw, {
+        trainingDay: ctx.trainingDay,
+        profile,
+        flags: ctx.flags,
+        recent: ctx.recent,
+        recovery: ctx.recovery,
+        date: ctx.date,
+        history: ctx.history,
+      });
+      if (result.value) result.value.sessionType = ctx.trainingDay ? ctx.sessionType : "rest";
       return result;
     },
     (m) => progress(`exercise agent: ${m}`),
   );
+  if (problems.length) {
+    const existing = new Set(value.cautions);
+    for (const p of problems) {
+      if (!existing.has(p)) value.cautions.push(p);
+    }
+  }
   return { workout: value, model };
 }
 
@@ -269,9 +373,15 @@ export interface DietContext {
   targets: Targets;
   weightKgPerWeek: number | null;
   recent: { date: string; plan?: DayPlan; checkIn?: CheckIn }[];
+  /** Budget, time and drinking limits. Defaults to the profile's, with no recent drinks. */
+  limits?: MealLimits;
+  /** Earlier days' main meals, oldest first, for the 3-day cooldown. */
+  history?: HistoryDay[];
+  /** The active trip, when planning in Travel mode. */
+  trip?: Trip;
 }
 
-const CONSTRAINT_TEXT: Record<string, string> = {
+export const CONSTRAINT_TEXT: Record<string, string> = {
   gluten_free: "gluten-free (no wheat, barley, rye, regular soy sauce, regular pasta or bread)",
   dairy_free: "dairy-free",
   nut_free: "no tree nuts",
@@ -288,6 +398,7 @@ const CONSTRAINT_TEXT: Record<string, string> = {
 };
 
 export function dietPrompt(profile: Profile, ctx: DietContext): string {
+  const limits = ctx.limits ?? mealLimits(profile);
   return JSON.stringify(
     {
       task: `Plan ${profile.mealsPerDay} meals and snacks for ${ctx.weekday} ${ctx.date}.`,
@@ -305,14 +416,40 @@ export function dietPrompt(profile: Profile, ctx: DietContext): string {
         medicalConditions: profile.conditions,
         medications: profile.medications,
       },
+      limits: {
+        foodBudgetPerDay: limits.dailyBudget,
+        foodBudget:
+          limits.dailyBudget === null
+            ? "no budget set"
+            : {
+                amount: profile.foodBudgetAmount,
+                period: profile.foodBudgetPeriod,
+                perDay: limits.budgetNote,
+                notes: profile.foodBudgetNotes,
+              },
+        cookingMinutesPerDay: limits.cookingMinutes,
+        eatingMinutesPerMeal: limits.eatingMinutes,
+        drinking: {
+          level: profile.drinkingLevel,
+          drinksPerWeek: profile.drinksPerWeek,
+          maxAlcoholicDrinksToday: limits.maxDrinks,
+          rule: limits.drinkingNote,
+          notes: profile.drinkingNotes,
+        },
+      },
       preferences: {
         favoriteMeals: profile.favoriteMeals,
         dislikes: profile.dislikes,
-        cookingMinutesPerDay: profile.cookingMinutes,
         notes: profile.dietNotes,
       },
+      ...(ctx.trip ? { travel: dietTravelPrompt(ctx.trip) } : {}),
       goal: profile.goal,
       weightTrendKgPerWeek: ctx.weightKgPerWeek,
+      mealCooldown: {
+        days: MEAL_COOLDOWN_DAYS,
+        rule: "Do not repeat any of these main meals (anything but a snack) today.",
+        recentMainMeals: (ctx.history ?? []).map((d) => ({ date: d.date, meals: d.mainMeals })),
+      },
       recentDays: ctx.recent.map(({ date, plan, checkIn }) => ({
         date,
         planned: plan?.meals.meals.map((m) => m.title),
@@ -326,23 +463,65 @@ export function dietPrompt(profile: Profile, ctx: DietContext): string {
   );
 }
 
+/** "7:30", "7.30 pm" or "19:30" as "HH:MM", or the trimmed text when it isn't a time. */
+export function normalizeTime(value: unknown): string {
+  const text = str(value);
+  const match =
+    /^(\d{1,2})(?:[:.](\d{2}))?\s*([ap])\.?m?\.?$/i.exec(text) ??
+    /^(\d{1,2})[:.](\d{2})$/.exec(text);
+  if (!match) return text;
+  let hours = Number(match[1]);
+  const minutes = Number(match[2] ?? 0);
+  const half = match[3]?.toLowerCase();
+  if (half) {
+    if (hours < 1 || hours > 12) return text;
+    hours = (hours % 12) + (half === "p" ? 12 : 0);
+  }
+  if (hours > 23 || minutes > 59) return text;
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
+}
+
+/** Recipe steps from a list, or from numbered steps in the instructions ("1. ... 2. ..."). */
+export function recipeSteps(recipe: unknown, instructions: string): string[] {
+  const unnumber = (step: string) => step.replace(/^\s*(?:step\s*)?\d+\s*[.):-]\s*/i, "").trim();
+  const listed = strings(recipe).map(unnumber).filter(Boolean);
+  if (listed.length) return listed;
+  const parts = instructions.split(/(?:^|\s)(?:step\s*)?\d+[.)]\s+/i).map((p) => p.trim());
+  const steps = parts.filter(Boolean);
+  return steps.length >= 2 ? steps : [];
+}
+
+const cost = (v: unknown): number | null => {
+  const n = typeof v === "string" ? Number.parseFloat(v.replace(/[^\d.]/g, "")) : v;
+  return typeof n === "number" && Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null;
+};
+
 export function checkMealPlan(
   raw: unknown,
   profile: Profile,
   targets: Targets,
+  limits: MealLimits = mealLimits(profile),
+  cooldown?: { date: string; history: HistoryDay[] },
 ): Check<Omit<MealPlan, "warnings">> {
   const o = obj(raw);
   const meals: Meal[] = (Array.isArray(o.meals) ? o.meals : []).flatMap((m) => {
     const x = obj(m);
     const title = str(x.title);
     if (!title) return [];
+    const instructions = str(x.instructions);
     return [
       {
         slot: str(x.slot, "Meal"),
         title,
+        suggestedTime: normalizeTime(x.suggestedTime ?? x.time ?? x.eatAt),
         ingredients: strings(x.ingredients),
-        instructions: str(x.instructions),
+        instructions,
+        recipe: recipeSteps(x.recipe ?? x.steps, instructions),
         prepMinutes: Math.round(num(x.prepMinutes)),
+        eatingMinutes: Math.round(num(x.eatingMinutes, limits.eatingMinutes)),
+        estimatedCost: cost(x.estimatedCost ?? x.cost),
+        drink: str(x.drink ?? x.beverage),
+        alcoholDrinks: Math.max(0, num(x.alcoholDrinks)),
         calories: Math.round(num(x.calories)),
         proteinG: Math.round(num(x.proteinG)),
         carbsG: Math.round(num(x.carbsG)),
@@ -350,19 +529,16 @@ export function checkMealPlan(
       },
     ];
   });
+  // In eating order; meals without a valid time keep their place after the timed ones.
+  const at = (meal: Meal) => minutesOfDay(meal.suggestedTime) ?? Number.POSITIVE_INFINITY;
+  meals.sort((a, b) => at(a) - at(b));
   const problems: string[] = [];
   if (meals.length < 2) problems.push("meals needs at least two entries");
   problems.push(
     ...checkMeals(profile, meals).map((p) => `breaks the user's rules: ${p}. Replace it.`),
   );
-  const total = meals.reduce((sum, m) => sum + m.calories, 0);
-  if (meals.length && Math.abs(total - targets.calories) / targets.calories > 0.1) {
-    problems.push(`meals add up to ${total} kcal but the target is ${targets.calories} kcal`);
-  }
-  const protein = meals.reduce((sum, m) => sum + m.proteinG, 0);
-  if (meals.length && protein < targets.proteinG * 0.9) {
-    problems.push(`meals have ${protein} g protein but the target is ${targets.proteinG} g`);
-  }
+  problems.push(...checkMealLimits(profile, meals, targets, limits));
+  if (cooldown) problems.push(...checkMealCooldown(meals, cooldown.history, cooldown.date));
   return {
     value: {
       targets,
@@ -370,6 +546,7 @@ export function checkMealPlan(
       hydration: str(o.hydration),
       groceryList: strings(o.groceryList),
       rationale: str(o.rationale),
+      guidance: mealGuidance(meals, limits),
     },
     problems,
   };
@@ -381,13 +558,23 @@ export async function runDietAgent(
   ctx: DietContext,
   progress: Progress = () => {},
 ): Promise<{ meals: MealPlan; model: string }> {
+  const limits = ctx.limits ?? mealLimits(profile);
   const { value, model } = await askChecked(
     app,
-    dietPrompt(profile, ctx),
+    dietPrompt(profile, { ...ctx, limits }),
     { instructions: DIET_INSTRUCTIONS, task: "diet-plan" },
-    (raw) => checkMealPlan(raw, profile, ctx.targets),
+    (raw) =>
+      checkMealPlan(raw, profile, ctx.targets, limits, {
+        date: ctx.date,
+        history: ctx.history ?? [],
+      }),
     (m) => progress(`diet agent: ${m}`),
   );
-  // Rule breaks the model didn't fix stay visible on the plan. Macro misses are just shown.
-  return { meals: { ...value, warnings: checkMeals(profile, value.meals) }, model };
+  // Rule breaks and budget, time, drinking, timing or recipe misses the model didn't fix stay
+  // visible on the plan. Macro misses are shown by the totals, so they aren't repeated as issues.
+  const issues = [
+    ...checkMealLimits(profile, value.meals, ctx.targets, limits),
+    ...checkMealCooldown(value.meals, ctx.history ?? [], ctx.date),
+  ].filter((p) => !/^meals (add up to \d+ kcal|have \d+ g )/.test(p));
+  return { meals: { ...value, warnings: checkMeals(profile, value.meals), issues }, model };
 }

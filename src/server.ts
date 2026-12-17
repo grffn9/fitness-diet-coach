@@ -2,30 +2,48 @@ import { readFile } from "node:fs/promises";
 import http from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
-import type { App } from "./app.ts";
-import { dailyTargets, weightTrend } from "./nutrition.ts";
-import { planDue, targetDate, type Planner } from "./planner.ts";
-import { parseCheckIn, parseProfile, ValidationError } from "./profile.ts";
-import type { Store } from "./store.ts";
+import { BackendError } from "model-backends";
+import type { Asker } from "./agents.ts";
+import { ImageBackendUnavailableError, type App } from "./app.ts";
+import { AuthError, type AuthStore } from "./auth.ts";
 import {
-  addDays,
-  chooseSplit,
-  isoDate,
-  isTrainingDay,
-  medicalFlags,
-  needsClearance,
-} from "./training.ts";
+  computeDiningContext,
+  InvalidMenuImageError,
+  parseDiningRequest,
+  recommendDining,
+  TripRequiredError,
+} from "./dining.ts";
+import { dailyTargets, mealDrinks, weightTrend } from "./nutrition.ts";
+import { planDue, Planner, targetDate, trainingForDay } from "./planner.ts";
+import { parseCheckIn, parseProfile, ValidationError } from "./profile.ts";
+import { buildShoppingList, DEFAULT_SHOPPING_DAYS, MAX_SHOPPING_DAYS } from "./shopping.ts";
+import type { Store } from "./store.ts";
+import { EQUIPMENT_LABELS, FOOD_SOURCE_INFO, MAX_TRIP_DAYS, parseTrip } from "./travel.ts";
+import { EQUIPMENT, FOOD_SOURCES } from "./types.ts";
+import { addDays, chooseSplit, isoDate, medicalFlags, needsClearance } from "./training.ts";
 
 const MAX_BODY_BYTES = 256 * 1024;
+const MAX_DINING_BODY_BYTES = 8 * 1024 * 1024;
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+const SESSION_COOKIE = "fdc_session";
+export const DEFAULT_MOBILE_ORIGINS = [
+  "capacitor://localhost",
+  "ionic://localhost",
+  "https://localhost",
+  "http://localhost",
+] as const;
 const STATIC_FILES: Record<string, [string, string]> = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/app.js": ["app.js", "text/javascript; charset=utf-8"],
   "/styles.css": ["styles.css", "text/css; charset=utf-8"],
+  "/manifest.webmanifest": ["manifest.webmanifest", "application/manifest+json; charset=utf-8"],
+  "/icon.svg": ["icon.svg", "image/svg+xml"],
+  "/icon-192.png": ["icon-192.png", "image/png"],
+  "/icon-512.png": ["icon-512.png", "image/png"],
 };
 const SECURITY_HEADERS = {
   "content-security-policy":
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
 };
@@ -39,18 +57,111 @@ class HttpError extends Error {
   }
 }
 
-/** Blocks DNS rebinding and cross-site requests: this server holds medical notes and spends quota. */
-export function isAllowedRequest(host?: string, origin?: string): boolean {
-  if (!host || !LOOPBACK.has(host.replace(/:\d+$/, "").toLowerCase())) return false;
-  if (!origin) return true;
+export function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase();
+  return (
+    normalized === "127.0.0.1" ||
+    normalized === "localhost" ||
+    normalized === "::1" ||
+    normalized === "[::1]"
+  );
+}
+
+export function normalizeOrigin(raw: string): string | null {
   try {
-    return new URL(origin).host.toLowerCase() === host.toLowerCase();
+    const parsed = new URL(raw.trim());
+    if (!parsed.host || parsed.username || parsed.password) return null;
+    if (parsed.pathname !== "/" && parsed.pathname !== "") return null;
+    if (parsed.search || parsed.hash) return null;
+    return `${parsed.protocol}//${parsed.host}`.toLowerCase();
   } catch {
-    return false;
+    return null;
   }
 }
 
-async function readJson(req: IncomingMessage): Promise<unknown> {
+export function parseAllowedOrigins(raw?: string): string[] {
+  const trimmed = raw?.trim();
+  if (!trimmed) return [...DEFAULT_MOBILE_ORIGINS];
+  if (trimmed.toLowerCase() === "none") return [];
+  const merged = new Set<string>(DEFAULT_MOBILE_ORIGINS);
+  for (const part of trimmed.split(",")) {
+    const normalized = normalizeOrigin(part);
+    if (normalized) merged.add(normalized);
+  }
+  return [...merged];
+}
+
+/**
+ * Blocks DNS rebinding and cross-site requests: this server holds medical notes and spends quota.
+ * On loopback bindings, only loopback Host headers are allowed; on non-loopback bindings
+ * (e.g. 0.0.0.0 behind session auth), any valid Host is allowed while enforcing same-origin
+ * or configured mobile/Capacitor origins.
+ */
+export function isAllowedRequest(
+  host?: string,
+  origin?: string,
+  allowRemote = false,
+  allowedOrigins: Iterable<string> = DEFAULT_MOBILE_ORIGINS,
+  requestOrigin = normalizeOrigin(`http://${host}`),
+): boolean {
+  if (!host || /[\s/@]/.test(host)) return false;
+  if (!allowRemote && !LOOPBACK.has(host.replace(/:\d+$/, "").toLowerCase())) return false;
+  if (!origin) return true;
+  const normalizedOrigin = normalizeOrigin(origin);
+  if (!normalizedOrigin) return false;
+  if (normalizedOrigin === requestOrigin) return true;
+  const allowed = allowedOrigins instanceof Set ? allowedOrigins : new Set(allowedOrigins);
+  return allowed.has(normalizedOrigin);
+}
+
+function corsHeadersFor(
+  originHeader: string | undefined,
+  requestOrigin: string | null,
+  allowedOrigins: Set<string>,
+): Record<string, string> {
+  if (!originHeader) return {};
+  const normalized = normalizeOrigin(originHeader);
+  if (!normalized || normalized === requestOrigin || !allowedOrigins.has(normalized)) return {};
+  return {
+    "access-control-allow-origin": originHeader,
+    "access-control-allow-credentials": "true",
+    vary: "Origin",
+  };
+}
+
+function readBearerToken(req: IncomingMessage): string | undefined {
+  const header = req.headers.authorization;
+  if (!header) return undefined;
+  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
+  return match?.[1];
+}
+
+function readAuthToken(req: IncomingMessage): string | undefined {
+  return readBearerToken(req) ?? readCookie(req, SESSION_COOKIE);
+}
+
+function readCookie(req: IncomingMessage, name: string): string | undefined {
+  const header = req.headers.cookie;
+  if (!header) return undefined;
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    if (part.slice(0, eq).trim() === name) {
+      try {
+        return decodeURIComponent(part.slice(eq + 1).trim());
+      } catch {
+        return undefined;
+      }
+    }
+  }
+  return undefined;
+}
+
+function sessionCookieHeader(token: string, maxAgeSeconds: number): string {
+  return `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`;
+}
+
+async function readJson(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<unknown> {
   if (!req.headers["content-type"]?.toLowerCase().startsWith("application/json")) {
     throw new HttpError(415, "Content-Type must be application/json");
   }
@@ -58,7 +169,7 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   let size = 0;
   for await (const chunk of req as AsyncIterable<Buffer>) {
     size += chunk.length;
-    if (size > MAX_BODY_BYTES) throw new HttpError(413, "Request is too large");
+    if (size > maxBytes) throw new HttpError(413, "Request is too large");
     chunks.push(chunk);
   }
   try {
@@ -68,11 +179,17 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   }
 }
 
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
+function sendJson(
+  res: ServerResponse,
+  status: number,
+  body: unknown,
+  extraHeaders: Record<string, string> = {},
+): void {
   res.writeHead(status, {
     "content-type": "application/json",
     "cache-control": "no-store",
     ...SECURITY_HEADERS,
+    ...extraHeaders,
   });
   res.end(JSON.stringify(body));
 }
@@ -80,43 +197,69 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 export interface ServerDeps {
-  app: Pick<App, "status">;
-  store: Store;
-  planner: Planner;
+  app: Pick<App, "status"> & Partial<Pick<App, "hasImageBackend">>;
+  store?: Store;
+  planner?: Planner;
+  auth?: AuthStore;
+  asker?: Asker;
+  planners?: Map<string, Planner>;
+  host?: string;
+  allowedOrigins?: readonly string[];
   publicDir: string;
   now?: () => Date;
   log?: (message: string) => void;
 }
 
+export interface DashboardDeps {
+  store: Store;
+  planner: Planner;
+  now?: () => Date;
+}
+
 /** What the dashboard shows: profile, today's and the next plan, history and derived numbers. */
-export function dashboardState(deps: ServerDeps) {
+export function dashboardState(deps: DashboardDeps) {
   const { store, planner } = deps;
   const now = (deps.now ?? (() => new Date()))();
   const profile = store.profile;
   const today = isoDate(now);
-  if (!profile) return { profile: null, today };
+  const trip = store.activeTrip(today);
+  if (!profile) return { profile: null, today, trip };
   const next = targetDate(profile, now);
   const tomorrow = addDays(today, 1);
   const from = addDays(today, -profile.historyDays);
   const checkIns = store.checkIns(from, today);
+  const plans = store.plans(from, today);
   const flags = medicalFlags(profile);
+  const split = chooseSplit(profile, flags);
+  const todayTraining = trainingForDay(profile, today, split, checkIns, plans);
+  const targetsFor = (date: string, trainingDay: boolean) =>
+    dailyTargets(profile, checkIns, {
+      date,
+      trainingDay,
+      pregnancy: flags.includes("pregnancy"),
+    });
+  const todayTargets = targetsFor(today, todayTraining.trainingDay);
+  const tomorrowTargets = targetsFor(
+    tomorrow,
+    trainingForDay(profile, tomorrow, split, checkIns, plans).trainingDay,
+  );
   return {
     profile,
+    trip,
     today,
     tomorrow,
     next,
     plans: { [today]: store.plan(today), [tomorrow]: store.plan(tomorrow) },
     planning: [today, tomorrow].filter((d) => planner.isPlanning(d)),
-    split: chooseSplit(profile, flags),
+    split,
     medicalFlags: flags,
     needsClearance: needsClearance(profile, flags),
-    targets: dailyTargets(profile, checkIns, {
-      trainingDay: isTrainingDay(profile, next),
-      pregnancy: flags.includes("pregnancy"),
-    }),
+    readiness: todayTraining.readiness,
+    targets: next === today ? todayTargets : tomorrowTargets,
+    targetsByDate: { [today]: todayTargets, [tomorrow]: tomorrowTargets },
     trend: weightTrend(profile, checkIns),
     checkIns,
-    history: store.plans(from, today).map((p) => ({
+    history: plans.map((p) => ({
       date: p.date,
       title: p.workout.title,
       sessionType: p.workout.sessionType,
@@ -126,15 +269,178 @@ export function dashboardState(deps: ServerDeps) {
   };
 }
 
+/**
+ * A day's readiness from logged sleep and external workouts, with the session and the
+ * calorie and macro targets the planner would use for it.
+ */
+export function readinessState(store: Store, date: string) {
+  const profile = store.profile;
+  if (!profile) return null;
+  const from = addDays(date, -profile.historyDays);
+  const checkIns = store.checkIns(from, date);
+  const flags = medicalFlags(profile);
+  const training = trainingForDay(
+    profile,
+    date,
+    chooseSplit(profile, flags),
+    checkIns,
+    store.plans(from, addDays(date, -1)),
+  );
+  return {
+    date,
+    readiness: training.readiness,
+    sessionType: training.sessionType,
+    recovery: training.recovery ?? null,
+    rotationNote: training.rotationNote,
+    targets: dailyTargets(profile, checkIns, {
+      date,
+      trainingDay: training.trainingDay,
+      pregnancy: flags.includes("pregnancy"),
+    }),
+  };
+}
+
+/** The Travel mode options and the user's current and past trips. */
+export function travelState(store: Store, today: string) {
+  return {
+    trip: store.activeTrip(today),
+    pastTrips: store.pastTrips,
+    maxDays: MAX_TRIP_DAYS,
+    equipment: EQUIPMENT.map((value) => ({ value, label: EQUIPMENT_LABELS[value] })),
+    foodSources: FOOD_SOURCES.map((value) => ({
+      value,
+      label: FOOD_SOURCE_INFO[value].label,
+      guidance: FOOD_SOURCE_INFO[value].guidance,
+    })),
+  };
+}
+
+/** The Going Out to Eat context (remaining macros, drinking limit, active trip, and past records). */
+export function diningState(store: Store, app: ServerDeps["app"], today: string) {
+  const profile = store.profile;
+  const trip = store.activeTrip(today);
+  const imageCapable = app.hasImageBackend ? app.hasImageBackend() : null;
+  if (!profile) {
+    return {
+      records: store.diningRecords.slice().reverse(),
+      trip,
+      imageCapable,
+      targets: null,
+      maxDrinksToday: 0,
+      drinkingNote: "",
+      todayPlanMeals: [],
+    };
+  }
+  const ctx = computeDiningContext(profile, store, {
+    date: today,
+    eaten: {},
+    remainingMacros: null,
+    consumedSlots: [],
+  });
+  const plan = store.plan(today);
+  return {
+    records: store.diningRecords.slice().reverse(),
+    trip,
+    imageCapable,
+    targets: ctx.targets,
+    maxDrinksToday: ctx.maxDrinksToday,
+    drinkingNote: ctx.drinkingNote,
+    todayPlanMeals:
+      plan?.meals.meals.map((m) => ({
+        slot: m.slot,
+        title: m.title,
+        calories: m.calories,
+        proteinG: m.proteinG,
+        carbsG: m.carbsG,
+        fatG: m.fatG,
+        alcoholDrinks: mealDrinks(m),
+      })) ?? [],
+  };
+}
+
+function getUserPlanner(
+  planners: Map<string, Planner>,
+  userId: string,
+  store: Store,
+  asker: Asker,
+  now?: () => Date,
+): Planner {
+  let planner = planners.get(userId);
+  if (!planner) {
+    planner = new Planner(asker, store, now);
+    planners.set(userId, planner);
+  }
+  return planner;
+}
+
 export function createServer(deps: ServerDeps): http.Server {
+  const host = deps.host ?? "127.0.0.1";
+  const allowRemote = !isLoopbackHost(host);
+  if (allowRemote && !deps.auth) {
+    throw new Error("Non-loopback host binding requires session authentication");
+  }
+  if (!deps.auth && (!deps.store || !deps.planner)) {
+    throw new Error("createServer requires either auth or store+planner");
+  }
+  if (deps.auth && !deps.asker) {
+    throw new Error("createServer with auth requires asker");
+  }
+
   const log = deps.log ?? ((m: string) => console.log(m));
+  const planners = deps.planners ?? new Map<string, Planner>();
+  const allowedOrigins = new Set(
+    (deps.allowedOrigins ?? DEFAULT_MOBILE_ORIGINS)
+      .map((o) => normalizeOrigin(o))
+      .filter((o): o is string => Boolean(o)),
+  );
+
+  const requireUserContext = (req: IncomingMessage) => {
+    if (!deps.auth) {
+      return { user: null, store: deps.store!, planner: deps.planner! };
+    }
+    const token = readAuthToken(req);
+    const user = deps.auth.authenticate(token);
+    if (!user) throw new HttpError(401, "Authentication required");
+    const store = deps.auth.storeFor(user.id);
+    const planner = getUserPlanner(planners, user.id, store, deps.asker!, deps.now);
+    return { user, store, planner };
+  };
+
   return http.createServer(async (req, res) => {
+    const { host, origin } = req.headers;
+    // TLS may terminate at a reverse proxy in front of this HTTP listener.
+    const forwarded = req.headers["x-forwarded-proto"];
+    const https = typeof forwarded === "string" && forwarded.split(",")[0]?.trim() === "https";
+    const requestOrigin = normalizeOrigin(`${https ? "https" : "http"}://${host}`);
+    const cors = corsHeadersFor(origin, requestOrigin, allowedOrigins);
     try {
-      if (!isAllowedRequest(req.headers.host, req.headers.origin)) {
-        throw new HttpError(403, "Only local requests are allowed");
+      if (!isAllowedRequest(host, origin, allowRemote, allowedOrigins, requestOrigin)) {
+        throw new HttpError(
+          403,
+          allowRemote ? "Cross-origin request rejected" : "Only local requests are allowed",
+        );
+      }
+      if (req.method === "OPTIONS") {
+        res.writeHead(204, {
+          ...SECURITY_HEADERS,
+          ...cors,
+          ...(cors["access-control-allow-origin"]
+            ? {
+                "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+                "access-control-allow-headers": "Content-Type, Authorization",
+                "access-control-max-age": "600",
+              }
+            : {}),
+        });
+        res.end();
+        return;
       }
       const url = new URL(req.url ?? "/", "http://localhost");
       const route = `${req.method} ${url.pathname}`;
+
+      if (route === "GET /health" || route === "GET /api/health") {
+        return sendJson(res, 200, { ok: true, status: "ok" }, cors);
+      }
 
       const asset = STATIC_FILES[url.pathname];
       if (req.method === "GET" && asset) {
@@ -143,48 +449,257 @@ export function createServer(deps: ServerDeps): http.Server {
           "content-type": asset[1],
           "cache-control": "no-cache",
           ...SECURITY_HEADERS,
+          ...cors,
         });
         res.end(body);
         return;
       }
 
+      if (deps.auth) {
+        const currentToken = readAuthToken(req);
+        switch (route) {
+          case "GET /api/auth/session": {
+            const user = deps.auth.authenticate(currentToken);
+            return sendJson(res, 200, { authenticated: Boolean(user), user }, cors);
+          }
+          case "POST /api/auth/register": {
+            const body = (await readJson(req)) as Record<string, unknown>;
+            const { user, token } = deps.auth.register(body?.username, body?.password, {
+              previousToken: currentToken,
+            });
+            return sendJson(
+              res,
+              201,
+              { authenticated: true, user, token },
+              {
+                ...cors,
+                "set-cookie": sessionCookieHeader(token, deps.auth.sessionMaxAgeSeconds),
+              },
+            );
+          }
+          case "POST /api/auth/login": {
+            const body = (await readJson(req)) as Record<string, unknown>;
+            const { user, token } = deps.auth.login(body?.username, body?.password, {
+              previousToken: currentToken,
+            });
+            return sendJson(
+              res,
+              200,
+              { authenticated: true, user, token },
+              {
+                ...cors,
+                "set-cookie": sessionCookieHeader(token, deps.auth.sessionMaxAgeSeconds),
+              },
+            );
+          }
+          case "POST /api/auth/logout": {
+            deps.auth.logout(currentToken);
+            return sendJson(
+              res,
+              200,
+              { ok: true, authenticated: false },
+              { ...cors, "set-cookie": sessionCookieHeader("", 0) },
+            );
+          }
+        }
+      }
+
       switch (route) {
-        case "GET /api/state":
-          return sendJson(res, 200, dashboardState(deps));
+        case "GET /api/state": {
+          const { user, store, planner } = requireUserContext(req);
+          const state = dashboardState({ store, planner, now: deps.now });
+          return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
+        }
         case "PUT /api/profile": {
-          deps.store.saveProfile(parseProfile(await readJson(req)));
-          return sendJson(res, 200, dashboardState(deps));
+          const { user, store, planner } = requireUserContext(req);
+          store.saveProfile(parseProfile(await readJson(req)));
+          const state = dashboardState({ store, planner, now: deps.now });
+          return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
         }
         case "POST /api/plan": {
+          const { store, planner } = requireUserContext(req);
           const body = (await readJson(req)) as { date?: unknown };
           const date = typeof body?.date === "string" ? body.date : "";
           if (!DATE.test(date)) throw new HttpError(400, "date must be YYYY-MM-DD");
-          if (!deps.store.profile) throw new HttpError(409, "Fill in your profile first");
-          const plan = await deps.planner.plan(date, (m) => log(m));
-          return sendJson(res, 200, plan);
+          if (!store.profile) throw new HttpError(409, "Fill in your profile first");
+          const plan = await planner.plan(date, (m) => log(m));
+          return sendJson(res, 200, plan, cors);
         }
         case "POST /api/checkin": {
-          const checkIn = deps.store.saveCheckIn(parseCheckIn(await readJson(req)));
-          return sendJson(res, 200, checkIn);
+          const { store } = requireUserContext(req);
+          const checkIn = store.saveCheckIn(parseCheckIn(await readJson(req)));
+          return sendJson(res, 200, checkIn, cors);
+        }
+        case "GET /api/readiness": {
+          const { store } = requireUserContext(req);
+          const date = url.searchParams.get("date") ?? isoDate((deps.now ?? (() => new Date()))());
+          if (!DATE.test(date)) throw new HttpError(400, "date must be YYYY-MM-DD");
+          const report = readinessState(store, date);
+          if (!report) throw new HttpError(409, "Fill in your profile first");
+          return sendJson(res, 200, report, cors);
+        }
+        case "GET /api/shopping-list": {
+          const { store } = requireUserContext(req);
+          const startDate = url.searchParams.get("startDate") ?? "";
+          if (!DATE.test(startDate)) throw new HttpError(400, "startDate must be YYYY-MM-DD");
+          return sendJson(res, 200, store.shoppingList(startDate), cors);
+        }
+        case "POST /api/shopping-list":
+        case "POST /api/shopping-list/generate": {
+          const { store, planner } = requireUserContext(req);
+          const profile = store.profile;
+          if (!profile) throw new HttpError(409, "Fill in your profile first");
+          const body = (await readJson(req)) as { startDate?: unknown; days?: unknown };
+          const now = (deps.now ?? (() => new Date()))();
+          const startDate =
+            body?.startDate === undefined ? targetDate(profile, now) : body.startDate;
+          if (typeof startDate !== "string" || !DATE.test(startDate)) {
+            throw new HttpError(400, "startDate must be YYYY-MM-DD");
+          }
+          const days = body?.days === undefined ? DEFAULT_SHOPPING_DAYS : body.days;
+          if (
+            typeof days !== "number" ||
+            !Number.isInteger(days) ||
+            days < 1 ||
+            days > MAX_SHOPPING_DAYS
+          ) {
+            throw new HttpError(400, `days must be a whole number from 1 to ${MAX_SHOPPING_DAYS}`);
+          }
+          const plans = await planner.planRange(startDate, days, (m) => log(m));
+          const list = buildShoppingList(
+            profile,
+            plans,
+            startDate,
+            days,
+            store.shoppingList(startDate),
+            now,
+          );
+          store.saveShoppingList(list);
+          return sendJson(res, 200, list, cors);
+        }
+        case "PUT /api/shopping-list/check": {
+          const { store } = requireUserContext(req);
+          const body = (await readJson(req)) as {
+            startDate?: unknown;
+            key?: unknown;
+            checked?: unknown;
+          };
+          if (typeof body?.startDate !== "string" || !DATE.test(body.startDate)) {
+            throw new HttpError(400, "startDate must be YYYY-MM-DD");
+          }
+          if (typeof body.key !== "string" || typeof body.checked !== "boolean") {
+            throw new HttpError(400, "key must be text and checked true or false");
+          }
+          const list = store.setShoppingItemChecked(body.startDate, body.key, body.checked);
+          if (!list) throw new HttpError(404, "No such shopping list item");
+          return sendJson(res, 200, list, cors);
+        }
+        case "GET /api/travel": {
+          const { store } = requireUserContext(req);
+          const today = isoDate((deps.now ?? (() => new Date()))());
+          return sendJson(res, 200, travelState(store, today), cors);
+        }
+        case "POST /api/travel":
+        case "POST /api/trips": {
+          const { store } = requireUserContext(req);
+          const now = (deps.now ?? (() => new Date()))();
+          const today = isoDate(now);
+          const trip = parseTrip(await readJson(req), today, now);
+          if (store.activeTrip(today)) {
+            throw new HttpError(409, "A trip is already active. End it before starting another.");
+          }
+          store.startTrip(trip, today);
+          return sendJson(res, 201, travelState(store, today), cors);
+        }
+        case "POST /api/travel/end":
+        case "DELETE /api/travel": {
+          const { store } = requireUserContext(req);
+          const today = isoDate((deps.now ?? (() => new Date()))());
+          if (!store.activeTrip(today)) throw new HttpError(409, "No trip is active");
+          const ended = store.endTrip(today);
+          return sendJson(res, 200, { ...travelState(store, today), ended }, cors);
+        }
+        case "POST /api/travel/plan": {
+          const { store, planner } = requireUserContext(req);
+          const profile = store.profile;
+          if (!profile) throw new HttpError(409, "Fill in your profile first");
+          const now = (deps.now ?? (() => new Date()))();
+          if (!store.activeTrip(isoDate(now))) throw new HttpError(409, "No trip is active");
+          const body = (await readJson(req)) as { date?: unknown };
+          const date = body?.date === undefined ? targetDate(profile, now) : body.date;
+          if (typeof date !== "string" || !DATE.test(date)) {
+            throw new HttpError(400, "date must be YYYY-MM-DD");
+          }
+          const plan = await planner.plan(date, (m) => log(m));
+          return sendJson(res, 200, plan, cors);
+        }
+        case "GET /api/dining": {
+          const { store } = requireUserContext(req);
+          const today = isoDate((deps.now ?? (() => new Date()))());
+          return sendJson(res, 200, diningState(store, deps.app, today), cors);
+        }
+        case "POST /api/dining": {
+          const { store, planner } = requireUserContext(req);
+          if (!store.profile) throw new HttpError(409, "Fill in your profile first");
+          const now = (deps.now ?? (() => new Date()))();
+          const today = isoDate(now);
+          const parsed = parseDiningRequest(await readJson(req, MAX_DINING_BODY_BYTES), today);
+          const asker = deps.asker ?? planner.asker;
+          const record = await recommendDining(asker, store, parsed, {
+            now: () => now,
+            progress: (m) => log(m),
+          });
+          return sendJson(res, 200, record, cors);
         }
         case "GET /api/models": {
+          requireUserContext(req);
           const accounts = await deps.app.status();
           return sendJson(
             res,
             200,
             accounts.map((a) => ({ label: a.label, linked: a.linked, reason: a.reason ?? null })),
+            cors,
           );
         }
       }
       throw new HttpError(404, "Not found");
     } catch (error) {
       if (error instanceof ValidationError) {
-        return sendJson(res, 400, { error: error.message, problems: error.problems });
+        return sendJson(res, 400, { error: error.message, problems: error.problems }, cors);
+      }
+      if (error instanceof AuthError) {
+        return sendJson(res, error.status, { error: error.message }, cors);
+      }
+      if (error instanceof InvalidMenuImageError) {
+        return sendJson(
+          res,
+          error.status,
+          { error: error.message, code: "MENU_IMAGE_INVALID" },
+          cors,
+        );
+      }
+      if (error instanceof TripRequiredError) {
+        return sendJson(res, error.status, { error: error.message }, cors);
+      }
+      if (error instanceof ImageBackendUnavailableError) {
+        return sendJson(
+          res,
+          422,
+          {
+            error: error.message,
+            code: "MENU_TEXT_REQUIRED",
+            requiresMenuText: true,
+          },
+          cors,
+        );
+      }
+      if (error instanceof BackendError && error.kind === "bad_request") {
+        return sendJson(res, 400, { error: error.message }, cors);
       }
       const status = error instanceof HttpError ? error.status : 500;
       const message = error instanceof Error ? error.message : String(error);
       if (status === 500) log(`error: ${message}`);
-      sendJson(res, status, { error: message });
+      sendJson(res, status, { error: message }, cors);
     }
   });
 }
@@ -200,23 +715,46 @@ export function startScheduler(
 ): () => void {
   const log = deps.log ?? ((m: string) => console.log(m));
   const now = deps.now ?? (() => new Date());
+  const planners = deps.planners ?? new Map<string, Planner>();
   /** A failed date waits retryMs before the next try, so an outage doesn't burn quota. */
   const failedAt = new Map<string, number>();
-  const tick = () => {
-    const profile = deps.store.profile;
+
+  const scheduleFor = (key: string, store: Store, planner: Planner) => {
+    const profile = store.profile;
     if (!profile) return;
-    const date = planDue(profile, deps.store, now());
-    if (!date || deps.planner.isPlanning(date)) return;
-    if (now().getTime() - (failedAt.get(date) ?? -Infinity) < retryMs) return;
+    const date = planDue(profile, store, now());
+    if (!date || planner.isPlanning(date)) return;
+    const failKey = `${key}:${date}`;
+    if (now().getTime() - (failedAt.get(failKey) ?? -Infinity) < retryMs) return;
     log(`scheduled plan for ${date}`);
-    deps.planner.plan(date, log).then(
+    planner.plan(date, log).then(
       (plan) => log(`plan for ${date} ready: ${plan.workout.title}`),
       (error: unknown) => {
-        failedAt.set(date, now().getTime());
+        failedAt.set(failKey, now().getTime());
         log(`plan for ${date} failed: ${error instanceof Error ? error.message : error}`);
       },
     );
   };
+
+  const tick = () => {
+    if (deps.auth && deps.asker) {
+      for (const user of deps.auth.listUsers()) {
+        const store = deps.auth.storeFor(user.id);
+        const planner = getUserPlanner(planners, user.id, store, deps.asker, deps.now);
+        scheduleFor(user.id, store, planner);
+      }
+      const legacy = deps.auth.legacyStore();
+      if (legacy?.profile) {
+        const legacyPlanner = getUserPlanner(planners, "__legacy__", legacy, deps.asker, deps.now);
+        scheduleFor("__legacy__", legacy, legacyPlanner);
+      }
+      return;
+    }
+    if (deps.store && deps.planner) {
+      scheduleFor("default", deps.store, deps.planner);
+    }
+  };
+
   tick();
   const timer = setInterval(tick, intervalMs);
   timer.unref();

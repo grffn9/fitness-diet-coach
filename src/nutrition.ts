@@ -1,4 +1,18 @@
-import type { CheckIn, Constraint, DietStyle, Meal, Profile, Targets } from "./types.ts";
+import type {
+  BudgetPeriod,
+  CheckIn,
+  Constraint,
+  DietStyle,
+  DrinkingLevel,
+  ExternalWorkout,
+  HistoryDay,
+  Meal,
+  MealGuidance,
+  MealLimits,
+  Profile,
+  Targets,
+} from "./types.ts";
+import { addDays } from "./training.ts";
 
 const ACTIVITY: Record<Profile["activityLevel"], number> = {
   sedentary: 1.2,
@@ -24,6 +38,28 @@ const PROTEIN_PER_KG: Record<Profile["goal"], number> = {
   endurance: 1.4,
   general_health: 1.2,
 };
+
+// Approximate gross METs within the light, moderate and vigorous bands of the Adult Compendium.
+// Subtract resting energy because the baseline target already includes it.
+const WORKOUT_METS: Record<ExternalWorkout["intensity"], number> = {
+  low: 2.5,
+  moderate: 4,
+  high: 7,
+};
+
+function externalWorkoutCalories(date: string, checkIns: CheckIn[], weightKg: number): number {
+  const yesterday = addDays(date, -1);
+  return checkIns.reduce((total, checkIn) => {
+    if (checkIn.date !== date && checkIn.date !== yesterday) return total;
+    const netCalories = (checkIn.externalWorkouts ?? []).reduce(
+      (sum, workout) =>
+        sum + (WORKOUT_METS[workout.intensity] - 1) * weightKg * (workout.durationMinutes / 60),
+      0,
+    );
+    // Leave a share for next-day refuelling, including plans built after an evening workout.
+    return total + netCalories * (checkIn.date === date ? 0.75 : 0.25);
+  }, 0);
+}
 
 /** Mifflin-St Jeor resting energy, kcal per day. "other" uses the midpoint of the two. */
 export function bmr(profile: Pick<Profile, "sex" | "age" | "heightCm">, weightKg: number): number {
@@ -69,7 +105,7 @@ export function weightTrend(profile: Profile, checkIns: CheckIn[]): WeightTrend 
 export function dailyTargets(
   profile: Profile,
   checkIns: CheckIn[],
-  options: { trainingDay: boolean; pregnancy?: boolean } = { trainingDay: true },
+  options: { trainingDay: boolean; pregnancy?: boolean; date?: string } = { trainingDay: true },
 ): Targets {
   const trend = weightTrend(profile, checkIns);
   const weight = trend.latestKg;
@@ -121,6 +157,17 @@ export function dailyTargets(
   if (calories < floor) {
     calories = floor;
     why.push(`Held at a floor of ${Math.round(floor)} kcal.`);
+  }
+
+  if (options.date) {
+    const estimate = Math.round(externalWorkoutCalories(options.date, checkIns, weight));
+    if (estimate > 0) {
+      const extra = Math.min(estimate, Math.round(tdee / 2));
+      calories += extra;
+      why.push(
+        `Logged external workouts: +${extra} kcal of estimated extra energy (75% on the activity day, 25% the next day)${extra < estimate ? ", limited to half your estimated maintenance calories" : ""}.`,
+      );
+    }
   }
 
   const heightM = profile.heightCm / 100;
@@ -297,4 +344,290 @@ export function checkMeals(profile: Profile, meals: Meal[]): string[] {
     }
   }
   return [...new Set(problems)];
+}
+
+const BUDGET_DAYS: Record<BudgetPeriod, number> = { daily: 1, weekly: 7, monthly: 365 / 12 };
+
+const money = (n: number) => (Math.round(n * 100) / 100).toFixed(2);
+
+/** The profile's food budget as a daily amount, with how it was worked out. Null when unset. */
+export function dailyFoodBudget(profile: Pick<Profile, "foodBudgetAmount" | "foodBudgetPeriod">): {
+  amount: number | null;
+  note: string;
+} {
+  const amount = profile.foodBudgetAmount;
+  if (amount === null || amount === undefined || !(amount > 0)) return { amount: null, note: "" };
+  const period = profile.foodBudgetPeriod ?? "weekly";
+  const daily = Math.round((amount / BUDGET_DAYS[period]) * 100) / 100;
+  const note =
+    period === "daily"
+      ? `${money(amount)} a day`
+      : `${money(amount)} ${period} ÷ ${period === "weekly" ? "7" : "30.4"} days`;
+  return { amount: daily, note };
+}
+
+/** Weekly drinks assumed for a drinking level when the user gave no number of their own. */
+const LEVEL_DRINKS_PER_WEEK: Record<DrinkingLevel, number> = {
+  none: 0,
+  occasional: 2,
+  moderate: 7,
+  regular: 14,
+};
+
+/**
+ * Most standard alcoholic drinks today's meals may include: none for non-drinkers and during
+ * pregnancy, otherwise what is left of the weekly amount after the last six days' plans, capped
+ * at the usual daily guideline (2 for men, 1 otherwise).
+ */
+export function drinkingAllowance(
+  profile: Pick<Profile, "drinkingLevel" | "drinksPerWeek" | "sex">,
+  options: { pregnancy?: boolean; recentDrinks?: number } = {},
+): { maxDrinks: number; note: string } {
+  const level = profile.drinkingLevel ?? "none";
+  if (level === "none") return { maxDrinks: 0, note: "No alcohol: you don't drink." };
+  if (options.pregnancy) return { maxDrinks: 0, note: "No alcohol during pregnancy." };
+  const weekly = profile.drinksPerWeek ?? LEVEL_DRINKS_PER_WEEK[level];
+  const source =
+    profile.drinksPerWeek === null || profile.drinksPerWeek === undefined
+      ? `about ${weekly} a week for ${level} drinking`
+      : `your ${weekly} a week`;
+  if (weekly <= 0) return { maxDrinks: 0, note: `No alcohol: ${source}.` };
+  const dailyCap = profile.sex === "male" ? 2 : 1;
+  const recent = Math.max(0, options.recentDrinks ?? 0);
+  const left = Math.max(0, weekly - recent);
+  const maxDrinks = Math.min(dailyCap, Math.floor(left));
+  const used = recent ? `, ${recent} already planned in the last 6 days` : "";
+  return {
+    maxDrinks,
+    note:
+      maxDrinks === 0
+        ? `No alcohol today: ${source}${used}.`
+        : `Up to ${maxDrinks} standard drink${maxDrinks === 1 ? "" : "s"} today (${source}${used}, at most ${dailyCap} a day), counted in the calories.`,
+  };
+}
+
+/** The day's food budget, cooking and eating time, and drinking limits from the profile. */
+export function mealLimits(
+  profile: Profile,
+  options: { pregnancy?: boolean; recentDrinks?: number } = {},
+): MealLimits {
+  const budget = dailyFoodBudget(profile);
+  const drinking = drinkingAllowance(profile, options);
+  return {
+    dailyBudget: budget.amount,
+    budgetNote: budget.note,
+    cookingMinutes: profile.cookingMinutes,
+    eatingMinutes: profile.eatingMinutes,
+    maxDrinks: drinking.maxDrinks,
+    drinkingNote: drinking.note,
+  };
+}
+
+const ALCOHOL =
+  /\b(alcohol|alcoholic|beers?|wines?|ales?|lagers?|stouts?|ipas?|ciders?|vodka|gin|rum|whiske?y|bourbon|scotch|tequila|mezcal|brandy|cognac|sake|soju|mirin|liqueurs?|prosecco|champagne|cava|cocktails?|margaritas?|sangria|spritz|mimosas?|hard seltzers?|sherry|vermouth|marsala)\b/;
+const ALCOHOL_ALLOW =
+  /(\b(non[- ]?alcoholic|alcohol[- ]free|zero[- ]proof|de-?alcoholi[sz]ed)|\b0\.0%?)[\w ]*|\b(no|without|skip|avoid) (alcohol|beer|wine)\b|\b(red wine|white wine|rice wine|wine|cider|sherry|malt|beer) vinegar\b|\bginger (ale|beer)\b|\broot beer\b|\bvanilla extract\b/g;
+
+/** True when the text names an alcoholic drink or ingredient, ignoring alcohol-free swaps. */
+export function mentionsAlcohol(text: string): boolean {
+  return ALCOHOL.test(text.toLowerCase().replace(ALCOHOL_ALLOW, " "));
+}
+
+/** Standard drinks a meal counts for: its own count, or 1 when its drink is alcoholic. */
+export function mealDrinks(meal: Pick<Meal, "alcoholDrinks" | "drink">): number {
+  const counted = Number.isFinite(meal.alcoholDrinks) ? Math.max(0, meal.alcoholDrinks) : 0;
+  return Math.max(counted, meal.drink && mentionsAlcohol(meal.drink) ? 1 : 0);
+}
+
+const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+/** Minutes after midnight for an "HH:MM" time, or null when it isn't one. */
+export function minutesOfDay(time: string): number | null {
+  const match = TIME.exec(time);
+  return match ? Number(match[1]) * 60 + Number(match[2]) : null;
+}
+
+/** A meal needs a step-by-step recipe when it takes more than a few minutes to make. */
+export function needsRecipe(meal: Pick<Meal, "prepMinutes">): boolean {
+  return meal.prepMinutes > 5;
+}
+
+/** The meals' totals against the day's limits. */
+export function mealGuidance(meals: Meal[], limits: MealLimits): MealGuidance {
+  const costs = meals.map((m) => m.estimatedCost);
+  const estimatedCost =
+    meals.length && costs.every((c): c is number => typeof c === "number")
+      ? Math.round(costs.reduce((a, b) => a + b, 0) * 100) / 100
+      : null;
+  return {
+    ...limits,
+    estimatedCost,
+    totalPrepMinutes: meals.reduce((sum, m) => sum + m.prepMinutes, 0),
+    drinks: meals.reduce((sum, m) => sum + mealDrinks(m), 0),
+  };
+}
+
+/**
+ * Checks a day's meals against the calorie and macro targets and the user's budget, cooking and
+ * eating time, drinking limit, eating times and recipes. Returns one line per problem, worded
+ * for the model to fix. Empty means the plan fits.
+ */
+export function checkMealLimits(
+  profile: Pick<Profile, "dietStyle">,
+  meals: Meal[],
+  targets: Targets,
+  limits: MealLimits,
+): string[] {
+  const problems: string[] = [];
+  if (!meals.length) return problems;
+  const total = (key: "calories" | "proteinG" | "carbsG" | "fatG") =>
+    meals.reduce((sum, m) => sum + m[key], 0);
+
+  const calories = total("calories");
+  if (Math.abs(calories - targets.calories) / targets.calories > 0.1) {
+    problems.push(`meals add up to ${calories} kcal but the target is ${targets.calories} kcal`);
+  }
+  const protein = total("proteinG");
+  if (protein < targets.proteinG * 0.9) {
+    problems.push(`meals have ${protein} g protein but the target is ${targets.proteinG} g`);
+  }
+  const carbs = total("carbsG");
+  const keto = profile.dietStyle === "keto";
+  if (carbs > targets.carbsG * 1.2 + (keto ? 10 : 0) || (!keto && carbs < targets.carbsG * 0.8)) {
+    problems.push(`meals have ${carbs} g carbs but the target is ${targets.carbsG} g`);
+  }
+  const fat = total("fatG");
+  if (targets.fatG && Math.abs(fat - targets.fatG) / targets.fatG > 0.2) {
+    problems.push(`meals have ${fat} g fat but the target is ${targets.fatG} g`);
+  }
+
+  // Eating times: valid, and far enough apart that no meal runs into the next.
+  const timed: { meal: Meal; at: number }[] = [];
+  for (const meal of meals) {
+    const at = minutesOfDay(meal.suggestedTime);
+    if (at === null) {
+      problems.push(
+        `${meal.slot}: suggestedTime ${meal.suggestedTime ? `'${meal.suggestedTime}' ` : ""}must be a 24-hour time like "07:30"`,
+      );
+    } else timed.push({ meal, at });
+  }
+  timed.sort((a, b) => a.at - b.at);
+  for (let i = 1; i < timed.length; i++) {
+    const prev = timed[i - 1];
+    const next = timed[i];
+    if (!prev || !next) continue;
+    const gap = Math.max(prev.meal.eatingMinutes, 15);
+    if (next.at - prev.at < gap) {
+      problems.push(
+        `${prev.meal.slot} at ${prev.meal.suggestedTime} and ${next.meal.slot} at ${next.meal.suggestedTime} overlap; space them at least ${gap} minutes apart`,
+      );
+    }
+  }
+
+  // Recipes for anything that takes real preparation.
+  for (const meal of meals) {
+    if (needsRecipe(meal) && meal.recipe.length < 2) {
+      problems.push(
+        `${meal.slot}: '${meal.title}' takes ${meal.prepMinutes} min to make but has no step-by-step recipe; add the steps`,
+      );
+    }
+  }
+
+  // Cooking and eating time.
+  const prep = meals.reduce((sum, m) => sum + m.prepMinutes, 0);
+  if (prep > limits.cookingMinutes) {
+    problems.push(
+      `meals take ${prep} min to prepare but the cooking limit is ${limits.cookingMinutes} min a day`,
+    );
+  }
+  for (const meal of meals) {
+    if (meal.eatingMinutes > limits.eatingMinutes) {
+      problems.push(
+        `${meal.slot}: takes ${meal.eatingMinutes} min to eat but the limit is ${limits.eatingMinutes} min a meal`,
+      );
+    }
+  }
+
+  // Food budget.
+  if (limits.dailyBudget !== null) {
+    const missing = meals.filter((m) => m.estimatedCost === null);
+    for (const meal of missing) {
+      problems.push(`${meal.slot}: estimatedCost is missing; estimate the ingredients' cost`);
+    }
+    if (!missing.length) {
+      const cost = meals.reduce((sum, m) => sum + (m.estimatedCost ?? 0), 0);
+      if (cost > limits.dailyBudget * 1.05) {
+        problems.push(
+          `meals cost about ${money(cost)} but the food budget is ${money(limits.dailyBudget)} a day`,
+        );
+      }
+    }
+  }
+
+  // Drinking.
+  if (limits.maxDrinks === 0) {
+    for (const meal of meals) {
+      for (const item of [meal.title, ...meal.ingredients, meal.drink]) {
+        if (item && mentionsAlcohol(item)) {
+          problems.push(`${meal.slot}: '${item}' has alcohol. ${limits.drinkingNote}`);
+        }
+      }
+      if (meal.alcoholDrinks > 0 && !(meal.drink && mentionsAlcohol(meal.drink))) {
+        problems.push(`${meal.slot}: alcoholDrinks must be 0. ${limits.drinkingNote}`);
+      }
+    }
+  } else {
+    const drinks = meals.reduce((sum, m) => sum + mealDrinks(m), 0);
+    if (drinks > limits.maxDrinks) {
+      problems.push(
+        `meals have ${drinks} alcoholic drinks but the limit today is ${limits.maxDrinks}`,
+      );
+    }
+  }
+  return [...new Set(problems)];
+}
+
+/** Days an identical main meal must stay off the plan after it was last planned. */
+export const MEAL_COOLDOWN_DAYS = 3;
+
+/** A meal title reduced to letters and digits, so "Chicken & Rice Bowl" matches "chicken rice bowl". */
+export function mealKey(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+/**
+ * Problems for main meals (everything but snacks) that match one planned in the previous
+ * MEAL_COOLDOWN_DAYS days, worded for the model to fix. `history` is oldest first.
+ */
+export function checkMealCooldown(
+  meals: Pick<Meal, "slot" | "title">[],
+  history: Pick<HistoryDay, "date" | "mainMeals">[],
+  date: string,
+): string[] {
+  const recent = new Map<string, string>();
+  for (const day of history) {
+    if (day.date >= date || daysBetween(day.date, date) > MEAL_COOLDOWN_DAYS) continue;
+    for (const title of day.mainMeals) recent.set(mealKey(title), day.date);
+  }
+  const problems: string[] = [];
+  const seen = new Set<string>();
+  for (const meal of meals) {
+    if (/snack/i.test(meal.slot)) continue;
+    const key = mealKey(meal.title);
+    const last = recent.get(key);
+    if (key && last && !seen.has(key)) {
+      seen.add(key);
+      problems.push(
+        `"${meal.title}" was already planned on ${last}; no identical main meal within ${MEAL_COOLDOWN_DAYS} days. Replace it with a different meal.`,
+      );
+    }
+  }
+  return problems;
+}
+
+function daysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
 }

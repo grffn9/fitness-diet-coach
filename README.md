@@ -5,7 +5,7 @@ A local exercise and diet coach. Every evening it plans tomorrow, or every morni
 - **Profile page first.** Age, height, weight, goals, training days, equipment, medical conditions, injuries, medications, pasted medical records, diet style, constraints (gluten-free, dairy-free, halal and more), allergies, dislikes, favorite meals and when to plan.
 - **Exercise agent.** Picks the training split (full body, upper/lower, push/pull/legs, PPL + upper/lower, PPL ×2, or full body + conditioning) from your days, experience, goal and medical flags. It rotates sessions, so a skipped leg day comes back, and progresses from logged loads and RPE. It also turns conditions and injuries into hard rules (knee, shoulder, back, high blood pressure, heart, pregnancy and others). A condition that needs a clinician's go-ahead holds you to moderate full-body sessions until you mark yourself cleared.
 - **Diet agent.** Calorie and macro targets come from Mifflin-St Jeor and your goal, adjusted for training or rest day and for your weight trend: a stalled cut drops 150 kcal, and losing too fast adds it back. The app checks every ingredient against your constraints, allergies and dislikes. If a meal breaks one, the agent is asked again, and anything still left is flagged on the dashboard.
-- **Dashboard.** Today's and tomorrow's plan, macro bars, a daily check-in (workout done, RPE, soreness, pain, weight, meal adherence, sleep, energy), a weight chart and recent history.
+- **Dashboard.** Today's and tomorrow's plan, macro bars, a daily check-in (workout done, RPE, soreness, pain, weight, meal adherence, sleep, energy and external workouts), readiness, a weight chart and recent history.
 
 It is built on [agent-app-template](https://github.com/grffn9/agent-app-template), so plans run on whatever AI you already pay for through [model-backends](https://github.com/grffn9/model-backends). That can be a subscription CLI (Claude Code, Copilot, Codex, Antigravity), an API key, or an OpenAI-compatible host. Each request falls back to the next account on a limit or outage.
 
@@ -68,16 +68,101 @@ A crontab line for 8 pm every night:
 0 20 * * * cd /path/to/fitness-diet-coach && npm run plan >> data/plan.log 2>&1
 ```
 
+### Container (Docker)
+
+Run the multi-user web UI in a container with persistent data:
+
+```bash
+cp .env.example .env   # add any API keys you use; PORT is optional (default 4317)
+docker compose up -d --build
+```
+
+The container runs `src/main.ts` directly on Node 24+, binds `0.0.0.0` behind session auth, and sets `APP_DATA_DIR=/data` backed by the `coach_data` volume so registered users, profiles, plans, check-ins and `usage.db` persist across restarts. Check container health with `docker compose ps` (uses `GET /health`).
+
+Or build and run with `docker` directly:
+
+```bash
+docker build -t fitness-diet-coach .
+docker run -d --name fitness-diet-coach -p 4317:4317 -v coach_data:/data --env-file .env fitness-diet-coach
+```
+
+### Mobile (PWA & Capacitor sideloading)
+
+The web UI in `public/` includes a responsive mobile layout and PWA manifest (`public/manifest.webmanifest`) so you can install it from a mobile browser ("Add to Home Screen") or package it with Capacitor for local Android and iOS sideloading.
+
+#### Server URL setup
+
+1. Start the backend on your host or Docker so your phone can reach it on your LAN (loopback `127.0.0.1` only accepts local connections):
+
+   ```bash
+   HOST=0.0.0.0 npm start
+   ```
+
+   By default the server allows CORS requests from Capacitor mobile origins (`capacitor://localhost`, `ionic://localhost`, `https://localhost`, `http://localhost`). Set `CORS_ORIGINS` in `.env` if you need extra origins.
+
+2. In a normal browser, the app uses same-origin requests automatically.
+3. In a sideloaded Capacitor app, tap **Server** (opened automatically on first launch), enter your server URL (such as `http://192.168.1.50:4317` or `https://coach.example.com`), and tap **Save server**. After checking `/api/health`, the app reloads and prompts you to sign in if needed. Each server URL has its own saved session. Use **Sign out** to end the session on the selected server.
+
+#### Sync the web bundle
+
+Whenever `public/` changes, sync the web bundle into `android/` and `ios/`:
+
+```bash
+npm run mobile:sync
+```
+
+#### Sideload an Android debug APK
+
+Requires the Android SDK (Android Studio or command-line tools) and JDK 21+:
+
+```bash
+npm ci
+npm run mobile:sync
+cd android
+./gradlew assembleDebug    # Windows PowerShell: .\gradlew.bat assembleDebug
+```
+
+The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`. Install it over USB debugging with `adb install -r app/build/outputs/apk/debug/app-debug.apk` (or open `android/` in Android Studio and press Run).
+
+#### Sideload to iOS with Xcode
+
+Requires macOS with Xcode installed:
+
+```bash
+npm ci
+npm run mobile:sync
+npx cap open ios
+```
+
+In Xcode, open the **App** target's **Signing & Capabilities** tab, select your personal Apple Developer team, choose your connected iPhone or iPad (or Simulator), and click **Run** to sideload locally.
+
+Added Capacitor devDependencies (excluded from production Docker images via `npm ci --omit=dev`):
+
+- `@capacitor/core`: Core Capacitor native WebView bridge runtime used by the Android and iOS apps.
+- `@capacitor/cli`: CLI used by `npm run mobile:sync` to copy `public/` and update native projects.
+- `@capacitor/android`: Android platform template and Gradle library for building sideloadable debug APKs.
+- `@capacitor/ios`: iOS platform template and Swift Package Manager integration for Xcode sideloading.
+
+### Weekly shopping list
+
+The dashboard's "Weekly shopping list" card sums every ingredient in seven days of meals (planning any day that has no plan yet) into one list, compares the meals' cost estimates with your food budget, and flags ingredients that may break your diet rules. Ticking an item saves it per account. API: `POST /api/shopping-list` (`{startDate, days}`), `GET /api/shopping-list?startDate=`, `PUT /api/shopping-list/check` (`{startDate, key, checked}`).
+
+### Travel mode
+
+The dashboard's "Travel mode" card starts a trip with a location, length in days, the equipment you'll have and where most of your food will come from (restaurants, convenience stores, a grocery store with no kitchen, a kitchenette or a full kitchen). While the trip is on, workouts use only the travel equipment and meals come from that food source with its cooking limit. Allergies, diet rules, injuries, OT/PT routines and clinician restrictions still apply. The trip is stored next to your profile, not in it, so your home settings never change. Ending the trip, or reaching its last day, switches plans back to the home settings and drops travel plans already made for later days so they are rebuilt. API: `GET /api/travel`, `POST /api/travel` (`{location, durationDays, equipment, equipmentNotes, primaryFoodSource, foodNotes}`), `POST /api/travel/end` (or `DELETE /api/travel`), `POST /api/travel/plan` (`{date}`). `POST /api/plan` also builds trip plans while a trip is on.
+
 ### Your data
 
-Everything lives in `data/coach.json` (gitignored), or in the folder `APP_DATA_DIR` names. That covers the profile, medical notes, plans and check-ins. Nothing leaves your machine except the prompts sent to your own model accounts, and the server answers only on 127.0.0.1. The history window (2–6 weeks, 3 by default) sets how far back the agents look.
+Everything lives in `data/coach.json` (gitignored), or in the folder `APP_DATA_DIR` names. That covers the profile, medical notes, plans, check-ins and shopping lists. Nothing leaves your machine except the prompts sent to your own model accounts, and the server answers only on 127.0.0.1. The history window (2–6 weeks, 3 by default) sets how far back the agents look.
 
 ## How a plan is built
 
-1. `training.ts` turns conditions and medical free text into flags, picks the split, and works out the next session in the rotation from recent plans and check-ins. It also adds recovery flags: pain, severe soreness, two RPE 9+ sessions (deload), low sleep and skipped sessions.
-2. `nutrition.ts` sets the day's targets from the profile and the weight trend.
+1. `training.ts` turns conditions and medical free text into flags, picks the split, and works out the next session from recent plans and check-ins. Sleep and recent external workload can lower the session's effort and volume or defer the next slot in the rotation until after a recovery day. Clinician restrictions and prescribed OT/PT work still apply.
+2. `nutrition.ts` sets the day's targets from the profile and weight trend. For logged external workouts, a coarse estimate based on duration, intensity, and body weight allocates 75% of the extra energy to the activity day and 25% to the following day. The daily addition is capped at half the estimated maintenance calories. [2024 Adult Compendium of Physical Activities](https://pmc.ncbi.nlm.nih.gov/articles/PMC10818145/)
 3. `agents.ts` sends each agent a JSON brief and asks for JSON back. It checks the answer: a missing session, rule-breaking ingredients, or calories or protein more than 10% off the targets. On a problem it asks once more with the problems listed.
 4. `planner.ts` runs both agents in parallel and saves the plan.
+
+Log sleep and any outside activities under **Check in for today**. Each activity takes a type, duration in minutes, and low, moderate, or high intensity. Saving updates the readiness estimate immediately. Use **Rebuild** on an existing plan to apply the latest check-in. API: `POST /api/checkin` (`{date, sleepHours, externalWorkouts: [{type, durationMinutes, intensity}]}`; a supplied list replaces that day's list) and `GET /api/readiness?date=` (readiness, the session the planner would pick, and that day's calorie and macro targets). Both need a signed-in session in LAN mode and only see your own logs.
 
 ## Develop
 

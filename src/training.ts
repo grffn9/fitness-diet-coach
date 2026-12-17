@@ -1,4 +1,15 @@
-import type { CheckIn, Profile, Split, SplitId } from "./types.ts";
+import type {
+  CheckIn,
+  DayPlan,
+  Equipment,
+  HistoryDay,
+  Profile,
+  Readiness,
+  Split,
+  SplitId,
+  TrainingLocation,
+  WorkoutPlan,
+} from "./types.ts";
 
 const SPLIT_TABLE: Record<SplitId, Omit<Split, "why">> = {
   full_body: { id: "full_body", label: "Full body", rotation: ["full_body_a", "full_body_b"] },
@@ -72,6 +83,10 @@ export const FLAG_RULES: Record<string, string> = {
     "Concussion history: no contact, no exercises with fall or head-impact risk, stop on any symptom return.",
   arthritis:
     "Arthritis: low-impact choices, pain-free range of motion, prefer machines and higher reps.",
+  ot_pt:
+    "Active OT/PT: incorporate the user's prescribed OT/PT exercises/routines into the session and strictly obey all clinician restrictions.",
+  needs_clearance:
+    "Clinician-clearance hold: keep intensity at RPE 6 or below, avoid heavy axial loading, maximal lifts, and plyometrics until a clinician clears harder training.",
 };
 
 /** Flags that call for a clinician's go-ahead before hard training. */
@@ -83,8 +98,14 @@ export function medicalFlags(profile: Profile): string[] {
   for (const condition of profile.conditions) {
     flags.add(condition.endsWith("_diabetes") ? "diabetes" : condition);
   }
-  const text = [profile.injuries, profile.medications, profile.medicalNotes].join("\n");
+  const otPtText = profile.otPt?.enrolled
+    ? [profile.otPt.condition, profile.otPt.clinicianRestrictions]
+    : [];
+  const text = [profile.injuries, profile.medications, profile.medicalNotes, ...otPtText].join(
+    "\n",
+  );
   for (const [pattern, flag] of TEXT_FLAGS) if (pattern.test(text)) flags.add(flag);
+  if (profile.otPt?.enrolled) flags.add("ot_pt");
   if (profile.age >= 65) flags.add("older_adult");
   return [...flags].sort();
 }
@@ -187,6 +208,28 @@ export function nextSessionType(split: Split, recent: RecentSession[]): string {
   return split.rotation[(index + 1) % split.rotation.length] ?? split.rotation[0] ?? "full_body_a";
 }
 
+const LOWER_BODY_ACTIVITY =
+  /\b(soccer|football|basketball|run(?:ning|s)?|jogg?(?:ing)?|cycling|bik(?:e|ing)|hik(?:e|ing)|ski(?:ing)?|squats?|leg day)\b/i;
+const UPPER_BODY_ACTIVITY =
+  /\b(climb(?:ing)?|swim(?:ming)?|row(?:ing)?|paddl(?:e|ing)|upper body)\b/i;
+
+/** Defers the next slot in the split when rest or overlapping sports take priority. */
+export function recoverySessionReason(session: string, readiness: Readiness): string | null {
+  if (readiness.status === "recovery") return "Readiness calls for a light recovery day.";
+  if (readiness.status !== "reduced") return null;
+  const upper = /^(upper|push|pull|full_body)/.test(session);
+  const lower = /^(lower|legs|conditioning|full_body)/.test(session);
+  const overlappingLoad = readiness.externalWorkouts.reduce(
+    (sum, workout) =>
+      (upper && UPPER_BODY_ACTIVITY.test(workout.type)) ||
+      (lower && LOWER_BODY_ACTIVITY.test(workout.type))
+        ? sum + workout.load
+        : sum,
+    0,
+  );
+  return overlappingLoad >= 50 ? "Recent external workouts loaded the same muscles." : null;
+}
+
 /** Recovery signals from recent check-ins that should lighten the next session. */
 export function recoveryFlags(checkIns: CheckIn[], today: string): string[] {
   const recent = checkIns
@@ -194,16 +237,527 @@ export function recoveryFlags(checkIns: CheckIn[], today: string): string[] {
     .sort((a, b) => b.date.localeCompare(a.date))
     .slice(0, 7);
   const flags: string[] = [];
-  const last = recent[0];
+  const last = recent.find(hasWorkoutFeedback);
   if (last?.pain?.trim()) flags.push(`reported_pain: ${last.pain.trim()}`);
   if (last && (last.soreness ?? 0) >= 3) flags.push("severe_soreness");
-  const hard = recent.slice(0, 3).filter((c) => (c.rpe ?? 0) >= 9).length;
+  const hard = recent
+    .filter((c) => c.rpe !== undefined)
+    .slice(0, 3)
+    .filter((c) => (c.rpe ?? 0) >= 9).length;
   if (hard >= 2) flags.push("deload: two or more of the last three sessions at RPE 9+");
-  const sleep = recent.slice(0, 3).flatMap((c) => (c.sleepHours ? [c.sleepHours] : []));
+  const sleepFrom = addDays(today, -2);
+  const sleep = recent.flatMap((c) =>
+    c.date >= sleepFrom && c.sleepHours !== undefined ? [c.sleepHours] : [],
+  );
   if (sleep.length >= 2 && sleep.reduce((a, b) => a + b, 0) / sleep.length < 6) {
     flags.push("low_sleep: under 6 hours on average lately");
   }
   const skipped = recent.filter((c) => c.workout === "skipped").length;
   if (skipped >= 3) flags.push("adherence: several skipped sessions, keep it short and doable");
   return flags;
+}
+
+function hasWorkoutFeedback(checkIn?: CheckIn): boolean {
+  return Boolean(
+    checkIn &&
+    (checkIn.workout ||
+      checkIn.pain?.trim() ||
+      checkIn.soreness !== undefined ||
+      checkIn.rpe !== undefined),
+  );
+}
+
+export type EquipmentCategory = "barbell" | "dumbbell" | "band" | "cable" | "machine";
+
+export interface EquipmentContext {
+  location: TrainingLocation;
+  tier: Equipment;
+  notes: string[];
+  disallowed: Set<EquipmentCategory>;
+}
+
+const TIER_DISALLOWED: Record<Equipment, EquipmentCategory[]> = {
+  bodyweight: ["barbell", "dumbbell", "band", "cable", "machine"],
+  bands: ["barbell", "dumbbell", "cable", "machine"],
+  dumbbells: ["barbell", "cable", "machine"],
+  home_barbell: ["cable", "machine"],
+  full_gym: [],
+};
+
+const EQUIPMENT_NOTES_ALLOW: [EquipmentCategory, RegExp][] = [
+  ["barbell", /\b(barbells?|racks?|squat stands?|ez[- ]bars?|trap bars?)\b/i],
+  ["dumbbell", /\b(dumbbells?|dbs?|kettlebells?|kbs?)\b/i],
+  ["band", /\b(bands?|resistance bands?|mini[- ]bands?)\b/i],
+  ["cable", /\b(cables?|pulleys?)\b/i],
+  [
+    "machine",
+    /\b(machines?|leg press|lat pulldowns?|smith|rowing machines?|ergs?|treadmills?|bikes?)\b/i,
+  ],
+];
+
+/** Resolves available equipment for the user's training location and equipment tier. */
+export function availableEquipment(profile: Profile): EquipmentContext {
+  const location = profile.trainingLocation ?? "gym";
+  const tier = profile.equipment;
+  const rawNotes =
+    location === "home"
+      ? [profile.homeEquipment]
+      : location === "gym"
+        ? [profile.gymEquipment]
+        : [profile.gymEquipment, profile.homeEquipment];
+  const notes = rawNotes.map((n) => n?.trim()).filter((n): n is string => Boolean(n));
+  const disallowed = new Set<EquipmentCategory>(TIER_DISALLOWED[tier]);
+  if (location === "home" && tier === "full_gym") {
+    disallowed.add("cable");
+    disallowed.add("machine");
+  }
+  const noteText = notes.join(" ");
+  if (noteText) {
+    for (const [category, pattern] of EQUIPMENT_NOTES_ALLOW) {
+      if (pattern.test(noteText)) disallowed.delete(category);
+    }
+  }
+  return { location, tier, notes, disallowed };
+}
+
+export interface RecentDay {
+  date: string;
+  plan?: DayPlan;
+  checkIn?: CheckIn;
+}
+
+export interface RecentLoad {
+  value: number;
+  unit: "kg" | "lb";
+  sets: number;
+}
+
+export interface WorkoutGuardrails {
+  clearanceHold: boolean;
+  deload: boolean;
+  holdOrReduce: boolean;
+  maxRpe: number;
+  maxSetsPerExercise: number;
+  maxTotalSets: number;
+  recentLoads: Map<string, RecentLoad>;
+  rules: string[];
+}
+
+function normalizeExerciseName(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function parseLoad(text: string): { value: number; unit: "kg" | "lb" } | null {
+  const match = text.match(/(\d+(?:\.\d+)?)\s*(kg|kgs|lb|lbs)\b/i);
+  if (!match?.[1] || !match[2]) return null;
+  const value = Number.parseFloat(match[1]);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  const unit = match[2].toLowerCase().startsWith("kg") ? "kg" : "lb";
+  return { value, unit };
+}
+
+function parseRpe(text: string): number | null {
+  if (/\b(1rm|max effort|to failure|all[- ]out)\b/i.test(text)) return 10;
+  const match = text.match(
+    /\brpe\s*[:@]?\s*(\d+(?:\.\d+)?)(?:\s*(?:[-–—]|to)\s*(\d+(?:\.\d+)?))?/i,
+  );
+  if (!match?.[1]) return null;
+  const rpe = Math.max(Number(match[1]), Number(match[2] ?? match[1]));
+  return Number.isFinite(rpe) ? rpe : null;
+}
+
+/** Computes progression bounds, deloads, and clinician-clearance holds from profile and history. */
+export function workoutGuardrails(
+  profile: Profile,
+  flags: string[],
+  recent: RecentDay[],
+  recovery?: "reduced" | "recovery",
+): WorkoutGuardrails {
+  const clearanceHold = needsClearance(profile, flags) || flags.includes("needs_clearance");
+  const deload = flags.some((f) => f.startsWith("deload"));
+  const sorted = [...recent].sort((a, b) => b.date.localeCompare(a.date));
+  const latestCheckIn = sorted.find((day) => hasWorkoutFeedback(day.checkIn))?.checkIn;
+  const recentIssue = Boolean(
+    latestCheckIn &&
+    (latestCheckIn.workout === "skipped" ||
+      latestCheckIn.workout === "partial" ||
+      (latestCheckIn.rpe ?? 0) >= 9 ||
+      (latestCheckIn.soreness ?? 0) >= 3 ||
+      latestCheckIn.pain?.trim()),
+  );
+  const holdOrReduce =
+    recovery !== undefined ||
+    clearanceHold ||
+    deload ||
+    recentIssue ||
+    flags.some(
+      (f) =>
+        f.startsWith("reported_pain") ||
+        f === "severe_soreness" ||
+        f.startsWith("low_sleep") ||
+        f.startsWith("adherence"),
+    );
+
+  const baseMaxRpe = clearanceHold ? 6 : deload ? 7 : holdOrReduce ? 8 : 9.5;
+  const maxRpe =
+    recovery === "recovery" ? 4 : recovery === "reduced" ? Math.min(6, baseMaxRpe) : baseMaxRpe;
+  const maxSetsPerExercise =
+    recovery === "recovery" ? 2 : recovery || clearanceHold || deload ? 3 : 6;
+  const timeCapSets = Math.max(4, Math.floor(profile.sessionMinutes / 2));
+  const volumeCap =
+    recovery === "recovery" ? 6 : recovery === "reduced" ? 10 : deload ? 12 : timeCapSets;
+  const maxTotalSets = Math.min(timeCapSets, volumeCap);
+
+  const recentLoads = new Map<string, RecentLoad>();
+  for (const day of sorted) {
+    if (!day.plan) continue;
+    for (const ex of day.plan.workout.exercises) {
+      const key = normalizeExerciseName(ex.name);
+      if (!key || recentLoads.has(key)) continue;
+      const load = parseLoad(ex.intensity);
+      if (load) {
+        recentLoads.set(key, { value: load.value, unit: load.unit, sets: ex.sets });
+      }
+    }
+  }
+
+  const rules: string[] = [];
+  if (clearanceHold) {
+    rules.push(
+      "Clinician-clearance hold active: keep RPE <= 6, max 3 sets/exercise, no high-impact or heavy axial lifts.",
+    );
+  }
+  if (deload) {
+    rules.push(
+      "Deload active: reduce volume (max 3 sets/exercise, <= 12 total sets) and keep RPE <= 7.",
+    );
+  } else if (holdOrReduce && !recovery) {
+    rules.push(
+      "Hold or reduce progression due to recent pain, fatigue, or missed sessions (RPE <= 8, no load increases).",
+    );
+  } else if (!holdOrReduce) {
+    rules.push(
+      "Progression bound: increase load by at most 10% (or 5 kg / 10 lb) and sets by at most +2 over recent sessions.",
+    );
+  }
+  if (recovery) {
+    rules.push(
+      `Readiness limit: RPE <= ${maxRpe}, max ${maxSetsPerExercise} sets/exercise, no load increases. ${
+        recovery === "recovery"
+          ? "Keep the session to easy recovery and prescribed OT/PT work."
+          : "Use lighter loads and include an RPE in each working exercise's intensity."
+      } Follow clinician restrictions in all cases.`,
+    );
+  }
+  rules.push(
+    `Time bound: fit within ${profile.sessionMinutes} minutes (max ${maxTotalSets} total working sets).`,
+  );
+
+  return {
+    clearanceHold,
+    deload,
+    holdOrReduce,
+    maxRpe,
+    maxSetsPerExercise,
+    maxTotalSets,
+    recentLoads,
+    rules,
+  };
+}
+
+const STOP_WORDS = new Set([
+  "with",
+  "and",
+  "for",
+  "the",
+  "per",
+  "set",
+  "sets",
+  "rep",
+  "reps",
+  "hold",
+  "holds",
+  "time",
+  "times",
+  "min",
+  "minute",
+  "minutes",
+  "sec",
+  "second",
+  "seconds",
+  "daily",
+  "week",
+  "weeks",
+  "each",
+  "side",
+  "both",
+  "sides",
+  "light",
+  "gentle",
+  "heavy",
+  "deep",
+  "high",
+  "impact",
+  "exercises",
+  "exercise",
+  "movements",
+  "movement",
+]);
+
+function keywords(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !/\d/.test(w) && !STOP_WORDS.has(w))
+    .map((w) => {
+      if (w.length > 5 && w.endsWith("ing")) return w.slice(0, -3);
+      if (w.length > 3 && w.endsWith("s")) return w.slice(0, -1);
+      return w;
+    })
+    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
+}
+
+function matchesKeywords(haystack: string, targetWords: string[]): boolean {
+  if (!targetWords.length) return false;
+  const hayWords = new Set(keywords(haystack));
+  const hayNorm = haystack.toLowerCase();
+  const hits = targetWords.filter((w) => hayWords.has(w) || hayNorm.includes(w)).length;
+  return hits >= Math.min(2, targetWords.length);
+}
+
+const EXERCISE_EQUIPMENT_PATTERNS: [EquipmentCategory, RegExp][] = [
+  ["barbell", /\b(barbells?|bb|ez[- ]bars?|trap bars?|hex bars?|smith machines?)\b/i],
+  ["dumbbell", /\b(dumbbells?|dbs?|kettlebells?|kbs?)\b/i],
+  ["band", /\b(resistance bands?|banded|mini[- ]bands?|band pulls?|band[- ]assisted)\b/i],
+  ["cable", /\b(cables?|pulleys?|rope pushdowns?)\b/i],
+  [
+    "machine",
+    /\b(machines?|leg press|leg extensions?|leg curls?|hack squats?|pec deck|lat pulldowns?|seated row machines?|chest press machines?|smith machines?|assisted pull[- ]ups?)\b/i,
+  ],
+];
+
+const FLAG_FORBIDDEN_EXERCISES: [string, RegExp, string][] = [
+  [
+    "knee",
+    /\b(jumps?|jumping|plyo|plyometrics?|burpees?|box jumps?|jump squats?|jumping lunges?)\b/i,
+    "knee restriction (no jumping/plyometrics)",
+  ],
+  [
+    "ankle",
+    /\b(jumps?|jumping|plyo|plyometrics?|burpees?|box jumps?|jump squats?)\b/i,
+    "ankle restriction (no jumping/plyometrics)",
+  ],
+  [
+    "shoulder",
+    /\b(behind[- ]the[- ]neck|dips?|upright rows?)\b/i,
+    "shoulder restriction (no behind-the-neck press, dips, or upright rows)",
+  ],
+  [
+    "osteoporosis",
+    /\b(sit[- ]ups?|crunch(es)?|russian twists?|toe touch(es)?)\b/i,
+    "osteoporosis restriction (no loaded spinal flexion/twisting)",
+  ],
+  [
+    "elbow_wrist",
+    /\b(skull[- ]?crushers?|straight[- ]bar curls?|preacher curls?)\b/i,
+    "elbow/wrist restriction (use neutral grips, avoid skull crushers/straight-bar curls)",
+  ],
+];
+
+/** Validates a generated workout against OT/PT routines, restrictions, equipment, time, and safety guardrails. */
+export function checkWorkoutSafety(
+  profile: Profile,
+  plan: WorkoutPlan,
+  ctx: {
+    trainingDay: boolean;
+    flags: string[];
+    recent: RecentDay[];
+    recovery?: "reduced" | "recovery";
+  },
+): string[] {
+  const problems: string[] = [];
+  const guardrails = workoutGuardrails(profile, ctx.flags, ctx.recent, ctx.recovery);
+  const equip = availableEquipment(profile);
+
+  // 1. Time limits
+  if (plan.durationMinutes > profile.sessionMinutes) {
+    problems.push(
+      `durationMinutes (${plan.durationMinutes} min) exceeds available workout time (${profile.sessionMinutes} min)`,
+    );
+  }
+  const totalSets = plan.exercises.reduce((sum, e) => sum + e.sets, 0);
+  if ((ctx.trainingDay || ctx.recovery) && totalSets > guardrails.maxTotalSets) {
+    problems.push(
+      `total working sets (${totalSets}) exceeds time/volume limit (${guardrails.maxTotalSets} sets for ${profile.sessionMinutes} min)`,
+    );
+  }
+
+  // 2. Equipment constraints
+  for (const ex of plan.exercises) {
+    const isBand = /\bband(ed)?\b/i.test(ex.name);
+    for (const [category, pattern] of EXERCISE_EQUIPMENT_PATTERNS) {
+      if (!equip.disallowed.has(category)) continue;
+      if ((category === "cable" || category === "machine") && isBand) continue;
+      if (pattern.test(ex.name)) {
+        problems.push(
+          `exercise "${ex.name}" requires ${category} which is unavailable for ${equip.location} (${equip.tier})`,
+        );
+      }
+    }
+  }
+
+  // 3. Active OT/PT recommended exercises
+  if (profile.otPt?.enrolled && profile.otPt.recommendedExercises.trim()) {
+    const fullWorkoutText = [
+      ...plan.warmup,
+      ...plan.exercises.map((e) => `${e.name} ${e.notes}`),
+      ...plan.cooldown,
+    ].join("\n");
+    const items = profile.otPt.recommendedExercises
+      .split(/[,;\n]+|\band\b/i)
+      .map((s) => s.trim())
+      .filter((s) => keywords(s).length > 0);
+    for (const item of items) {
+      if (!matchesKeywords(fullWorkoutText, keywords(item))) {
+        problems.push(`missing active OT/PT exercise/routine: "${item}"`);
+      }
+    }
+  }
+
+  // 4. Clinician & injury restrictions
+  const restrictionSources = [
+    profile.otPt?.enrolled ? profile.otPt.clinicianRestrictions : "",
+    profile.injuries,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const restrictionPhrases: string[] = [];
+  const restrictRe = /\b(?:no|avoid|do not|don't|limit|skip|exclude)\s+([^,.;\n]+)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = restrictRe.exec(restrictionSources)) !== null) {
+    if (m[1]?.trim()) restrictionPhrases.push(m[1].trim());
+  }
+
+  const movementNames = [...plan.exercises.map((e) => e.name), ...plan.warmup, ...plan.cooldown];
+  for (const name of movementNames) {
+    for (const phrase of restrictionPhrases) {
+      const words = keywords(phrase);
+      if (words.length && matchesKeywords(name, words)) {
+        problems.push(`breaks clinician/injury restriction ("${phrase}"): "${name}"`);
+      }
+    }
+    for (const [flag, pattern, reason] of FLAG_FORBIDDEN_EXERCISES) {
+      if (ctx.flags.includes(flag) && pattern.test(name)) {
+        problems.push(`breaks ${reason}: "${name}"`);
+      }
+    }
+    if (
+      ctx.flags.includes("lower_back") &&
+      !profile.doctorCleared &&
+      /\b(barbell back squat|back squat|conventional deadlift|barbell deadlift|good morning)\b/i.test(
+        name,
+      )
+    ) {
+      problems.push(`breaks lower_back restriction (heavy axial loading): "${name}"`);
+    }
+    if (
+      guardrails.clearanceHold &&
+      /\b(jumps?|jumping|plyo|plyometrics?|burpees?|box jumps?|sprints?|hiit|1rm|cleans?|snatch(es)?|barbell back squats?|conventional deadlifts?)\b/i.test(
+        name,
+      )
+    ) {
+      problems.push(`breaks clinician-clearance hold (high-impact/heavy lift): "${name}"`);
+    }
+  }
+
+  // 5. Safety guardrails: progression bounds, deloads, clearance holds
+  for (const ex of plan.exercises) {
+    const rpe = parseRpe(ex.intensity);
+    if (ctx.recovery === "reduced" && ctx.trainingDay && rpe === null) {
+      problems.push(`"${ex.name}" needs an RPE to check the readiness limit`);
+    }
+    if (rpe !== null && rpe > guardrails.maxRpe) {
+      const why = ctx.recovery
+        ? `readiness limit (max RPE ${guardrails.maxRpe})`
+        : guardrails.clearanceHold
+          ? "clinician-clearance hold (max RPE 6)"
+          : guardrails.deload
+            ? "deload (max RPE 7)"
+            : `safety guardrail (max RPE ${guardrails.maxRpe})`;
+      problems.push(`"${ex.name}" intensity (${ex.intensity}) exceeds ${why}`);
+    }
+    if (ex.sets > guardrails.maxSetsPerExercise) {
+      problems.push(
+        `"${ex.name}" sets (${ex.sets}) exceeds limit (${guardrails.maxSetsPerExercise} sets)`,
+      );
+    }
+    const prev = guardrails.recentLoads.get(normalizeExerciseName(ex.name));
+    if (prev) {
+      const load = parseLoad(ex.intensity);
+      if (load && load.unit === prev.unit) {
+        if (guardrails.holdOrReduce && load.value > prev.value) {
+          problems.push(
+            `"${ex.name}" load (${load.value} ${load.unit}) increases over recent (${prev.value} ${prev.unit}) during hold/deload`,
+          );
+        } else {
+          const maxJump = Math.max(prev.unit === "kg" ? 5 : 10, prev.value * 0.1);
+          if (load.value > prev.value + maxJump) {
+            problems.push(
+              `"${ex.name}" load (${load.value} ${load.unit}) exceeds progression bound from ${prev.value} ${prev.unit}`,
+            );
+          }
+        }
+      }
+      if (guardrails.holdOrReduce && ex.sets > prev.sets) {
+        problems.push(
+          `"${ex.name}" sets (${ex.sets}) increases over recent (${prev.sets}) during hold/deload`,
+        );
+      } else if (ex.sets > prev.sets + 2) {
+        problems.push(
+          `"${ex.name}" sets (${ex.sets}) exceeds progression bound from ${prev.sets} sets`,
+        );
+      }
+    }
+  }
+
+  return problems;
+}
+
+const exerciseKey = (names: string[]): string =>
+  [
+    ...new Set(
+      names.map((n) =>
+        n
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N}]+/gu, " ")
+          .trim(),
+      ),
+    ),
+  ]
+    .sort()
+    .join("|");
+
+/**
+ * Problems when a training session is identical to the previous training session (the same
+ * exercises, whatever the order), worded for the model to fix. `history` is oldest first;
+ * rest days don't count, so the check looks at the latest earlier session before `date`.
+ */
+export function checkWorkoutRotation(
+  plan: Pick<WorkoutPlan, "rest" | "exercises">,
+  history: Pick<HistoryDay, "date" | "workout">[],
+  date: string,
+): string[] {
+  if (plan.rest || !plan.exercises.length) return [];
+  const previous = history.filter((d) => d.date < date && d.workout).at(-1);
+  if (!previous?.workout) return [];
+  const key = exerciseKey(plan.exercises.map((e) => e.name));
+  if (key !== exerciseKey(previous.workout.exercises)) return [];
+  return [
+    `this session repeats the exercises of the previous session ("${previous.workout.title}", ${previous.date}); back-to-back sessions must not be identical. Change the exercises or variations.`,
+  ];
 }

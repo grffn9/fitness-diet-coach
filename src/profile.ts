@@ -1,11 +1,17 @@
 import {
+  BUDGET_PERIODS,
   CONDITIONS,
   CONSTRAINTS,
   DIET_STYLES,
+  DRINKING_LEVELS,
   EQUIPMENT,
+  EXTERNAL_WORKOUT_INTENSITIES,
   GOALS,
   SPLITS,
+  TRAINING_LOCATIONS,
   type CheckIn,
+  type ExternalWorkout,
+  type OtPtStatus,
   type Profile,
 } from "./types.ts";
 
@@ -21,7 +27,7 @@ export class ValidationError extends Error {
 
 type Input = Record<string, unknown>;
 
-class Reader {
+export class Reader {
   readonly problems: string[] = [];
   private readonly input: Input;
 
@@ -79,6 +85,34 @@ class Reader {
   }
 }
 
+export const defaultOtPt = (): OtPtStatus => ({
+  enrolled: false,
+  condition: "",
+  recommendedExercises: "",
+  clinicianRestrictions: "",
+});
+
+/** Fills in defaults for fields added after a profile was originally saved. */
+export function withProfileDefaults(profile: Partial<Profile> & Pick<Profile, "age">): Profile {
+  return {
+    trainingLocation: "gym",
+    homeEquipment: "",
+    gymEquipment: "",
+    eatingMinutes: 30,
+    foodBudgetAmount: null,
+    foodBudgetPeriod: "weekly",
+    foodBudgetNotes: "",
+    drinkingLevel: "none",
+    drinksPerWeek: null,
+    drinkingNotes: "",
+    ...profile,
+    otPt: {
+      ...defaultOtPt(),
+      ...(profile.otPt && typeof profile.otPt === "object" ? profile.otPt : {}),
+    },
+  } as Profile;
+}
+
 /** Checks and normalizes the profile form. Throws ValidationError listing every problem. */
 export function parseProfile(input: unknown): Profile {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
@@ -92,6 +126,28 @@ export function parseProfile(input: unknown): Profile {
   if (trainingDays.length < 1) r.problems.push("Pick at least one training day");
   const planTime = r.text("planTime") || "20:00";
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(planTime)) r.problems.push("Plan time must be HH:MM");
+
+  const rawOtPt = (input as Input).otPt;
+  if (
+    rawOtPt !== undefined &&
+    rawOtPt !== null &&
+    (typeof rawOtPt !== "object" || Array.isArray(rawOtPt))
+  ) {
+    r.problems.push("OT/PT status must be an object");
+  }
+  const otPtInput =
+    rawOtPt && typeof rawOtPt === "object" && !Array.isArray(rawOtPt) ? (rawOtPt as Input) : {};
+  const otPtReader = new Reader(otPtInput);
+  if (otPtInput.enrolled !== undefined && typeof otPtInput.enrolled !== "boolean") {
+    otPtReader.problems.push("OT/PT enrolled must be true or false");
+  }
+  const otPt: OtPtStatus = {
+    enrolled: otPtInput.enrolled === true,
+    condition: otPtReader.text("condition", 2000),
+    recommendedExercises: otPtReader.text("recommendedExercises", 4000),
+    clinicianRestrictions: otPtReader.text("clinicianRestrictions", 4000),
+  };
+  r.problems.push(...otPtReader.problems);
 
   const profile: Profile = {
     name: r.text("name", 80),
@@ -110,7 +166,10 @@ export function parseProfile(input: unknown): Profile {
     ] as const),
     trainingDays: trainingDays.sort(),
     sessionMinutes: r.number("sessionMinutes", "Session length", 15, 180, 60),
+    trainingLocation: r.choice("trainingLocation", "Training location", TRAINING_LOCATIONS, "gym"),
     equipment: r.choice("equipment", "Equipment", EQUIPMENT),
+    homeEquipment: r.text("homeEquipment", 2000),
+    gymEquipment: r.text("gymEquipment", 2000),
     preferredSplit: r.choice("preferredSplit", "Split", ["auto", ...SPLITS] as const, "auto"),
     activityLevel: r.choice(
       "activityLevel",
@@ -123,6 +182,7 @@ export function parseProfile(input: unknown): Profile {
     medications: r.text("medications"),
     medicalNotes: r.text("medicalNotes", 20_000),
     doctorCleared: (input as Input).doctorCleared === true,
+    otPt,
     dietStyle: r.choice("dietStyle", "Diet style", DIET_STYLES, "omnivore"),
     constraints: r.list("constraints", "diet constraints", CONSTRAINTS),
     allergies: r.text("allergies"),
@@ -130,6 +190,13 @@ export function parseProfile(input: unknown): Profile {
     favoriteMeals: r.text("favoriteMeals"),
     mealsPerDay: r.number("mealsPerDay", "Meals per day", 2, 6, 3),
     cookingMinutes: r.number("cookingMinutes", "Cooking time", 5, 240, 45),
+    eatingMinutes: r.number("eatingMinutes", "Eating time", 5, 240, 30),
+    foodBudgetAmount: r.optionalNumber("foodBudgetAmount", "Food budget", 0, 10000),
+    foodBudgetPeriod: r.choice("foodBudgetPeriod", "Food budget period", BUDGET_PERIODS, "weekly"),
+    foodBudgetNotes: r.text("foodBudgetNotes", 2000),
+    drinkingLevel: r.choice("drinkingLevel", "Drinking preference", DRINKING_LEVELS, "none"),
+    drinksPerWeek: r.optionalNumber("drinksPerWeek", "Drinks per week", 0, 100),
+    drinkingNotes: r.text("drinkingNotes", 2000),
     dietNotes: r.text("dietNotes"),
     planMode: r.choice("planMode", "Plan mode", ["evening", "morning"] as const, "evening"),
     planTime,
@@ -146,7 +213,14 @@ export function parseCheckIn(input: unknown): CheckIn {
   }
   const r = new Reader(input as Input);
   const date = r.text("date");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) r.problems.push("Date must be YYYY-MM-DD");
+  const day = new Date(`${date}T00:00:00Z`);
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+    !Number.isFinite(day.getTime()) ||
+    day.toISOString().slice(0, 10) !== date
+  ) {
+    r.problems.push("Date must be a calendar day in YYYY-MM-DD format");
+  }
   const checkIn: CheckIn = { date };
   const weight = r.optionalNumber("weightKg", "Weight (kg)", 30, 350);
   if (weight !== null) checkIn.weightKg = weight;
@@ -167,6 +241,9 @@ export function parseCheckIn(input: unknown): CheckIn {
   if (energy !== null) checkIn.energy = energy;
   const sleep = r.optionalNumber("sleepHours", "Sleep", 0, 16);
   if (sleep !== null) checkIn.sleepHours = sleep;
+  if (raw.externalWorkouts !== undefined) {
+    checkIn.externalWorkouts = parseExternalWorkouts(raw.externalWorkouts, r.problems);
+  }
   if (raw.mealAdherence) {
     checkIn.mealAdherence = r.choice("mealAdherence", "Meal adherence", [
       "all",
@@ -181,4 +258,29 @@ export function parseCheckIn(input: unknown): CheckIn {
   }
   if (r.problems.length) throw new ValidationError(r.problems);
   return checkIn;
+}
+
+function parseExternalWorkouts(raw: unknown, problems: string[]): ExternalWorkout[] {
+  if (!Array.isArray(raw) || raw.length > 12) {
+    problems.push("External workouts must be a list of up to 12 activities");
+    return [];
+  }
+  const workouts = raw.flatMap((entry: unknown, index) => {
+    const label = `External workout ${index + 1}`;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      problems.push(`${label} must be an object`);
+      return [];
+    }
+    const row = new Reader(entry as Input);
+    const type = row.text("type", 80);
+    if (!type) row.problems.push("type is required");
+    const durationMinutes = row.number("durationMinutes", "duration (minutes)", 1, 1440);
+    const intensity = row.choice("intensity", "intensity", EXTERNAL_WORKOUT_INTENSITIES);
+    problems.push(...row.problems.map((problem) => `${label}: ${problem}`));
+    return [{ type, durationMinutes, intensity }];
+  });
+  if (workouts.reduce((sum, workout) => sum + workout.durationMinutes, 0) > 1440) {
+    problems.push("External workouts cannot add up to more than 24 hours in one day");
+  }
+  return workouts;
 }

@@ -2,8 +2,17 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#2f6f4f" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Daily coach" />
     <title>Fitness &amp; diet coach</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/icon-192.png" sizes="192x192" type="image/png" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
     <link rel="stylesheet" href="/styles.css" />
     <script type="module" src="/app.js"></script>
   </head>
@@ -14,13 +23,93 @@
         <span>Daily coach</span>
       </div>
       <nav>
+        <span id="user-badge" class="user-badge muted small" hidden></span>
         <button type="button" class="link" data-view="dashboard" hidden>Dashboard</button>
-        <button type="button" class="link" data-view="profile">Profile</button>
+        <button type="button" class="link" data-view="profile" hidden>Profile</button>
+        <button type="button" id="server-settings-btn" class="link" hidden>Server</button>
+        <button type="button" id="sign-out" class="link" hidden>Sign out</button>
       </nav>
     </header>
 
     <main>
       <p id="loading" class="muted center">Loading…</p>
+
+      <!-- Server URL configuration for sideloaded builds -->
+      <section id="server-panel" class="card server-panel" hidden>
+        <div class="card-head">
+          <div>
+            <p class="eyebrow">Connection</p>
+            <h2>Server URL</h2>
+          </div>
+          <span id="server-mode-badge" class="pill">Not configured</span>
+        </div>
+        <p class="muted small">
+          Enter your fitness-diet-coach server URL (for example http://192.168.1.50:4317 or
+          https://coach.example.com).
+        </p>
+        <form id="server-form" novalidate>
+          <label>
+            Coach server URL
+            <input
+              name="serverUrl"
+              type="url"
+              inputmode="url"
+              autocomplete="url"
+              placeholder="http://192.168.1.50:4317"
+            />
+          </label>
+          <p id="server-status" class="muted small" role="status" hidden></p>
+          <div class="server-actions">
+            <button type="submit" id="server-save" class="primary">Save server</button>
+            <button type="button" id="server-reset">Clear server</button>
+            <button type="button" id="server-close" class="link">Close</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Sign in / Register -->
+      <section id="auth-view" hidden>
+        <div class="auth-card card">
+          <div class="auth-tabs" role="tablist">
+            <button type="button" role="tab" data-auth-mode="login" aria-selected="true">
+              Sign in
+            </button>
+            <button type="button" role="tab" data-auth-mode="register" aria-selected="false">
+              Create account
+            </button>
+          </div>
+          <h1 id="auth-title">Sign in</h1>
+          <p id="auth-subtitle" class="muted">
+            Each account keeps its own profile, plans, check-ins, and history.
+          </p>
+          <form id="auth-form" novalidate>
+            <label>
+              Username
+              <input
+                name="username"
+                autocomplete="username"
+                minlength="2"
+                maxlength="64"
+                required
+              />
+            </label>
+            <label>
+              Password
+              <input
+                name="password"
+                type="password"
+                autocomplete="current-password"
+                minlength="8"
+                required
+              />
+            </label>
+            <p id="auth-error" class="error" role="alert" hidden></p>
+            <div class="actions">
+              <button type="submit" id="auth-submit" class="primary">Sign in</button>
+            </div>
+          </form>
+        </div>
+      </section>
 
       <!-- Profile -->
       <section id="profile-view" hidden>
@@ -105,7 +194,15 @@
                 </select>
               </label>
               <label
-                >Equipment
+                >Where you train
+                <select name="trainingLocation">
+                  <option value="gym">Gym</option>
+                  <option value="home">Home</option>
+                  <option value="both">Both gym and home</option>
+                </select>
+              </label>
+              <label
+                >Primary equipment
                 <select name="equipment">
                   <option value="full_gym">Full gym</option>
                   <option value="home_barbell">Home gym with barbell</option>
@@ -115,7 +212,7 @@
                 </select>
               </label>
               <label
-                >Session length (minutes)
+                >Workout time limit (minutes)
                 <input name="sessionMinutes" type="number" min="15" max="180" value="60" />
               </label>
               <label
@@ -138,6 +235,24 @@
                   <option value="ppl_x2">PPL twice a week</option>
                   <option value="full_body_conditioning">Full body + conditioning</option>
                 </select>
+              </label>
+            </div>
+            <div class="grid">
+              <label
+                >Home equipment
+                <textarea
+                  name="homeEquipment"
+                  rows="2"
+                  placeholder="e.g. adjustable dumbbells, pull-up bar, bench"
+                ></textarea>
+              </label>
+              <label
+                >Gym equipment
+                <textarea
+                  name="gymEquipment"
+                  rows="2"
+                  placeholder="e.g. squat racks, cable machines, kettlebells"
+                ></textarea>
               </label>
             </div>
             <div class="field">
@@ -191,7 +306,41 @@
           </fieldset>
 
           <fieldset>
-            <legend>Diet</legend>
+            <legend>OT / PT care</legend>
+            <label class="check">
+              <input type="checkbox" name="otPtEnrolled" />
+              Currently enrolled in occupational or physical therapy (OT/PT)
+            </label>
+            <div id="ot-pt-details">
+              <label
+                >Condition or reason for OT/PT
+                <textarea
+                  name="otPtCondition"
+                  rows="2"
+                  placeholder="e.g. post-ACL rehab, rotator cuff tendinopathy"
+                ></textarea>
+              </label>
+              <label
+                >Recommended exercises or routines
+                <textarea
+                  name="otPtRecommendedExercises"
+                  rows="2"
+                  placeholder="e.g. terminal knee extensions, band external rotations 3x15"
+                ></textarea>
+              </label>
+              <label
+                >Clinician restrictions
+                <textarea
+                  name="otPtClinicianRestrictions"
+                  rows="2"
+                  placeholder="e.g. no deep squats below 90 degrees, no overhead pressing"
+                ></textarea>
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset>
+            <legend>Diet, budget &amp; drinking</legend>
             <div class="grid">
               <label
                 >Diet style
@@ -211,9 +360,47 @@
               </label>
               <label
                 >Cooking time per day (minutes)
-                <input name="cookingMinutes" type="number" min="5" max="240" value="45" />
+                <input
+                  name="cookingMinutes"
+                  type="number"
+                  min="5"
+                  max="240"
+                  step="any"
+                  value="45"
+                />
+              </label>
+              <label
+                >Eating time per meal (minutes)
+                <input name="eatingMinutes" type="number" min="5" max="240" step="any" value="30" />
+              </label>
+              <label
+                >Food budget (optional)
+                <input
+                  name="foodBudgetAmount"
+                  type="number"
+                  min="0"
+                  max="10000"
+                  step="any"
+                  placeholder="e.g. 120"
+                />
+              </label>
+              <label
+                >Budget period
+                <select name="foodBudgetPeriod">
+                  <option value="weekly" selected>Per week</option>
+                  <option value="daily">Per day</option>
+                  <option value="monthly">Per month</option>
+                </select>
               </label>
             </div>
+            <label
+              >Food budget restrictions or notes
+              <textarea
+                name="foodBudgetNotes"
+                rows="2"
+                placeholder="e.g. store brands, bulk staples, avoid expensive specialty items"
+              ></textarea>
+            </label>
             <div class="field">
               <span class="label">Constraints</span>
               <div class="chips" id="constraints"></div>
@@ -236,12 +423,42 @@
                 placeholder="e.g. Greek yogurt bowls, chicken burrito bowls, Thai curries"
               ></textarea>
             </label>
+            <div class="grid">
+              <label
+                >Drinking preference (alcohol)
+                <select name="drinkingLevel">
+                  <option value="none">None</option>
+                  <option value="occasional">Occasional</option>
+                  <option value="moderate">Moderate</option>
+                  <option value="regular">Regular</option>
+                </select>
+              </label>
+              <label
+                >Drinks per week (optional)
+                <input
+                  name="drinksPerWeek"
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="any"
+                  placeholder="e.g. 2"
+                />
+              </label>
+            </div>
+            <label
+              >Beverage &amp; drinking notes
+              <textarea
+                name="drinkingNotes"
+                rows="2"
+                placeholder="e.g. black coffee, sparkling water, green tea; avoid sugary sodas"
+              ></textarea>
+            </label>
             <label
               >Other diet notes
               <textarea
                 name="dietNotes"
                 rows="2"
-                placeholder="e.g. no breakfast on weekdays, budget-friendly"
+                placeholder="e.g. no breakfast on weekdays, meal-prep friendly"
               ></textarea>
             </label>
           </fieldset>
@@ -297,6 +514,8 @@
           Plans stay at moderate intensity until you tick "cleared" on your profile.
         </div>
 
+        <div id="travel-banner" class="banner travel" role="status" hidden></div>
+
         <div class="plan-bar">
           <span id="plan-status" class="muted"></span>
           <button type="button" id="build-plan" class="primary">Build plan</button>
@@ -307,8 +526,83 @@
           <article class="card" id="meals-card"></article>
 
           <aside class="side">
+            <article class="card" id="travel-card">
+              <h2>Travel mode</h2>
+              <p class="muted small">
+                Going on a trip? Plans use your travel equipment and where you'll get food, while
+                keeping every allergy, injury and OT/PT rule. Your home profile stays as it is and
+                comes back when the trip ends.
+              </p>
+              <div id="travel-active" hidden>
+                <div id="travel-summary"></div>
+                <div class="plan-bar">
+                  <button type="button" id="travel-plan" class="primary">Build trip plan</button>
+                  <button type="button" id="travel-end">End trip</button>
+                </div>
+                <p class="small">
+                  <a href="#dining-card" id="travel-dining-link" class="travel-dining-link">
+                    Going out to eat on this trip →
+                  </a>
+                </p>
+              </div>
+              <form id="travel-form" novalidate>
+                <label
+                  >Where are you going?
+                  <input name="location" maxlength="120" placeholder="e.g. Tokyo" required />
+                </label>
+                <div class="grid two">
+                  <label
+                    >Trip length (days)
+                    <input name="durationDays" type="number" min="1" max="90" value="5" />
+                  </label>
+                  <label
+                    >Equipment on the trip
+                    <select name="equipment">
+                      <option value="bodyweight">Bodyweight only</option>
+                      <option value="bands">Resistance bands</option>
+                      <option value="dumbbells">Dumbbells</option>
+                      <option value="home_barbell">Barbell and rack</option>
+                      <option value="full_gym">Full gym (hotel or local gym)</option>
+                    </select>
+                  </label>
+                </div>
+                <label
+                  >Equipment details
+                  <input
+                    name="equipmentNotes"
+                    maxlength="2000"
+                    placeholder="e.g. hotel gym with dumbbells to 25 kg"
+                  />
+                </label>
+                <label
+                  >Where most food comes from
+                  <select name="primaryFoodSource">
+                    <option value="restaurants">Restaurants</option>
+                    <option value="restaurants_and_convenience">
+                      Restaurants and convenience stores
+                    </option>
+                    <option value="convenience_store">Convenience stores</option>
+                    <option value="grocery_no_kitchen">Grocery store, no kitchen</option>
+                    <option value="kitchenette">Kitchenette or microwave</option>
+                    <option value="full_kitchen">Full kitchen</option>
+                  </select>
+                </label>
+                <label
+                  >Food details
+                  <input
+                    name="foodNotes"
+                    maxlength="2000"
+                    placeholder="e.g. hotel breakfast buffet included"
+                  />
+                </label>
+                <button type="submit" class="primary">Start trip</button>
+              </form>
+              <p id="travel-msg" class="muted small" role="status"></p>
+            </article>
+
             <article class="card">
               <h2>Check in for <span id="checkin-date"></span></h2>
+              <div id="readiness" role="status"></div>
               <form id="checkin-form" novalidate>
                 <div class="grid two">
                   <label
@@ -378,9 +672,59 @@
                     placeholder="e.g. loved the curry, lunch was too big"
                   ></textarea>
                 </label>
+                <fieldset>
+                  <legend>External workouts</legend>
+                  <div id="external-workouts"></div>
+                  <button type="button" id="add-external-workout">Add external workout</button>
+                </fieldset>
                 <p id="checkin-msg" class="muted small" role="status"></p>
-                <button type="submit">Save check-in</button>
+                <button type="submit" id="checkin-save">Save check-in</button>
               </form>
+              <template id="external-workout-row">
+                <fieldset class="grid two">
+                  <legend>Activity</legend>
+                  <label>
+                    Type
+                    <input
+                      name="externalWorkoutType"
+                      placeholder="e.g. Soccer"
+                      maxlength="80"
+                      required
+                    />
+                  </label>
+                  <label>
+                    Duration (minutes)
+                    <input
+                      name="externalWorkoutMinutes"
+                      type="number"
+                      min="1"
+                      max="1440"
+                      step="any"
+                      required
+                    />
+                  </label>
+                  <label>
+                    Intensity
+                    <select name="externalWorkoutIntensity">
+                      <option value="low">Low</option>
+                      <option value="moderate" selected>Moderate</option>
+                      <option value="high">High</option>
+                    </select>
+                  </label>
+                  <button type="button" data-remove-workout>Remove activity</button>
+                </fieldset>
+              </template>
+            </article>
+
+            <article class="card" id="shopping-card">
+              <h2>Weekly shopping list</h2>
+              <p id="shopping-range" class="muted small"></p>
+              <div class="plan-bar">
+                <span id="shopping-status" class="muted small" role="status"></span>
+                <button type="button" id="build-shopping">Generate shopping list</button>
+              </div>
+              <div id="shopping-summary"></div>
+              <ul id="shopping-items" class="shopping"></ul>
             </article>
 
             <article class="card">
@@ -394,6 +738,92 @@
             </article>
           </aside>
         </div>
+
+        <article class="card dining-section" id="dining-card">
+          <div class="card-head">
+            <div>
+              <p class="eyebrow">Dining</p>
+              <h2>Going out to eat</h2>
+            </div>
+            <span id="dining-trip-pill" class="pill" hidden></span>
+          </div>
+          <p class="muted small">
+            Paste menu text or upload a menu photo to get ranked meal and drink picks matched to
+            your allergies, restrictions, drinking preferences and remaining daily macros.
+          </p>
+          <div id="dining-macros" class="meal-guidance"></div>
+          <div id="dining-image-note" class="banner warn" hidden></div>
+          <div id="dining-prompt" class="banner warn" role="alert" hidden></div>
+          <form id="dining-form" novalidate>
+            <div class="grid">
+              <label>
+                Restaurant or venue (optional)
+                <input name="venue" maxlength="120" placeholder="e.g. Neighborhood bistro" />
+              </label>
+              <label class="file">
+                Menu photo (optional)
+                <input
+                  type="file"
+                  id="dining-image"
+                  name="menuImage"
+                  accept="image/jpeg,image/png,image/gif,image/webp"
+                />
+              </label>
+            </div>
+            <div id="dining-image-meta" class="dining-image-meta" hidden>
+              <span id="dining-image-name" class="small muted"></span>
+              <button type="button" id="dining-image-clear">Remove photo</button>
+            </div>
+            <div id="dining-travel-toggle" class="dining-travel-toggle" hidden>
+              <label class="check">
+                <input type="checkbox" id="dining-link-travel" name="linkTravel" />
+                <span id="dining-link-travel-label">Use active trip context</span>
+              </label>
+            </div>
+            <div id="dining-eaten-slots" hidden></div>
+            <details class="dining-eaten-details">
+              <summary>Adjust macros already eaten today (optional)</summary>
+              <div class="grid">
+                <label>
+                  Calories eaten
+                  <input name="eatenCalories" type="number" min="0" max="10000" />
+                </label>
+                <label>
+                  Protein eaten (g)
+                  <input name="eatenProteinG" type="number" min="0" max="1000" />
+                </label>
+                <label>
+                  Carbs eaten (g)
+                  <input name="eatenCarbsG" type="number" min="0" max="2000" />
+                </label>
+                <label>
+                  Fat eaten (g)
+                  <input name="eatenFatG" type="number" min="0" max="1000" />
+                </label>
+                <label>
+                  Drinks already had today
+                  <input name="eatenDrinks" type="number" min="0" max="20" step="0.5" />
+                </label>
+              </div>
+            </details>
+            <label>
+              Menu text
+              <textarea
+                id="dining-menu-text"
+                name="menuText"
+                rows="5"
+                maxlength="20000"
+                placeholder="Paste menu items, ingredients, or drink list here…"
+              ></textarea>
+            </label>
+            <p id="dining-status" class="muted small" role="status"></p>
+            <div class="actions">
+              <button type="submit" id="dining-submit" class="primary">Get recommendations</button>
+            </div>
+          </form>
+          <div id="dining-results"></div>
+          <div id="dining-history"></div>
+        </article>
 
         <footer class="footer muted small">
           <span id="models-line"></span>

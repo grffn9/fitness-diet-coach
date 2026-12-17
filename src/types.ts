@@ -15,7 +15,10 @@ export interface Profile {
   /** Weekdays to train, 0 = Sunday. */
   trainingDays: number[];
   sessionMinutes: number;
+  trainingLocation: TrainingLocation;
   equipment: Equipment;
+  homeEquipment: string;
+  gymEquipment: string;
   /** "auto" lets the exercise agent pick the split. */
   preferredSplit: SplitId | "auto";
   activityLevel: "sedentary" | "light" | "moderate" | "active";
@@ -25,6 +28,7 @@ export interface Profile {
   medications: string;
   medicalNotes: string;
   doctorCleared: boolean;
+  otPt: OtPtStatus;
 
   dietStyle: DietStyle;
   constraints: Constraint[];
@@ -33,6 +37,13 @@ export interface Profile {
   favoriteMeals: string;
   mealsPerDay: number;
   cookingMinutes: number;
+  eatingMinutes: number;
+  foodBudgetAmount: number | null;
+  foodBudgetPeriod: BudgetPeriod;
+  foodBudgetNotes: string;
+  drinkingLevel: DrinkingLevel;
+  drinksPerWeek: number | null;
+  drinkingNotes: string;
   dietNotes: string;
 
   /** evening plans tomorrow at planTime; morning plans today at planTime. */
@@ -51,8 +62,24 @@ export const GOALS = [
 ] as const;
 export type Goal = (typeof GOALS)[number];
 
+export const TRAINING_LOCATIONS = ["gym", "home", "both"] as const;
+export type TrainingLocation = (typeof TRAINING_LOCATIONS)[number];
+
 export const EQUIPMENT = ["full_gym", "home_barbell", "dumbbells", "bands", "bodyweight"] as const;
 export type Equipment = (typeof EQUIPMENT)[number];
+
+export const BUDGET_PERIODS = ["daily", "weekly", "monthly"] as const;
+export type BudgetPeriod = (typeof BUDGET_PERIODS)[number];
+
+export const DRINKING_LEVELS = ["none", "occasional", "moderate", "regular"] as const;
+export type DrinkingLevel = (typeof DRINKING_LEVELS)[number];
+
+export interface OtPtStatus {
+  enrolled: boolean;
+  condition: string;
+  recommendedExercises: string;
+  clinicianRestrictions: string;
+}
 
 export const SPLITS = [
   "full_body",
@@ -105,6 +132,24 @@ export const CONDITIONS = [
   "recent_surgery",
 ] as const;
 
+export const EXTERNAL_WORKOUT_INTENSITIES = ["low", "moderate", "high"] as const;
+
+export interface ExternalWorkout {
+  type: string;
+  durationMinutes: number;
+  intensity: (typeof EXTERNAL_WORKOUT_INTENSITIES)[number];
+}
+
+export interface Readiness {
+  date: string;
+  status: "unlogged" | "ready" | "reduced" | "recovery";
+  latestSleep: { date: string; hours: number } | null;
+  /** Recent external activity, weighted by effort and recency, in moderate-equivalent minutes. */
+  externalLoad: number;
+  externalWorkouts: (ExternalWorkout & { date: string; load: number })[];
+  reasons: string[];
+}
+
 /** What the user reports at the end of a day. Every field but date is optional. */
 export interface CheckIn {
   date: string;
@@ -123,6 +168,7 @@ export interface CheckIn {
   /** 1-5. */
   energy?: number;
   sleepHours?: number;
+  externalWorkouts?: ExternalWorkout[];
 }
 
 export interface Split {
@@ -157,13 +203,52 @@ export interface WorkoutPlan {
 export interface Meal {
   slot: string;
   title: string;
+  /** When to eat it, as 24-hour "HH:MM". Empty only on plans made before eating times. */
+  suggestedTime: string;
   ingredients: string[];
+  /** A short summary of how to make it. */
   instructions: string;
+  /** Step-by-step recipe. Empty for no-prep meals, such as a piece of fruit. */
+  recipe: string[];
   prepMinutes: number;
+  /** How long the meal takes to eat, within the profile's eatingMinutes. */
+  eatingMinutes: number;
+  /** The model's estimate of the ingredients' cost, in the user's budget currency. */
+  estimatedCost: number | null;
+  /** What to drink with it, such as "Sparkling water" or "1 glass red wine (150 ml)". */
+  drink: string;
+  /** Standard alcoholic drinks in this meal, counted toward the drinking allowance. */
+  alcoholDrinks: number;
   calories: number;
   proteinG: number;
   carbsG: number;
   fatG: number;
+}
+
+/** The day's food budget, time and drinking limits the meals are planned and checked against. */
+export interface MealLimits {
+  /** Daily food spend from the profile budget, or null when the user set none. */
+  dailyBudget: number | null;
+  /** How the daily budget was worked out, such as "80 weekly ÷ 7". Empty when none is set. */
+  budgetNote: string;
+  /** Total cooking and prep minutes for the day. */
+  cookingMinutes: number;
+  /** Most minutes any one meal should take to eat. */
+  eatingMinutes: number;
+  /** Most standard alcoholic drinks allowed in today's plan. */
+  maxDrinks: number;
+  /** Plain words on the drinking limit and why. */
+  drinkingNote: string;
+}
+
+/** The day's totals against its limits, shown with the meals. */
+export interface MealGuidance extends MealLimits {
+  /** Sum of the meals' cost estimates, or null when any meal has none. */
+  estimatedCost: number | null;
+  /** Sum of the meals' prep minutes. */
+  totalPrepMinutes: number;
+  /** Standard alcoholic drinks in the plan. */
+  drinks: number;
 }
 
 export interface Targets {
@@ -182,6 +267,22 @@ export interface MealPlan {
   rationale: string;
   /** Ingredients that may break a constraint, from the app's own check, not the model's. */
   warnings: string[];
+  /** Budget, time, drinking, eating time and recipe limits. Missing on older plans. */
+  guidance?: MealGuidance;
+  /** Budget, time, drinking, timing or recipe problems the model didn't fix, from the app's check. */
+  issues?: string[];
+}
+
+export interface UserAccount {
+  id: string;
+  username: string;
+  passwordHash: string;
+  createdAt: string;
+}
+
+export interface PublicUser {
+  id: string;
+  username: string;
 }
 
 export interface DayPlan {
@@ -194,4 +295,154 @@ export interface DayPlan {
   meals: MealPlan;
   /** The models that wrote each part. */
   models: { exercise: string; diet: string };
+  /** The trip this plan was adapted to. Missing on home plans. */
+  travel?: PlanTravel;
+}
+
+/** One earlier day's main meals and workout, kept to avoid repeating them. */
+export interface HistoryDay {
+  date: string;
+  /** Titles of the day's main meals (every meal except snacks). */
+  mainMeals: string[];
+  /** The day's session, or null on a rest day or when it had no exercises. */
+  workout: { title: string; sessionType: string; exercises: string[] } | null;
+}
+
+/** One line on the shopping list: an ingredient with its quantity summed over the week. */
+export interface ShoppingItem {
+  /** Stable id from the ingredient name and unit, used to tick it off. */
+  key: string;
+  name: string;
+  /** "g", "ml", "cup", "tbsp", "tsp" or "" for plain counts. Weights and volumes are metric. */
+  unit: string;
+  /** The summed amount in `unit`, or null when the plans gave none (such as "salt to taste"). */
+  quantity: number | null;
+  /** The amount worded for display, such as "1.2 kg", "3" or "as needed". */
+  amount: string;
+  /** How many meals use it. */
+  uses: number;
+  /** Dietary rules this ingredient may break, from the app's own check. Empty when none. */
+  flags: string[];
+  checked: boolean;
+}
+
+/** A user's aggregated shopping list for a run of days, with the ticks they have made. */
+export interface ShoppingList {
+  startDate: string;
+  endDate: string;
+  days: number;
+  createdAt: string;
+  items: ShoppingItem[];
+  /** Days in the range that have a plan. */
+  plannedDates: string[];
+  /** Sum of the meals' cost estimates, or null when any meal has none. */
+  estimatedCost: number | null;
+  /** The profile's food budget over these days, or null when the user set none. */
+  budget: number | null;
+  budgetNote: string;
+  /** True or false when both a budget and an estimate exist; null when either is missing. */
+  withinBudget: boolean | null;
+  /** Budget and dietary problems found, from the app's check. */
+  warnings: string[];
+}
+
+/** Where most of a trip's food comes from. Sets how much cooking the meal plan may ask for. */
+export const FOOD_SOURCES = [
+  "restaurants",
+  "restaurants_and_convenience",
+  "convenience_store",
+  "grocery_no_kitchen",
+  "kitchenette",
+  "full_kitchen",
+] as const;
+export type FoodSource = (typeof FOOD_SOURCES)[number];
+
+/**
+ * A trip in Travel mode. While a trip is active, plans use its equipment and food source in place
+ * of the home profile's; the saved profile itself is never changed.
+ */
+export interface Trip {
+  id: string;
+  location: string;
+  /** Length of the trip in days, counting the start day. */
+  durationDays: number;
+  /** The day the trip started, "YYYY-MM-DD". */
+  startDate: string;
+  /** The trip's last day, "YYYY-MM-DD". After it the trip ends on its own. */
+  endDate: string;
+  /** What the user can train with while away. */
+  equipment: Equipment;
+  /** Specifics, such as "hotel gym with dumbbells to 25 kg". */
+  equipmentNotes: string;
+  primaryFoodSource: FoodSource;
+  /** Specifics, such as "hotel breakfast buffet included". */
+  foodNotes: string;
+  active: boolean;
+  startedAt: string;
+  /** When the trip was ended by hand or found past its last day. Null while active. */
+  endedAt: string | null;
+}
+
+/** The trip a plan was adapted to, kept on the plan so it can be shown and rebuilt at home. */
+export interface PlanTravel {
+  tripId: string;
+  location: string;
+  equipment: Equipment;
+  primaryFoodSource: FoodSource;
+}
+
+/** Remaining calorie and macro budget for the day before ordering out. */
+export interface MacroRemaining {
+  calories: number;
+  proteinG: number;
+  carbsG: number;
+  fatG: number;
+}
+
+/** One ranked meal or drink option recommended from a menu. */
+export interface DiningRecommendationItem {
+  rank: number;
+  name: string;
+  category: "meal" | "drink";
+  description: string;
+  /** Ordering tweaks to fit dietary rules or macros, such as "dressing on the side". */
+  modifications: string[];
+  /** Key ingredients or allergens to verify when ordering. */
+  ingredients: string[];
+  calories: number;
+  proteinG: number;
+  carbsG: number;
+  fatG: number;
+  /** Standard alcoholic drinks in this item (0 for meals and non-alcoholic drinks). */
+  alcoholDrinks: number;
+  why: string;
+  /** Dietary, allergy, or drinking-limit problems flagged by the app's own check. */
+  warnings: string[];
+}
+
+/** Ranked meal and drink recommendations for Going Out to Eat. */
+export interface DiningRecommendation {
+  meals: DiningRecommendationItem[];
+  drinks: DiningRecommendationItem[];
+  /** Deterministic warnings across all recommended items. */
+  warnings: string[];
+  notes: string;
+}
+
+/** One saved Going Out to Eat recommendation session, persisted per user. */
+export interface DiningRecord {
+  id: string;
+  date: string;
+  createdAt: string;
+  venue: string;
+  sourceType: "text" | "image";
+  menuSummary: string;
+  imageName?: string;
+  remainingMacros: MacroRemaining;
+  maxDrinksToday: number;
+  drinkingNote: string;
+  /** Active trip context when linked from Travel mode or ordered while travelling. */
+  travel?: PlanTravel;
+  recommendations: DiningRecommendation;
+  model: string;
 }

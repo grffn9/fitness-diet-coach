@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { extractJson } from "../src/agents.ts";
+import { extractJson, normalizeTime, recipeSteps } from "../src/agents.ts";
+import { mealPlanLines } from "../src/app.ts";
 import { planDue, Planner, targetDate } from "../src/planner.ts";
 import { Store } from "../src/store.ts";
 import { dailyTargets } from "../src/nutrition.ts";
@@ -123,4 +124,335 @@ test("evening mode plans tomorrow after plan time; morning mode plans today", ()
 
   const morning = profile({ planMode: "morning", planTime: "06:30" });
   assert.equal(planDue(morning, store, new Date(2026, 10, 30, 7, 0)), "2026-11-30");
+});
+
+test("exercise agent receives OT/PT, equipment, time, and guardrails and retries violations", async () => {
+  const { store, targets } = setup({
+    trainingLocation: "home",
+    equipment: "dumbbells",
+    homeEquipment: "adjustable dumbbells, resistance band",
+    sessionMinutes: 35,
+    otPt: {
+      enrolled: true,
+      condition: "shoulder rehab",
+      recommendedExercises: "band external rotations",
+      clinicianRestrictions: "No overhead pressing",
+    },
+  });
+  const { asker, calls } = scriptedAsker((agent, attempt) => {
+    if (agent === "diet") return meals(targets.calories, targets.proteinG);
+    return attempt === 1
+      ? {
+          ...WORKOUT,
+          durationMinutes: 55,
+          exercises: [
+            {
+              name: "Barbell overhead press",
+              sets: 4,
+              reps: "6",
+              rest: "2 min",
+              intensity: "RPE 8",
+              notes: "",
+            },
+          ],
+        }
+      : {
+          ...WORKOUT,
+          durationMinutes: 30,
+          warmup: ["5 min brisk walk", "Band external rotations"],
+          exercises: [
+            {
+              name: "Dumbbell floor press",
+              sets: 3,
+              reps: "10",
+              rest: "90s",
+              intensity: "RPE 7",
+              notes: "",
+            },
+          ],
+        };
+  });
+
+  const plan = await new Planner(asker, store).plan(MONDAY);
+  const exerciseCalls = calls.filter((c) => c.agent === "exercise");
+  assert.equal(exerciseCalls.length, 2);
+  const prompt = JSON.parse(exerciseCalls[0]?.messages[0]?.content ?? "");
+  assert.equal(prompt.athlete.trainingLocation, "home");
+  assert.equal(prompt.athlete.sessionMinutes, 35);
+  assert.equal(prompt.medical.otPt.enrolled, true);
+  assert.ok(prompt.guardrails.rules.length >= 1);
+  assert.match(exerciseCalls[1]?.messages.at(-1)?.content ?? "", /missing active OT\/PT/);
+  assert.deepEqual(plan.workout.cautions, []);
+  assert.equal(plan.workout.exercises[0]?.name, "Dumbbell floor press");
+});
+
+test("unfixed safety guardrail violations stay on the workout as cautions", async () => {
+  const { store, targets } = setup({
+    conditions: ["heart_condition"],
+    doctorCleared: false,
+  });
+  store.saveCheckIn({ date: "2026-11-28", workout: "done", rpe: 9.5 });
+  store.saveCheckIn({ date: "2026-11-29", workout: "done", rpe: 9.5 });
+
+  const { asker, calls } = scriptedAsker((agent) =>
+    agent === "diet"
+      ? meals(targets.calories, targets.proteinG)
+      : {
+          ...WORKOUT,
+          exercises: [
+            {
+              name: "Bench press",
+              sets: 4,
+              reps: "6",
+              rest: "2 min",
+              intensity: "RPE 9",
+              notes: "",
+            },
+          ],
+        },
+  );
+
+  const plan = await new Planner(asker, store).plan(MONDAY);
+  const exerciseCalls = calls.filter((c) => c.agent === "exercise");
+  assert.equal(exerciseCalls.length, 2);
+  assert.ok(plan.flags.includes("needs_clearance"));
+  assert.ok(plan.workout.cautions.some((c) => c.includes("clinician-clearance hold")));
+});
+
+test("eating times and recipe steps are read from loose model answers", () => {
+  assert.equal(normalizeTime("7:30"), "07:30");
+  assert.equal(normalizeTime("7:30 pm"), "19:30");
+  assert.equal(normalizeTime("12pm"), "12:00");
+  assert.equal(normalizeTime("12:15 am"), "00:15");
+  assert.equal(normalizeTime("18.45"), "18:45");
+  assert.equal(normalizeTime("lunchtime"), "lunchtime");
+  assert.deepEqual(recipeSteps(["1. Boil water.", "Step 2: Add pasta."], ""), [
+    "Boil water.",
+    "Add pasta.",
+  ]);
+  assert.deepEqual(recipeSteps(undefined, "1. Sear tofu. 2. Steam broccoli. 3. Serve."), [
+    "Sear tofu.",
+    "Steam broccoli.",
+    "Serve.",
+  ]);
+  assert.deepEqual(recipeSteps(undefined, "Slice and eat."), []);
+});
+
+test("the diet agent gets the budget, cooking and eating time, and drinking limits", async () => {
+  const { store, targets } = setup({
+    foodBudgetAmount: 84,
+    foodBudgetPeriod: "weekly",
+    foodBudgetNotes: "cheap staples",
+    cookingMinutes: 45,
+    eatingMinutes: 20,
+    drinkingLevel: "none",
+  });
+  const { asker, calls } = scriptedAsker((agent) =>
+    agent === "exercise" ? WORKOUT : meals(targets.calories, targets.proteinG),
+  );
+  const plan = await new Planner(asker, store).plan(MONDAY);
+  const diet = calls.find((c) => c.agent === "diet");
+  const prompt = JSON.parse(diet?.messages[0]?.content ?? "");
+  assert.equal(prompt.limits.foodBudgetPerDay, 12);
+  assert.equal(prompt.limits.foodBudget.notes, "cheap staples");
+  assert.equal(prompt.limits.cookingMinutesPerDay, 45);
+  assert.equal(prompt.limits.eatingMinutesPerMeal, 20);
+  assert.equal(prompt.limits.drinking.maxAlcoholicDrinksToday, 0);
+  assert.equal(calls.filter((c) => c.agent === "diet").length, 1, "a plan that fits is kept");
+
+  assert.deepEqual(
+    plan.meals.meals.map((m) => m.suggestedTime),
+    ["07:30", "12:30", "18:30"],
+  );
+  assert.equal(plan.meals.meals[0]?.recipe.length, 2);
+  assert.deepEqual(plan.meals.issues, []);
+  assert.equal(plan.meals.guidance?.dailyBudget, 12);
+  assert.equal(plan.meals.guidance?.estimatedCost, 10.5);
+  assert.equal(plan.meals.guidance?.totalPrepMinutes, 45);
+  assert.equal(plan.meals.guidance?.maxDrinks, 0);
+});
+
+test("the diet agent is asked again when meals break the budget, time or recipe limits", async () => {
+  const { store, targets } = setup({
+    foodBudgetAmount: 10,
+    foodBudgetPeriod: "daily",
+    cookingMinutes: 30,
+    eatingMinutes: 20,
+  });
+  const { asker, calls } = scriptedAsker((agent, attempt) => {
+    if (agent === "exercise") return WORKOUT;
+    if (attempt === 1) {
+      return meals(targets.calories, targets.proteinG, ["rice"], (i) => ({
+        estimatedCost: 6,
+        prepMinutes: 25,
+        eatingMinutes: i === 2 ? 45 : 15,
+        recipe: [],
+        suggestedTime: i === 0 ? "8am" : i === 1 ? "8:10" : "19:00",
+      }));
+    }
+    return meals(targets.calories, targets.proteinG, ["rice"], (i) => ({
+      estimatedCost: 3,
+      prepMinutes: 10,
+      eatingMinutes: 15,
+      // Out of order on purpose: the plan comes back in eating order.
+      suggestedTime: ["19:00", "08:00", "13:00"][i],
+    }));
+  });
+  const plan = await new Planner(asker, store).plan(MONDAY);
+  const diet = calls.filter((c) => c.agent === "diet");
+  assert.equal(diet.length, 2);
+  const feedback = diet[1]?.messages.at(-1)?.content ?? "";
+  assert.match(feedback, /meals cost about 18\.00 but the food budget is 10\.00 a day/);
+  assert.match(feedback, /meals take 75 min to prepare but the cooking limit is 30 min a day/);
+  assert.match(feedback, /Dinner: takes 45 min to eat but the limit is 20 min a meal/);
+  assert.match(feedback, /Breakfast at 08:00 and Lunch at 08:10 overlap/);
+  assert.match(feedback, /takes 25 min to make but has no step-by-step recipe/);
+
+  assert.deepEqual(plan.meals.issues, []);
+  assert.deepEqual(
+    plan.meals.meals.map((m) => `${m.suggestedTime} ${m.slot}`),
+    ["08:00 Lunch", "13:00 Dinner", "19:00 Breakfast"],
+  );
+  assert.equal(plan.meals.guidance?.estimatedCost, 9);
+});
+
+test("limits the model doesn't fix stay on the plan as issues and in the text plan", async () => {
+  const { store, targets } = setup({ cookingMinutes: 20, drinkingLevel: "none" });
+  const { asker } = scriptedAsker((agent) =>
+    agent === "exercise"
+      ? WORKOUT
+      : meals(targets.calories, targets.proteinG, ["rice"], (i) =>
+          i === 2 ? { drink: "1 glass red wine", alcoholDrinks: 1 } : {},
+        ),
+  );
+  const plan = await new Planner(asker, store).plan(MONDAY);
+  assert.deepEqual(plan.meals.issues, [
+    "meals take 45 min to prepare but the cooking limit is 20 min a day",
+    "Dinner: '1 glass red wine' has alcohol. No alcohol: you don't drink.",
+  ]);
+  assert.deepEqual(plan.meals.warnings, []);
+  assert.equal(plan.meals.guidance?.drinks, 1);
+
+  const text = mealPlanLines(plan.meals).join("\n");
+  assert.match(text, /Cooking: 45 of 20 min today · Eating: up to 30 min a meal/);
+  assert.match(
+    text,
+    /- 07:30 Breakfast: Breakfast bowl \(.*15 min prep, 20 min to eat, about 3\.50\)/,
+  );
+  assert.match(text, / {2}1\. Cook the rice for 12 minutes\./);
+  assert.match(text, / {2}2\. Pan-sear the chicken/);
+  assert.match(text, /Drink: 1 glass red wine/);
+  assert.match(text, /! limit: meals take 45 min to prepare/);
+});
+
+test("drinks planned earlier in the week count toward the weekly drinking amount", async () => {
+  const { store, targets } = setup({ drinkingLevel: "occasional", drinksPerWeek: 2 });
+  // Titles differ per day so the meal cooldown doesn't interfere.
+  const answer = (drink: boolean, tag: string) =>
+    meals(targets.calories, targets.proteinG, ["rice"], (i) => ({
+      title: `${tag} meal ${i}`,
+      ...(drink && i === 2 ? { drink: "1 beer", alcoholDrinks: 1 } : {}),
+    }));
+  const first = scriptedAsker((agent, attempt, messages) =>
+    agent === "exercise"
+      ? WORKOUT
+      : answer(true, /2026-11-26/.test(messages[0]?.content ?? "") ? "a" : "b"),
+  );
+  await new Planner(first.asker, store).plan("2026-11-26");
+  await new Planner(first.asker, store).plan("2026-11-27");
+  // The first diet prompt for a date, whether or not the model was asked again.
+  const prompt = (calls: typeof first.calls, date: string) =>
+    JSON.parse(
+      calls.find((c) => c.agent === "diet" && c.messages[0]?.content.includes(date))?.messages[0]
+        ?.content ?? "",
+    );
+  assert.equal(prompt(first.calls, "2026-11-26").limits.drinking.maxAlcoholicDrinksToday, 2);
+  assert.equal(prompt(first.calls, "2026-11-27").limits.drinking.maxAlcoholicDrinksToday, 1);
+
+  const later = scriptedAsker((agent) => (agent === "exercise" ? WORKOUT : answer(false, "c")));
+  const plan = await new Planner(later.asker, store).plan(MONDAY);
+  const limits = prompt(later.calls, MONDAY).limits;
+  assert.equal(limits.drinking.maxAlcoholicDrinksToday, 0);
+  assert.match(limits.drinking.rule, /2 already planned in the last 6 days/);
+  assert.equal(plan.meals.guidance?.maxDrinks, 0);
+  assert.deepEqual(plan.meals.issues, []);
+});
+
+test("Mifflin-St Jeor targets reach the diet agent unchanged next to the new limits", async () => {
+  const { store, targets } = setup({ foodBudgetAmount: 100 });
+  const { asker, calls } = scriptedAsker((agent) =>
+    agent === "exercise" ? WORKOUT : meals(targets.calories, targets.proteinG),
+  );
+  const plan = await new Planner(asker, store).plan(MONDAY);
+  const prompt = JSON.parse(calls.find((c) => c.agent === "diet")?.messages[0]?.content ?? "");
+  assert.deepEqual(prompt.targets, {
+    calories: targets.calories,
+    proteinG: targets.proteinG,
+    carbsG: targets.carbsG,
+    fatG: targets.fatG,
+  });
+  assert.deepEqual(plan.meals.targets, targets);
+});
+
+test("a main meal planned in the last 3 days is rejected, then fixed on retry", async () => {
+  const { store, targets } = setup();
+  const day = (tag: string) =>
+    meals(targets.calories, targets.proteinG, ["rice"], (i) => ({ title: `${tag} ${i}` }));
+  const first = scriptedAsker((agent) => (agent === "exercise" ? WORKOUT : day("old")));
+  await new Planner(first.asker, store).plan("2026-11-28");
+
+  // Day 3 after: identical titles are still on cooldown; a snack may repeat.
+  const second = scriptedAsker((agent, attempt) =>
+    agent === "exercise"
+      ? WORKOUT
+      : attempt === 1
+        ? day("old")
+        : meals(targets.calories, targets.proteinG, ["rice"], (i) => ({ title: `new ${i}` })),
+  );
+  const plan = await new Planner(second.asker, store).plan("2026-12-01");
+  const dietCalls = second.calls.filter((c) => c.agent === "diet");
+  assert.equal(dietCalls.length, 2);
+  assert.match(dietCalls[1]?.messages.at(-1)?.content ?? "", /already planned on 2026-11-28/);
+  assert.equal(plan.meals.meals[0]?.title, "new 0");
+  assert.deepEqual(plan.meals.issues, []);
+  const prompt = JSON.parse(dietCalls[0]?.messages[0]?.content ?? "");
+  assert.equal(prompt.mealCooldown.days, 3);
+  assert.equal(prompt.mealCooldown.recentMainMeals[0].date, "2026-11-28");
+
+  // Four days after 2026-11-28 the cooldown has passed, so no retry.
+  const third = scriptedAsker((agent) => (agent === "exercise" ? WORKOUT : day("old")));
+  await new Planner(third.asker, store).plan("2026-12-02");
+  assert.equal(third.calls.filter((c) => c.agent === "diet").length, 1);
+});
+
+test("a meal repeat the model never fixes stays on the plan as an issue", async () => {
+  const { store, targets } = setup();
+  const same = scriptedAsker((agent) =>
+    agent === "exercise" ? WORKOUT : meals(targets.calories, targets.proteinG),
+  );
+  await new Planner(same.asker, store).plan("2026-11-29");
+  const plan = await new Planner(same.asker, store).plan("2026-11-30");
+  assert.ok(plan.meals.issues?.some((p) => /already planned on 2026-11-29/.test(p)));
+});
+
+test("identical workout sessions back-to-back are rejected, then rotated on retry", async () => {
+  const { store, targets } = setup({ trainingDays: [0, 1, 2, 3, 4, 5, 6] });
+  const food = (i: string) =>
+    meals(targets.calories, targets.proteinG, ["rice"], (n) => ({ title: `${i} ${n}` }));
+  const a = scriptedAsker((agent) => (agent === "exercise" ? WORKOUT : food("d1")));
+  await new Planner(a.asker, store).plan("2026-11-30");
+
+  const other = {
+    ...WORKOUT,
+    exercises: [{ ...WORKOUT.exercises[0], name: "Overhead press" }],
+  };
+  const b = scriptedAsker((agent, attempt) =>
+    agent === "exercise" ? (attempt === 1 ? WORKOUT : other) : food("d2"),
+  );
+  const plan = await new Planner(b.asker, store).plan("2026-12-01");
+  const exCalls = b.calls.filter((c) => c.agent === "exercise");
+  assert.equal(exCalls.length, 2);
+  assert.match(exCalls[1]?.messages.at(-1)?.content ?? "", /back-to-back/);
+  assert.equal(plan.workout.exercises[0]?.name, "Overhead press");
+  assert.ok(!plan.workout.cautions.some((c) => /back-to-back/.test(c)));
 });

@@ -29,11 +29,35 @@ const CONSTRAINTS = {
   halal: "Halal",
   kosher: "Kosher",
 };
+const TRAVEL_EQUIPMENT = {
+  full_gym: "Full gym (hotel or local gym)",
+  home_barbell: "Barbell and rack",
+  dumbbells: "Dumbbells",
+  bands: "Resistance bands",
+  bodyweight: "Bodyweight only",
+};
+const FOOD_SOURCES = {
+  restaurants: "Restaurants",
+  restaurants_and_convenience: "Restaurants and convenience stores",
+  convenience_store: "Convenience stores",
+  grocery_no_kitchen: "Grocery store, no kitchen",
+  kitchenette: "Kitchenette or microwave",
+  full_kitchen: "Full kitchen",
+};
+const SERVER_URL_KEY = "fdc_server_url";
+// Switching servers reloads the bundle. Pending requests and their responses stay
+// bound to the server (and storage key) this document started with.
+const serverUrl = getServerUrl();
+const tokenKey = serverUrl ? `fdc_session_token:${serverUrl}` : "";
 const KG_PER_LB = 0.45359237;
 const CM_PER_IN = 2.54;
 
 let state = null;
+let currentUser = null;
+let authMode = "login";
 let selectedDay = "today";
+let sessionEpoch = 0;
+let checkInDraft = null;
 
 /** Builds an element. Children may be strings (as text), nodes, or falsy (skipped). */
 function h(tag, attrs = {}, ...children) {
@@ -56,16 +80,124 @@ function fill(el, ...children) {
   el.replaceChildren(...h("div", {}, ...children).childNodes);
 }
 
+function readStorage(key) {
+  try {
+    return localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeStorage(key, value) {
+  try {
+    if (value) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors in restricted contexts.
+  }
+}
+
+function isNativeShell() {
+  const cap = window.Capacitor;
+  if (cap && typeof cap.isNativePlatform === "function" && cap.isNativePlatform()) return true;
+  const proto = window.location?.protocol ?? "";
+  return proto === "capacitor:" || proto === "ionic:";
+}
+
+function normalizeServerUrl(raw) {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return "";
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("Enter a full URL starting with http:// or https://");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Server URL must use http:// or https://");
+  }
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+}
+
+function getServerUrl() {
+  if (!isNativeShell()) return "";
+  try {
+    return normalizeServerUrl(readStorage(SERVER_URL_KEY) || window.__FDC_SERVER_URL__);
+  } catch {
+    return "";
+  }
+}
+
+function resolveApiUrl(path) {
+  return `${serverUrl}${path}`;
+}
+
+function showServerStatus(message, isError = false) {
+  const box = $("#server-status");
+  if (!message) {
+    box.textContent = "";
+    box.hidden = true;
+    return;
+  }
+  box.textContent = message;
+  box.className = isError ? "small error" : "small ok";
+  box.hidden = false;
+}
+
+function syncServerUi() {
+  const native = isNativeShell();
+  const form = $("#server-form");
+  if (form) form.serverUrl.value = serverUrl;
+  const badge = $("#server-mode-badge");
+  if (badge) badge.textContent = serverUrl ? "Configured" : "Not configured";
+  const btn = $("#server-settings-btn");
+  if (btn) {
+    btn.hidden = !native;
+    btn.textContent = serverUrl ? "Server (custom)" : "Server";
+  }
+  if (!native) {
+    const panel = $("#server-panel");
+    if (panel) panel.hidden = true;
+  }
+}
+
+function toggleServerPanel(open) {
+  const panel = $("#server-panel");
+  if (!panel) return;
+  if (open && !isNativeShell()) return;
+  panel.hidden = !open;
+  $("#server-settings-btn")?.classList.toggle("active", open);
+  if (open) syncServerUi();
+}
+
 async function api(method, url, body) {
-  const res = await fetch(url, {
+  const headers = {};
+  if (body) headers["content-type"] = "application/json";
+  const token = tokenKey ? readStorage(tokenKey) : "";
+  if (token) headers.authorization = `Bearer ${token}`;
+  const options = {
     method,
-    headers: body ? { "content-type": "application/json" } : {},
+    headers,
     body: body ? JSON.stringify(body) : undefined,
-  });
+  };
+  if (serverUrl) {
+    options.credentials = "omit";
+    options.redirect = "error";
+  }
+  const res = await fetch(resolveApiUrl(url), options);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401 && url !== "/api/auth/login" && url !== "/api/auth/register") {
+      if (tokenKey && readStorage(tokenKey) === token) writeStorage(tokenKey, "");
+      resetUserState();
+      show("auth");
+      showAuthError(data.error || "Please sign in to continue.");
+    }
     const error = new Error(data.error || `Request failed (${res.status})`);
     error.problems = data.problems;
+    error.status = res.status;
+    error.code = data.code;
+    error.requiresMenuText = Boolean(data.requiresMenuText);
     throw error;
   }
   return data;
@@ -92,13 +224,144 @@ function setUnitLabels() {
 
 function show(view) {
   $("#loading").hidden = true;
+  $("#auth-view").hidden = view !== "auth";
   $("#profile-view").hidden = view !== "profile";
   $("#dashboard-view").hidden = view !== "dashboard";
-  document.querySelector('[data-view="dashboard"]').hidden = !state?.profile;
+  const authed = view !== "auth";
+  document.querySelector('[data-view="dashboard"]').hidden = !authed || !state?.profile;
+  document.querySelector('[data-view="profile"]').hidden = !authed;
+  $("#sign-out").hidden = !authed || !currentUser;
+  $("#user-badge").hidden = !authed || !currentUser;
+  $("#user-badge").textContent = currentUser ? `Signed in as ${currentUser.username}` : "";
   document.querySelectorAll("nav [data-view]").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === view);
   });
   window.scrollTo(0, 0);
+}
+
+// ---------- Auth ----------
+
+function setAuthMode(mode) {
+  authMode = mode;
+  const isRegister = mode === "register";
+  document.querySelectorAll(".auth-tabs [data-auth-mode]").forEach((b) => {
+    b.setAttribute("aria-selected", String(b.dataset.authMode === mode));
+  });
+  $("#auth-title").textContent = isRegister ? "Create account" : "Sign in";
+  $("#auth-submit").textContent = isRegister ? "Create account" : "Sign in";
+  $("#auth-form").password.setAttribute(
+    "autocomplete",
+    isRegister ? "new-password" : "current-password",
+  );
+  $("#auth-error").hidden = true;
+}
+
+function showAuthError(error) {
+  const box = $("#auth-error");
+  const problems = typeof error === "string" ? null : error.problems;
+  const message = typeof error === "string" ? error : error.message;
+  fill(
+    box,
+    problems?.length
+      ? h(
+          "ul",
+          {},
+          problems.map((p) => h("li", {}, p)),
+        )
+      : message,
+  );
+  box.hidden = false;
+}
+
+function resetUserState() {
+  sessionEpoch += 1;
+  if (polling) {
+    clearInterval(polling);
+    polling = null;
+  }
+  state = null;
+  currentUser = null;
+  selectedDay = "today";
+  building = false;
+  $("#profile-form").reset();
+  $("#checkin-form").reset();
+  checkInDraft = null;
+  const checkInSave = $("#checkin-save");
+  if (checkInSave) checkInSave.disabled = false;
+  $("#external-workouts")?.replaceChildren();
+  $("#readiness")?.replaceChildren();
+  $("#profile-errors").hidden = true;
+  $("#checkin-msg").textContent = "";
+  $("#models-line").textContent = "";
+  fill($("#workout-card"));
+  fill($("#meals-card"));
+  fill($("#weight-chart"));
+  fill($("#history"));
+  shopping = null;
+  generatingShopping = false;
+  fill($("#shopping-items"));
+  fill($("#shopping-summary"));
+  $("#shopping-status").textContent = "";
+  $("#travel-form").reset();
+  $("#travel-msg").textContent = "";
+  fill($("#travel-summary"));
+  fill($("#travel-banner"));
+  $("#travel-banner").hidden = true;
+  dining = null;
+  diningImage = null;
+  diningSubmitting = false;
+  activeDiningRecord = null;
+  if ($("#dining-submit")) $("#dining-submit").disabled = false;
+  $("#dining-form").reset();
+  clearDiningImage();
+  $("#dining-status").textContent = "";
+  $("#dining-prompt").hidden = true;
+  $("#dining-prompt").textContent = "";
+  $("#dining-image-note").hidden = true;
+  $("#dining-image-meta").hidden = true;
+  $("#dining-trip-pill").hidden = true;
+  $("#dining-travel-toggle").hidden = true;
+  delete $("#dining-link-travel").dataset.userTouched;
+  fill($("#dining-macros"));
+  fill($("#dining-eaten-slots"));
+  fill($("#dining-results"));
+  fill($("#dining-history"));
+}
+
+async function submitAuth(event) {
+  event.preventDefault();
+  const f = $("#auth-form");
+  const errorBox = $("#auth-error");
+  errorBox.hidden = true;
+  const button = $("#auth-submit");
+  button.disabled = true;
+  try {
+    const endpoint = authMode === "register" ? "/api/auth/register" : "/api/auth/login";
+    const data = await api("POST", endpoint, {
+      username: f.username.value,
+      password: f.password.value,
+    });
+    f.password.value = "";
+    if (tokenKey && data.token) writeStorage(tokenKey, data.token);
+    currentUser = data.user ?? null;
+    await loadInitialView();
+  } catch (error) {
+    showAuthError(error);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function signOutUser() {
+  try {
+    await api("POST", "/api/auth/logout", {});
+  } catch {
+    // Clear client state even if session already expired.
+  }
+  if (tokenKey) writeStorage(tokenKey, "");
+  resetUserState();
+  setAuthMode("login");
+  show("auth");
 }
 
 // ---------- Profile ----------
@@ -121,8 +384,15 @@ function chips(container, name, options, selected) {
   );
 }
 
+function syncOtPtVisibility() {
+  const details = $("#ot-pt-details");
+  if (details) details.style.display = $("#profile-form").otPtEnrolled.checked ? "" : "none";
+}
+
 function fillProfile(p) {
   const f = $("#profile-form");
+  // Start from the form defaults so missing fields cannot retain a previous profile's values.
+  f.reset();
   const days = p?.trainingDays ?? [1, 3, 5];
   chips(
     $("#training-days"),
@@ -135,6 +405,7 @@ function fillProfile(p) {
   $("#profile-title").textContent = p ? "Your profile" : "Set up your profile";
   if (!p) {
     setUnitLabels();
+    syncOtPtVisibility();
     return;
   }
   for (const key of [
@@ -145,7 +416,10 @@ function fillProfile(p) {
     "goal",
     "goalNotes",
     "experience",
+    "trainingLocation",
     "equipment",
+    "homeEquipment",
+    "gymEquipment",
     "sessionMinutes",
     "activityLevel",
     "preferredSplit",
@@ -155,6 +429,11 @@ function fillProfile(p) {
     "dietStyle",
     "mealsPerDay",
     "cookingMinutes",
+    "eatingMinutes",
+    "foodBudgetPeriod",
+    "foodBudgetNotes",
+    "drinkingLevel",
+    "drinkingNotes",
     "allergies",
     "dislikes",
     "favoriteMeals",
@@ -171,7 +450,15 @@ function fillProfile(p) {
   f.targetWeight.value = p.targetWeightKg
     ? round1(imp ? p.targetWeightKg / KG_PER_LB : p.targetWeightKg)
     : "";
+  f.foodBudgetAmount.value = p.foodBudgetAmount ?? "";
+  f.drinksPerWeek.value = p.drinksPerWeek ?? "";
   f.doctorCleared.checked = p.doctorCleared;
+  const otPt = p.otPt ?? {};
+  f.otPtEnrolled.checked = Boolean(otPt.enrolled);
+  f.otPtCondition.value = otPt.condition ?? "";
+  f.otPtRecommendedExercises.value = otPt.recommendedExercises ?? "";
+  f.otPtClinicianRestrictions.value = otPt.clinicianRestrictions ?? "";
+  syncOtPtVisibility();
   setUnitLabels();
 }
 
@@ -197,7 +484,10 @@ function readProfile() {
     experience: f.experience.value,
     trainingDays: checked("trainingDays").map(Number),
     sessionMinutes: n(f.sessionMinutes.value),
+    trainingLocation: f.trainingLocation.value,
     equipment: f.equipment.value,
+    homeEquipment: f.homeEquipment.value,
+    gymEquipment: f.gymEquipment.value,
     preferredSplit: f.preferredSplit.value,
     activityLevel: f.activityLevel.value,
     conditions: checked("conditions"),
@@ -205,6 +495,12 @@ function readProfile() {
     medications: f.medications.value,
     medicalNotes: f.medicalNotes.value,
     doctorCleared: f.doctorCleared.checked,
+    otPt: {
+      enrolled: f.otPtEnrolled.checked,
+      condition: f.otPtCondition.value,
+      recommendedExercises: f.otPtRecommendedExercises.value,
+      clinicianRestrictions: f.otPtClinicianRestrictions.value,
+    },
     dietStyle: f.dietStyle.value,
     constraints: checked("constraints"),
     allergies: f.allergies.value,
@@ -212,6 +508,13 @@ function readProfile() {
     favoriteMeals: f.favoriteMeals.value,
     mealsPerDay: n(f.mealsPerDay.value),
     cookingMinutes: n(f.cookingMinutes.value),
+    eatingMinutes: n(f.eatingMinutes.value),
+    foodBudgetAmount: n(f.foodBudgetAmount.value),
+    foodBudgetPeriod: f.foodBudgetPeriod.value,
+    foodBudgetNotes: f.foodBudgetNotes.value,
+    drinkingLevel: f.drinkingLevel.value,
+    drinksPerWeek: n(f.drinksPerWeek.value),
+    drinkingNotes: f.drinkingNotes.value,
     dietNotes: f.dietNotes.value,
     planMode: f.planMode.value,
     planTime: f.planTime.value,
@@ -231,6 +534,7 @@ async function saveProfile(event) {
     selectedDay = state.next === state.today ? "today" : "tomorrow";
     renderDashboard();
     show("dashboard");
+    loadDining();
     if (first) buildPlan();
   } catch (error) {
     fill(
@@ -285,11 +589,14 @@ function renderDashboard() {
   $("#build-plan").textContent = plan ? "Rebuild" : "Build plan";
   $("#build-plan").disabled = Boolean(planning);
 
+  renderTravel();
   renderWorkout(plan);
   renderMeals(plan);
   renderCheckIn();
   renderWeight();
   renderHistory();
+  renderShopping();
+  renderDining();
   if (state.planning?.length && !building) pollWhilePlanning();
 }
 
@@ -299,9 +606,10 @@ let polling = null;
 /** A scheduled plan may be building on the server: refresh until it's done. */
 function pollWhilePlanning() {
   if (polling) return;
+  const epoch = sessionEpoch;
   polling = setInterval(async () => {
     const next = await api("GET", "/api/state").catch(() => null);
-    if (!next) return;
+    if (!next || epoch !== sessionEpoch) return;
     if (!next.planning?.length) {
       clearInterval(polling);
       polling = null;
@@ -348,37 +656,48 @@ function renderWorkout(plan) {
           plan.flags.map((f) => h("span", { class: "flag" }, label(f.split(":")[0]))),
         )
       : null,
+    plan.travel
+      ? h(
+          "p",
+          { class: "banner travel" },
+          `Trip-adapted for ${plan.travel.location}: ${TRAVEL_EQUIPMENT[plan.travel.equipment] ?? label(plan.travel.equipment)}`,
+        )
+      : null,
     w.warmup.length ? h("h3", {}, "Warm-up") : null,
     list(w.warmup, "plain"),
     w.exercises.length
       ? h(
-          "table",
-          { class: "exercises" },
+          "div",
+          { class: "table-wrap" },
           h(
-            "thead",
-            {},
+            "table",
+            { class: "exercises" },
             h(
-              "tr",
+              "thead",
               {},
-              ["Exercise", "Sets × reps", "Intensity", "Rest"].map((t) => h("th", {}, t)),
-            ),
-          ),
-          h(
-            "tbody",
-            {},
-            w.exercises.map((e) =>
               h(
                 "tr",
                 {},
+                ["Exercise", "Sets × reps", "Intensity", "Rest"].map((t) => h("th", {}, t)),
+              ),
+            ),
+            h(
+              "tbody",
+              {},
+              w.exercises.map((e) =>
                 h(
-                  "td",
+                  "tr",
                   {},
-                  h("strong", {}, e.name),
-                  e.notes ? h("div", { class: "muted small" }, e.notes) : null,
+                  h(
+                    "td",
+                    {},
+                    h("strong", {}, e.name),
+                    e.notes ? h("div", { class: "muted small" }, e.notes) : null,
+                  ),
+                  h("td", {}, `${e.sets} × ${e.reps}`),
+                  h("td", {}, e.intensity),
+                  h("td", {}, e.rest),
                 ),
-                h("td", {}, `${e.sets} × ${e.reps}`),
-                h("td", {}, e.intensity),
-                h("td", {}, e.rest),
               ),
             ),
           ),
@@ -413,14 +732,14 @@ function macroBar(name, value, target, unit) {
 function renderMeals(plan) {
   const card = $("#meals-card");
   if (!plan) {
-    const t = state.targets;
+    const t = state.targetsByDate?.[dayDate()] ?? state.targets;
     fill(
       card,
       h("h2", {}, "Meals"),
       h(
         "p",
         { class: "muted" },
-        `Next target: ${t.calories} kcal · ${t.proteinG} g protein · ${t.carbsG} g carbs · ${t.fatG} g fat`,
+        `Daily target: ${t.calories} kcal · ${t.proteinG} g protein · ${t.carbsG} g carbs · ${t.fatG} g fat`,
       ),
       list(t.why, "muted small plain"),
     );
@@ -436,6 +755,13 @@ function renderMeals(plan) {
       h("div", {}, h("p", { class: "eyebrow" }, "Nutrition"), h("h2", {}, "Meals")),
       h("span", { class: "pill" }, `${m.targets.calories} kcal`),
     ),
+    plan.travel
+      ? h(
+          "p",
+          { class: "banner travel" },
+          `Trip-adapted for ${plan.travel.location}: ${FOOD_SOURCES[plan.travel.primaryFoodSource] ?? label(plan.travel.primaryFoodSource)}`,
+        )
+      : null,
     h(
       "div",
       { class: "macros" },
@@ -452,29 +778,16 @@ function renderMeals(plan) {
           list(m.warnings, "plain"),
         )
       : null,
-    m.meals.map((meal) =>
-      h(
-        "div",
-        { class: "meal" },
-        h(
+    m.issues?.length
+      ? h(
           "div",
-          { class: "meal-head" },
-          h("div", {}, h("p", { class: "eyebrow" }, meal.slot), h("h3", {}, meal.title)),
-          h(
-            "span",
-            { class: "muted small" },
-            `${meal.calories} kcal · ${meal.proteinG}P ${meal.carbsG}C ${meal.fatG}F · ${meal.prepMinutes} min`,
-          ),
-        ),
-        h(
-          "details",
-          {},
-          h("summary", {}, `${meal.ingredients.length} ingredients`),
-          list(meal.ingredients, "ingredients"),
-          meal.instructions ? h("p", {}, meal.instructions) : null,
-        ),
-      ),
-    ),
+          { class: "banner warn" },
+          h("strong", {}, "Check these against your budget, time and drinking limits:"),
+          list(m.issues, "plain"),
+        )
+      : null,
+    mealGuidance(m.guidance),
+    m.meals.map(renderMeal),
     m.groceryList.length
       ? h(
           "details",
@@ -495,7 +808,144 @@ function renderMeals(plan) {
   );
 }
 
+const money = (n) => (Math.round(n * 100) / 100).toFixed(2);
+
+/** The day's budget, cooking time, eating time and drinking limit next to the plan's totals. */
+function mealGuidance(g) {
+  if (!g) return null;
+  const items = [
+    g.dailyBudget !== null
+      ? `Budget: ${g.estimatedCost !== null ? `about ${money(g.estimatedCost)} of ` : ""}${money(g.dailyBudget)} a day${g.budgetNote ? ` (${g.budgetNote})` : ""}`
+      : `Budget: none set${g.estimatedCost !== null ? `, about ${money(g.estimatedCost)} today` : ""}`,
+    `Cooking: ${g.totalPrepMinutes} of ${g.cookingMinutes} min today`,
+    `Eating: up to ${g.eatingMinutes} min a meal`,
+    `Drinks: ${g.drinks} of ${g.maxDrinks}. ${g.drinkingNote}`,
+  ];
+  const over =
+    (g.dailyBudget !== null &&
+      g.estimatedCost !== null &&
+      g.estimatedCost > g.dailyBudget * 1.05) ||
+    g.totalPrepMinutes > g.cookingMinutes ||
+    g.drinks > g.maxDrinks;
+  return h(
+    "div",
+    { class: `meal-guidance${over ? " over" : ""}` },
+    h("p", { class: "eyebrow" }, "Budget & time"),
+    list(items, "plain small"),
+  );
+}
+
+/** One meal: its eating time, macros, prep, eating time, cost, drink, ingredients and recipe. */
+function renderMeal(meal) {
+  const recipe = meal.recipe ?? [];
+  const facts = [
+    `${meal.calories} kcal · ${meal.proteinG}P ${meal.carbsG}C ${meal.fatG}F`,
+    `${meal.prepMinutes} min prep`,
+    meal.eatingMinutes ? `${meal.eatingMinutes} min to eat` : null,
+    typeof meal.estimatedCost === "number" ? `about ${money(meal.estimatedCost)}` : null,
+  ].filter(Boolean);
+  return h(
+    "div",
+    { class: "meal" },
+    h(
+      "div",
+      { class: "meal-head" },
+      h(
+        "div",
+        {},
+        h(
+          "p",
+          { class: "eyebrow" },
+          meal.suggestedTime ? h("time", { class: "meal-time" }, meal.suggestedTime) : null,
+          meal.suggestedTime ? " · " : null,
+          meal.slot,
+        ),
+        h("h3", {}, meal.title),
+      ),
+      h("span", { class: "muted small" }, facts.join(" · ")),
+    ),
+    meal.drink
+      ? h(
+          "p",
+          { class: "muted small" },
+          `Drink: ${meal.drink}${meal.alcoholDrinks ? ` (${meal.alcoholDrinks} standard drink${meal.alcoholDrinks === 1 ? "" : "s"})` : ""}`,
+        )
+      : null,
+    h(
+      "details",
+      {},
+      h("summary", {}, `${meal.ingredients.length} ingredients`),
+      list(meal.ingredients, "ingredients"),
+    ),
+    recipe.length
+      ? h(
+          "details",
+          { class: "recipe" },
+          h("summary", {}, `Recipe · ${recipe.length} steps`),
+          h(
+            "ol",
+            { class: "recipe-steps" },
+            recipe.map((step) => h("li", {}, step)),
+          ),
+        )
+      : null,
+    meal.instructions && !recipe.length ? h("p", { class: "small" }, meal.instructions) : null,
+  );
+}
+
+const READINESS_LABELS = {
+  unlogged: "Awaiting sleep or activity logs",
+  ready: "No recovery flags",
+  reduced: "Lighter training",
+  recovery: "Recovery day",
+};
+
+function renderReadiness() {
+  const report = state.readiness;
+  const sleep = report?.latestSleep;
+  fill(
+    $("#readiness"),
+    report
+      ? h(
+          "p",
+          { class: "small" },
+          h("strong", {}, `Readiness: ${READINESS_LABELS[report.status]}. `),
+          sleep ? `Last logged sleep: ${sleep.hours} h (${sleep.date}). ` : null,
+          report.externalLoad > 0
+            ? `Recent external workout load: ${report.externalLoad} moderate-equivalent minutes. `
+            : null,
+          report.reasons.join(" "),
+        )
+      : null,
+  );
+}
+
+function syncExternalWorkoutButton() {
+  $("#add-external-workout").disabled = $("#external-workouts").children.length >= 12;
+}
+
+function addExternalWorkoutRow(workout) {
+  const row = $("#external-workout-row").content.firstElementChild.cloneNode(true);
+  const type = row.querySelector('[name="externalWorkoutType"]');
+  if (workout) {
+    type.value = workout.type;
+    row.querySelector('[name="externalWorkoutMinutes"]').value = workout.durationMinutes;
+    row.querySelector('[name="externalWorkoutIntensity"]').value = workout.intensity;
+  }
+  row.querySelector("[data-remove-workout]").addEventListener("click", () => {
+    row.remove();
+    checkInDraft = { date: state.today };
+    syncExternalWorkoutButton();
+    $("#add-external-workout").focus();
+  });
+  $("#external-workouts").append(row);
+  syncExternalWorkoutButton();
+  if (!workout) type.focus();
+}
+
 function renderCheckIn() {
+  renderReadiness();
+  if (checkInDraft?.date === state.today) return;
   const f = $("#checkin-form");
   $("#checkin-date").textContent = "today";
   const existing = state.checkIns.find((c) => c.date === state.today) ?? {};
@@ -513,6 +963,9 @@ function renderCheckIn() {
     f[key].value = existing[key] ?? "";
   }
   f.weight.value = existing.weightKg ? round1(showWeight(existing.weightKg)) : "";
+  fill($("#external-workouts"));
+  for (const workout of existing.externalWorkouts ?? []) addExternalWorkoutRow(workout);
+  syncExternalWorkoutButton();
   setUnitLabels();
 }
 
@@ -520,7 +973,18 @@ async function saveCheckIn(event) {
   event.preventDefault();
   const f = $("#checkin-form");
   const msg = $("#checkin-msg");
-  const body = { date: state.today };
+  const button = $("#checkin-save");
+  if (button.disabled) return;
+  const epoch = sessionEpoch;
+  const draft = checkInDraft;
+  const body = {
+    date: state.today,
+    externalWorkouts: Array.from($("#external-workouts").children, (row) => ({
+      type: row.querySelector('[name="externalWorkoutType"]').value.trim(),
+      durationMinutes: row.querySelector('[name="externalWorkoutMinutes"]').valueAsNumber,
+      intensity: row.querySelector('[name="externalWorkoutIntensity"]').value,
+    })),
+  };
   for (const key of ["workout", "mealAdherence", "pain", "workoutNotes", "mealNotes"]) {
     if (f[key].value) body[key] = f[key].value;
   }
@@ -528,16 +992,28 @@ async function saveCheckIn(event) {
     if (f[key].value !== "") body[key] = Number(f[key].value);
   }
   if (f.weight.value !== "") body.weightKg = round1(toKg(Number(f.weight.value)));
+  button.disabled = true;
   try {
     await api("POST", "/api/checkin", body);
+    if (epoch !== sessionEpoch) return;
+    const refreshed = await api("GET", "/api/state").catch(() => null);
+    if (epoch !== sessionEpoch) return;
+    if (!refreshed) {
+      msg.textContent = "Saved. Readiness will refresh when you reload the page.";
+      msg.className = "small ok";
+      return;
+    }
+    state = refreshed;
+    if (checkInDraft === draft) checkInDraft = null;
+    renderDashboard();
     msg.textContent = "Saved. The next plan will use it.";
     msg.className = "small ok";
-    state = await api("GET", "/api/state");
-    renderWeight();
-    renderHistory();
   } catch (error) {
+    if (epoch !== sessionEpoch) return;
     msg.textContent = error.problems?.join("; ") || error.message;
     msg.className = "small error";
+  } finally {
+    if (epoch === sessionEpoch) button.disabled = false;
   }
 }
 
@@ -628,6 +1104,122 @@ function renderHistory() {
   );
 }
 
+// ---------- Travel mode ----------
+
+const shortDate = (iso) =>
+  new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+
+/** Days from one "YYYY-MM-DD" to another. */
+const daysBetween = (from, to) =>
+  Math.round((new Date(`${to}T12:00:00`) - new Date(`${from}T12:00:00`)) / 86_400_000);
+
+function renderTravel() {
+  const trip = state.trip ?? null;
+  $("#travel-active").hidden = !trip;
+  $("#travel-form").hidden = Boolean(trip);
+  $("#travel-banner").hidden = !trip;
+  if (!trip) {
+    fill($("#travel-summary"));
+    fill($("#travel-banner"));
+    return;
+  }
+  const equipment = TRAVEL_EQUIPMENT[trip.equipment] ?? label(trip.equipment);
+  const food = FOOD_SOURCES[trip.primaryFoodSource] ?? label(trip.primaryFoodSource);
+  const day = Math.min(
+    trip.durationDays,
+    Math.max(1, daysBetween(trip.startDate, state.today) + 1),
+  );
+  const bar = h("span");
+  bar.style.width = `${Math.round((day / trip.durationDays) * 100)}%`; // CSSOM, allowed by the CSP
+  fill(
+    $("#travel-summary"),
+    h("p", {}, h("strong", {}, trip.location)),
+    h(
+      "p",
+      { class: "muted small" },
+      `${shortDate(trip.startDate)} – ${shortDate(trip.endDate)} · day ${day} of ${trip.durationDays}`,
+    ),
+    h("div", { class: "bar trip-progress" }, bar),
+    h(
+      "p",
+      { class: "small" },
+      `Equipment: ${equipment}${trip.equipmentNotes ? ` (${trip.equipmentNotes})` : ""}`,
+    ),
+    h("p", { class: "small" }, `Food: ${food}${trip.foodNotes ? ` (${trip.foodNotes})` : ""}`),
+  );
+  fill(
+    $("#travel-banner"),
+    `Travel mode: ${trip.location} until ${shortDate(trip.endDate)}. Workouts use ${equipment.toLowerCase()} and meals come from ${food.toLowerCase()}. Your home profile is unchanged.`,
+  );
+  const planning = state.planning?.includes(dayDate());
+  $("#travel-plan").disabled = Boolean(planning);
+  $("#travel-plan").textContent = `Build trip plan for ${shortDate(dayDate())}`;
+}
+
+function travelMessage(text, isError = false) {
+  $("#travel-msg").textContent = text;
+  $("#travel-msg").className = isError ? "error small" : "muted small";
+}
+
+async function startTrip(event) {
+  event.preventDefault();
+  const f = event.target;
+  const body = {
+    location: f.location.value.trim(),
+    durationDays: Number(f.durationDays.value),
+    equipment: f.equipment.value,
+    equipmentNotes: f.equipmentNotes.value.trim(),
+    primaryFoodSource: f.primaryFoodSource.value,
+    foodNotes: f.foodNotes.value.trim(),
+  };
+  try {
+    await api("POST", "/api/travel", body);
+    state = await api("GET", "/api/state");
+  } catch (error) {
+    travelMessage(
+      `Couldn't start the trip: ${(error.problems ?? [error.message]).join("; ")}`,
+      true,
+    );
+    return;
+  }
+  f.reset();
+  travelMessage("Trip started. Upcoming plans will be built for the trip.");
+  renderDashboard();
+  loadDining();
+}
+
+async function endTrip() {
+  try {
+    await api("POST", "/api/travel/end", {});
+    state = await api("GET", "/api/state");
+  } catch (error) {
+    travelMessage(`Couldn't end the trip: ${error.message}`, true);
+    return;
+  }
+  travelMessage("Welcome home. Upcoming plans use your home profile again.");
+  renderDashboard();
+  loadDining();
+}
+
+async function buildTripPlan() {
+  const date = dayDate();
+  building = true;
+  state.planning = [...(state.planning ?? []), date];
+  renderDashboard();
+  try {
+    const plan = await api("POST", "/api/travel/plan", { date });
+    state = await api("GET", "/api/state");
+    state.plans[date] = plan;
+    travelMessage(`Trip plan ready for ${shortDate(date)}.`);
+  } catch (error) {
+    state = await api("GET", "/api/state");
+    travelMessage(`Couldn't build the trip plan: ${error.message}`, true);
+  } finally {
+    building = false;
+  }
+  renderDashboard();
+}
+
 async function buildPlan() {
   const date = dayDate();
   building = true;
@@ -648,24 +1240,714 @@ async function buildPlan() {
   }
   $("#plan-status").className = "muted";
   renderDashboard();
+  loadDining();
+}
+
+// ---------- Going Out to Eat ----------
+
+let dining = null;
+let diningImage = null;
+let diningImageReadId = 0;
+let diningImagePending = false;
+let diningSubmitting = false;
+let activeDiningRecord = null;
+const MAX_DINING_IMAGE_BYTES = 4 * 1024 * 1024;
+const DINING_IMAGE_MIMES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
+
+function todayPlannedMeals() {
+  if (dining?.todayPlanMeals?.length) return dining.todayPlanMeals;
+  return state?.plans?.[state.today]?.meals?.meals ?? [];
+}
+
+function selectedConsumedSlots() {
+  return [...document.querySelectorAll('#dining-eaten-slots input[type="checkbox"]:checked')].map(
+    (box) => box.value,
+  );
+}
+
+function readEatenInputs() {
+  const f = $("#dining-form");
+  const eaten = {};
+  const map = [
+    ["eatenCalories", "calories"],
+    ["eatenProteinG", "proteinG"],
+    ["eatenCarbsG", "carbsG"],
+    ["eatenFatG", "fatG"],
+    ["eatenDrinks", "drinks"],
+  ];
+  for (const [field, key] of map) {
+    const val = f[field]?.value;
+    if (val !== undefined && val !== "") eaten[key] = Number(val);
+  }
+  return eaten;
+}
+
+function remainingDiningMacros() {
+  const base = dining?.targets ?? state?.targets;
+  if (!base) return null;
+  const slots = new Set(selectedConsumedSlots().map((s) => s.toLowerCase()));
+  let calories = base.calories;
+  let proteinG = base.proteinG;
+  let carbsG = base.carbsG;
+  let fatG = base.fatG;
+  for (const meal of todayPlannedMeals()) {
+    if (slots.has(String(meal.slot).toLowerCase())) {
+      calories -= meal.calories || 0;
+      proteinG -= meal.proteinG || 0;
+      carbsG -= meal.carbsG || 0;
+      fatG -= meal.fatG || 0;
+    }
+  }
+  const eaten = readEatenInputs();
+  calories -= eaten.calories || 0;
+  proteinG -= eaten.proteinG || 0;
+  carbsG -= eaten.carbsG || 0;
+  fatG -= eaten.fatG || 0;
+  return {
+    calories: Math.max(0, Math.round(calories)),
+    proteinG: Math.max(0, Math.round(proteinG)),
+    carbsG: Math.max(0, Math.round(carbsG)),
+    fatG: Math.max(0, Math.round(fatG)),
+  };
+}
+
+function renderDiningRemaining() {
+  const rem = remainingDiningMacros();
+  const box = $("#dining-macros");
+  if (!rem) {
+    fill(box);
+    return;
+  }
+  const drinkLine = dining?.drinkingNote
+    ? `Drinks today: ${dining.maxDrinksToday} max · ${dining.drinkingNote}`
+    : null;
+  fill(
+    box,
+    h("p", { class: "eyebrow" }, "Remaining today"),
+    h(
+      "p",
+      { class: "small" },
+      `${rem.calories} kcal · ${rem.proteinG} g protein · ${rem.carbsG} g carbs · ${rem.fatG} g fat`,
+    ),
+    drinkLine ? h("p", { class: "muted small" }, drinkLine) : null,
+  );
+}
+
+function renderDiningItem(item) {
+  const macros = `${item.calories} kcal · ${item.proteinG}P ${item.carbsG}C ${item.fatG}F`;
+  const alcoholBadge =
+    item.category === "drink" && item.alcoholDrinks > 0
+      ? ` · ${item.alcoholDrinks} standard drink${item.alcoholDrinks === 1 ? "" : "s"}`
+      : "";
+  return h(
+    "li",
+    { class: "dining-item" },
+    h(
+      "div",
+      { class: "meal-head" },
+      h("h4", {}, h("span", { class: "dining-rank" }, `#${item.rank}`), item.name),
+      h("span", { class: "muted small" }, `${macros}${alcoholBadge}`),
+    ),
+    item.description ? h("p", { class: "small" }, item.description) : null,
+    item.modifications?.length
+      ? h("p", { class: "small" }, `How to order: ${item.modifications.join("; ")}`)
+      : null,
+    item.ingredients?.length
+      ? h("p", { class: "muted small" }, `Ingredients: ${item.ingredients.join(", ")}`)
+      : null,
+    item.why ? h("p", { class: "why" }, item.why) : null,
+    item.warnings?.length
+      ? h("div", { class: "banner warn" }, list(item.warnings, "plain small"))
+      : null,
+  );
+}
+
+function renderDiningResults(record) {
+  const box = $("#dining-results");
+  if (!record) {
+    fill(box);
+    return;
+  }
+  const rec = record.recommendations;
+  const headerParts = [
+    record.venue || "Menu recommendations",
+    record.sourceType === "image"
+      ? `from photo (${record.imageName || "image"})`
+      : "from menu text",
+    record.travel ? `Trip: ${record.travel.location}` : null,
+  ].filter(Boolean);
+  fill(
+    box,
+    h("hr"),
+    h(
+      "div",
+      { class: "card-head" },
+      h("div", {}, h("p", { class: "eyebrow" }, "Recommendations"), h("h3", {}, headerParts[0])),
+      h("span", { class: "muted small" }, headerParts.slice(1).join(" · ")),
+    ),
+    h(
+      "p",
+      { class: "muted small" },
+      `Matched to ${record.remainingMacros.calories} kcal (${record.remainingMacros.proteinG}P / ${record.remainingMacros.carbsG}C / ${record.remainingMacros.fatG}F) · max ${record.maxDrinksToday} alcoholic drink${record.maxDrinksToday === 1 ? "" : "s"}`,
+    ),
+    rec.warnings?.length
+      ? h(
+          "div",
+          { class: "banner danger" },
+          h("strong", {}, "Check these against your dietary & drinking rules:"),
+          list(rec.warnings, "plain small"),
+        )
+      : null,
+    h(
+      "div",
+      { class: "dining-columns" },
+      h(
+        "div",
+        {},
+        h("h3", {}, "Ranked meals"),
+        rec.meals.length
+          ? h("ol", { class: "dining-list" }, rec.meals.map(renderDiningItem))
+          : h("p", { class: "muted small" }, "No matching meals returned."),
+      ),
+      h(
+        "div",
+        {},
+        h("h3", {}, "Ranked drinks"),
+        rec.drinks.length
+          ? h("ol", { class: "dining-list" }, rec.drinks.map(renderDiningItem))
+          : h("p", { class: "muted small" }, "No drink suggestions returned."),
+      ),
+    ),
+    rec.notes ? h("p", { class: "why" }, rec.notes) : null,
+    h("p", { class: "muted small" }, `Written by ${record.model}`),
+  );
+}
+
+function renderDiningHistory() {
+  const box = $("#dining-history");
+  const records = dining?.records ?? [];
+  if (!records.length) {
+    fill(box);
+    return;
+  }
+  fill(
+    box,
+    h("h3", {}, "Recent dining picks"),
+    h(
+      "ul",
+      { class: "dining-history-list" },
+      records.slice(0, 8).map((rec) =>
+        h(
+          "li",
+          {},
+          h(
+            "span",
+            { class: "small" },
+            `${rec.date} · ${rec.venue || rec.menuSummary || "Menu"}${rec.travel ? ` (${rec.travel.location})` : ""}`,
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              onclick: () => {
+                activeDiningRecord = rec;
+                renderDiningResults(rec);
+              },
+            },
+            "View",
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+function syncDiningTripBanner() {
+  const trip = state?.trip ?? dining?.trip ?? null;
+  const pill = $("#dining-trip-pill");
+  const toggle = $("#dining-travel-toggle");
+  const box = $("#dining-link-travel");
+  const labelEl = $("#dining-link-travel-label");
+  if (!trip) {
+    toggle.hidden = true;
+    box.checked = false;
+    pill.hidden = true;
+    pill.textContent = "";
+    return;
+  }
+  toggle.hidden = false;
+  labelEl.textContent = `Link active trip: ${trip.location} (${FOOD_SOURCES[trip.primaryFoodSource] ?? label(trip.primaryFoodSource)})`;
+  pill.hidden = !box.checked;
+  pill.textContent = `Trip: ${trip.location}`;
+}
+
+function renderDining() {
+  if (!state?.profile) return;
+  const mealsList = todayPlannedMeals();
+  const slotsBox = $("#dining-eaten-slots");
+  const previouslyChecked = new Set(selectedConsumedSlots());
+  if (mealsList.length) {
+    slotsBox.hidden = false;
+    fill(
+      slotsBox,
+      h("p", { class: "label" }, "Planned meals already eaten today"),
+      h(
+        "div",
+        { class: "chips" },
+        mealsList.map((m) =>
+          h(
+            "label",
+            { class: "chip" },
+            h("input", {
+              type: "checkbox",
+              name: "consumedSlots",
+              value: m.slot,
+              checked: previouslyChecked.has(m.slot),
+            }),
+            h("span", {}, `${m.slot}: ${m.title} (${m.calories} kcal)`),
+          ),
+        ),
+      ),
+    );
+  } else {
+    slotsBox.hidden = true;
+    fill(slotsBox);
+  }
+
+  const imageNote = $("#dining-image-note");
+  if (dining?.imageCapable === false) {
+    imageNote.textContent =
+      "Only CLI model backends are currently configured, and CLI backends cannot read menu photos. Paste menu text below or configure an API backend.";
+    imageNote.hidden = false;
+  } else {
+    imageNote.hidden = true;
+    imageNote.textContent = "";
+  }
+
+  syncDiningTripBanner();
+  renderDiningRemaining();
+  renderDiningResults(activeDiningRecord);
+  renderDiningHistory();
+}
+
+async function loadDining() {
+  const epoch = sessionEpoch;
+  try {
+    const data = await api("GET", "/api/dining");
+    if (epoch !== sessionEpoch || !state?.profile) return;
+    dining = data;
+    if (!activeDiningRecord && dining.records?.length) {
+      activeDiningRecord = dining.records[0];
+    }
+    const trip = state?.trip ?? dining?.trip ?? null;
+    if (trip && !$("#dining-link-travel").dataset.userTouched) {
+      $("#dining-link-travel").checked = true;
+    }
+  } catch {
+    if (epoch !== sessionEpoch) return;
+    dining = null;
+  }
+  if (epoch === sessionEpoch) renderDining();
+}
+
+function clearDiningImage() {
+  diningImageReadId += 1;
+  diningImagePending = false;
+  diningImage = null;
+  $("#dining-image").value = "";
+  $("#dining-image-name").textContent = "";
+  $("#dining-image-meta").hidden = true;
+}
+
+function readDiningImage(event) {
+  const file = event.target.files?.[0];
+  if (!file) {
+    clearDiningImage();
+    return;
+  }
+  const mime = file.type === "image/jpg" ? "image/jpeg" : file.type;
+  if (!DINING_IMAGE_MIMES.has(mime)) {
+    $("#dining-status").textContent = "Please choose a JPEG, PNG, GIF, or WebP menu photo.";
+    $("#dining-status").className = "error small";
+    clearDiningImage();
+    return;
+  }
+  if (file.size > MAX_DINING_IMAGE_BYTES) {
+    $("#dining-status").textContent = "That photo is over 4 MB. Please use a smaller image.";
+    $("#dining-status").className = "error small";
+    clearDiningImage();
+    return;
+  }
+  const epoch = sessionEpoch;
+  const readId = ++diningImageReadId;
+  diningImage = null;
+  diningImagePending = true;
+  $("#dining-image-name").textContent = `Loading ${file.name}…`;
+  $("#dining-image-meta").hidden = false;
+  $("#dining-status").textContent = "";
+  $("#dining-prompt").hidden = true;
+
+  const reader = new FileReader();
+  reader.onload = () => {
+    if (epoch !== sessionEpoch || readId !== diningImageReadId) return;
+    diningImagePending = false;
+    const result = String(reader.result ?? "");
+    const comma = result.indexOf(",");
+    const data = comma >= 0 ? result.slice(comma + 1) : result;
+    diningImage = { name: file.name, mime, data };
+    $("#dining-image-name").textContent = `${file.name} (${Math.round(file.size / 1024)} KB)`;
+    $("#dining-image-meta").hidden = false;
+    $("#dining-status").textContent = "";
+    $("#dining-prompt").hidden = true;
+  };
+  reader.onerror = () => {
+    if (epoch !== sessionEpoch || readId !== diningImageReadId) return;
+    diningImagePending = false;
+    $("#dining-status").textContent = "Could not read that image file.";
+    $("#dining-status").className = "error small";
+    clearDiningImage();
+  };
+  reader.readAsDataURL(file);
+}
+
+/** Puts a just-saved record at the top of the local history so it shows without a refetch. */
+function rememberDiningRecord(record) {
+  if (!dining) return;
+  const records = (dining.records ?? []).filter((r) => r.id !== record.id);
+  dining = { ...dining, records: [record, ...records] };
+}
+
+/** Refetches dining history after a save. A failure keeps the record already shown. */
+async function refreshDiningHistory(epoch) {
+  try {
+    const refreshed = await api("GET", "/api/dining");
+    if (epoch !== sessionEpoch) return;
+    dining = refreshed;
+    renderDining();
+  } catch {
+    // The recommendation is saved and on screen; the history list catches up on the next load.
+  }
+}
+
+async function submitDining(event) {
+  event.preventDefault();
+  if (diningSubmitting) return;
+  const epoch = sessionEpoch;
+  const f = $("#dining-form");
+  const status = $("#dining-status");
+  const promptBox = $("#dining-prompt");
+  const button = $("#dining-submit");
+  promptBox.hidden = true;
+  promptBox.textContent = "";
+  if (diningImagePending) {
+    status.textContent = "Still loading the selected menu photo. Please wait a moment.";
+    status.className = "muted small";
+    return;
+  }
+  const menuText = f.menuText.value.trim();
+  if (!menuText && !diningImage) {
+    status.textContent = "Paste menu text or upload a menu photo first.";
+    status.className = "error small";
+    return;
+  }
+  // The photo object sent with this request, so a late 422 only clears that photo, never one the
+  // user picked while the request was running.
+  const submittedImage = diningImage;
+  diningSubmitting = true;
+  button.disabled = true;
+  status.textContent = diningImage
+    ? "Reading menu photo and ranking recommendations…"
+    : "Analyzing menu and ranking recommendations…";
+  status.className = "muted small";
+  try {
+    const trip = state?.trip ?? dining?.trip ?? null;
+    const body = {
+      venue: f.venue.value.trim(),
+      date: state.today,
+      menuText,
+      ...(submittedImage ? { menuImage: submittedImage } : {}),
+      consumedSlots: selectedConsumedSlots(),
+      eaten: readEatenInputs(),
+      linkTravel: trip ? Boolean($("#dining-link-travel").checked) : false,
+    };
+    const record = await api("POST", "/api/dining", body);
+    if (epoch !== sessionEpoch) return;
+    // The server has saved the record: show it now, whatever happens to the history refresh.
+    activeDiningRecord = record;
+    rememberDiningRecord(record);
+    status.textContent = "Recommendations ready.";
+    status.className = "ok small";
+    renderDining();
+    await refreshDiningHistory(epoch);
+  } catch (error) {
+    if (epoch !== sessionEpoch) return;
+    if (error.requiresMenuText) {
+      if (submittedImage && diningImage === submittedImage) clearDiningImage();
+      promptBox.textContent = error.message;
+      promptBox.hidden = false;
+      status.textContent = "";
+      $("#dining-menu-text").focus();
+    } else {
+      status.textContent = `Couldn't get recommendations: ${error.problems?.join("; ") || error.message}`;
+      status.className = "error small";
+    }
+  } finally {
+    if (epoch === sessionEpoch) {
+      diningSubmitting = false;
+      button.disabled = false;
+    }
+  }
+}
+
+function openDiningFromTravel(event) {
+  event?.preventDefault?.();
+  const box = $("#dining-link-travel");
+  if (state?.trip ?? dining?.trip) {
+    box.checked = true;
+    box.dataset.userTouched = "1";
+    syncDiningTripBanner();
+  }
+  $("#dining-card").scrollIntoView({ behavior: "smooth", block: "start" });
+  $("#dining-menu-text").focus();
+}
+
+// ---------- Shopping list ----------
+
+let shopping = null;
+let generatingShopping = false;
+
+/** The week's list starts on the next planned day. */
+const shoppingStart = () => state.next;
+
+function renderShopping() {
+  const start = shoppingStart();
+  const current = shopping?.startDate === start ? shopping : null;
+  const end = new Date(`${start}T12:00:00`);
+  end.setDate(end.getDate() + 6);
+  const fmt = (d) => d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  $("#shopping-range").textContent = `${fmt(new Date(`${start}T12:00:00`))} – ${fmt(end)} (7 days)`;
+  $("#build-shopping").disabled = generatingShopping;
+  $("#build-shopping").textContent = current ? "Regenerate" : "Generate shopping list";
+  if (!generatingShopping) {
+    $("#shopping-status").textContent = current
+      ? `${current.items.filter((i) => i.checked).length} of ${current.items.length} items checked off`
+      : "No list yet. Generating plans any days that are missing, so it can take a while.";
+  }
+  if (!current) {
+    fill($("#shopping-summary"));
+    fill($("#shopping-items"));
+    return;
+  }
+  const lines = [];
+  if (current.budget !== null) {
+    lines.push(
+      current.estimatedCost === null
+        ? `Your food budget for these days: ${money(current.budget)} (${current.budgetNote}). The meals have no cost estimate to compare.`
+        : `Estimated cost ${money(current.estimatedCost)} (the model's estimate) against your food budget of ${money(current.budget)} (${current.budgetNote}): ${
+            current.withinBudget ? "within budget" : "over budget"
+          }.`,
+    );
+  } else {
+    lines.push("No food budget is set on your profile, so cost isn't checked.");
+  }
+  fill(
+    $("#shopping-summary"),
+    lines.map((l) => h("p", { class: "muted small" }, l)),
+    current.warnings.length
+      ? h("div", { class: "banner warn" }, list(current.warnings, "plain"))
+      : null,
+  );
+  fill(
+    $("#shopping-items"),
+    current.items.map((item) => {
+      const box = h("input", { type: "checkbox", "aria-label": `Got ${item.name}` });
+      box.checked = item.checked;
+      box.addEventListener("change", () => toggleShoppingItem(item.key, box.checked, box));
+      return h(
+        "li",
+        { class: item.checked ? "done" : "" },
+        h(
+          "label",
+          {},
+          box,
+          h("span", { class: "amount" }, item.amount),
+          h("span", { class: "name" }, item.name),
+        ),
+        item.flags.length
+          ? h("span", { class: "small error" }, `May conflict: ${item.flags.join(", ")}`)
+          : null,
+      );
+    }),
+  );
+}
+
+async function loadShopping() {
+  const epoch = sessionEpoch;
+  try {
+    const nextShopping = await api("GET", `/api/shopping-list?startDate=${shoppingStart()}`);
+    if (epoch !== sessionEpoch || !state?.profile) return;
+    shopping = nextShopping;
+  } catch {
+    if (epoch !== sessionEpoch) return;
+    shopping = null;
+  }
+  if (epoch === sessionEpoch) renderShopping();
+}
+
+async function buildShopping() {
+  const start = shoppingStart();
+  generatingShopping = true;
+  $("#shopping-status").textContent = "Building the list… planning any missing days.";
+  $("#shopping-status").className = "muted small";
+  renderShopping();
+  try {
+    shopping = await api("POST", "/api/shopping-list", { startDate: start, days: 7 });
+    state = await api("GET", "/api/state");
+  } catch (error) {
+    generatingShopping = false;
+    renderShopping();
+    $("#shopping-status").textContent = `Couldn't build the list: ${error.message}`;
+    $("#shopping-status").className = "error small";
+    return;
+  }
+  generatingShopping = false;
+  renderDashboard();
+}
+
+async function toggleShoppingItem(key, checked, box) {
+  const startDate = shopping.startDate;
+  try {
+    shopping = await api("PUT", "/api/shopping-list/check", { startDate, key, checked });
+    renderShopping();
+  } catch (error) {
+    box.checked = !checked;
+    $("#shopping-status").textContent = `Couldn't save that: ${error.message}`;
+    $("#shopping-status").className = "error small";
+  }
 }
 
 async function loadModels() {
+  const epoch = sessionEpoch;
   try {
     const accounts = await api("GET", "/api/models");
+    if (epoch !== sessionEpoch) return;
     const linked = accounts.filter((a) => a.linked);
     $("#models-line").textContent = linked.length
       ? `Models: ${linked.map((a) => a.label).join(", ")}`
       : "No model linked. Run `npm start -- status` to see how to link one.";
   } catch {
-    $("#models-line").textContent = "";
+    if (epoch === sessionEpoch) $("#models-line").textContent = "";
   }
 }
 
 // ---------- Start ----------
 
+async function loadInitialView() {
+  const epoch = ++sessionEpoch;
+  const nextState = await api("GET", "/api/state");
+  if (epoch !== sessionEpoch) return;
+  state = nextState;
+  if (state.user) currentUser = state.user;
+  if (!state.profile) {
+    fillProfile(null);
+    show("profile");
+    return;
+  }
+  // The next scheduled day, unless only today has a plan so far.
+  const day = !state.plans[state.next] && state.plans[state.today] ? state.today : state.next;
+  selectedDay = day === state.today ? "today" : "tomorrow";
+  renderDashboard();
+  show("dashboard");
+  loadModels();
+  loadShopping();
+  loadDining();
+}
+
+async function initializeSession() {
+  if (isNativeShell() && !serverUrl) {
+    $("#loading").hidden = true;
+    toggleServerPanel(true);
+    showServerStatus("Enter your coach server URL to connect.");
+    return;
+  }
+
+  try {
+    const session = await api("GET", "/api/auth/session");
+    if (!session.authenticated) {
+      setAuthMode("login");
+      show("auth");
+      return;
+    }
+    currentUser = session.user ?? null;
+  } catch (error) {
+    if (serverUrl && error.status === undefined) {
+      toggleServerPanel(true);
+      showServerStatus(`Couldn't reach server at ${serverUrl}: ${error.message}`, true);
+      setAuthMode("login");
+      show("auth");
+      return;
+    }
+    if (error.status !== 404) throw error;
+  }
+
+  await loadInitialView();
+}
+
+function selectServer(url) {
+  writeStorage(SERVER_URL_KEY, url);
+  if (readStorage(SERVER_URL_KEY) === url) window.location.reload();
+  else showServerStatus("The app could not save the server URL on this device.", true);
+}
+
+async function saveServerConfig(event) {
+  event.preventDefault();
+  if (!isNativeShell()) return;
+  const f = $("#server-form");
+  const saveBtn = $("#server-save");
+  showServerStatus("");
+  let normalized;
+  try {
+    normalized = normalizeServerUrl(f.serverUrl.value);
+  } catch (error) {
+    showServerStatus(error.message, true);
+    return;
+  }
+  if (!normalized) {
+    selectServer("");
+    return;
+  }
+  saveBtn.disabled = true;
+  $("#server-reset").disabled = true;
+  try {
+    const res = await fetch(`${normalized}/api/health`, { credentials: "omit", redirect: "error" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || `Health check returned ${res.status}`);
+    }
+    selectServer(normalized);
+  } catch (error) {
+    showServerStatus(`Couldn't connect to ${normalized}: ${error.message}`, true);
+  } finally {
+    saveBtn.disabled = false;
+    $("#server-reset").disabled = false;
+  }
+}
+
 async function start() {
+  syncServerUi();
+  $("#server-settings-btn").addEventListener("click", () => {
+    toggleServerPanel($("#server-panel").hidden);
+  });
+  $("#server-close").addEventListener("click", () => toggleServerPanel(false));
+  $("#server-form").addEventListener("submit", saveServerConfig);
+  $("#server-reset").addEventListener("click", () => selectServer(""));
+  $("#auth-form").addEventListener("submit", submitAuth);
+  document
+    .querySelectorAll(".auth-tabs [data-auth-mode]")
+    .forEach((b) => b.addEventListener("click", () => setAuthMode(b.dataset.authMode)));
+  $("#sign-out").addEventListener("click", signOutUser);
   $("#profile-form").addEventListener("submit", saveProfile);
+  $("#profile-form").otPtEnrolled.addEventListener("change", syncOtPtVisibility);
   $("#profile-form").units.addEventListener("change", () => {
     const f = $("#profile-form");
     const toImp = f.units.value === "imperial";
@@ -691,7 +1973,28 @@ async function start() {
       .join("\n\n");
   });
   $("#checkin-form").addEventListener("submit", saveCheckIn);
+  $("#checkin-form").addEventListener("input", () => {
+    checkInDraft = { date: state.today };
+  });
+  $("#add-external-workout").addEventListener("click", () => {
+    checkInDraft = { date: state.today };
+    addExternalWorkoutRow();
+  });
   $("#build-plan").addEventListener("click", buildPlan);
+  $("#build-shopping").addEventListener("click", buildShopping);
+  $("#travel-form").addEventListener("submit", startTrip);
+  $("#travel-end").addEventListener("click", endTrip);
+  $("#travel-plan").addEventListener("click", buildTripPlan);
+  $("#travel-dining-link").addEventListener("click", openDiningFromTravel);
+  $("#dining-form").addEventListener("submit", submitDining);
+  $("#dining-image").addEventListener("change", readDiningImage);
+  $("#dining-image-clear").addEventListener("click", clearDiningImage);
+  $("#dining-link-travel").addEventListener("change", (event) => {
+    event.target.dataset.userTouched = "1";
+    syncDiningTripBanner();
+  });
+  $("#dining-eaten-slots").addEventListener("change", renderDiningRemaining);
+  $("#dining-form").addEventListener("input", renderDiningRemaining);
   document.querySelectorAll(".day-switch [data-day]").forEach((b) =>
     b.addEventListener("click", () => {
       selectedDay = b.dataset.day;
@@ -700,24 +2003,13 @@ async function start() {
   );
   document.querySelectorAll("nav [data-view]").forEach((b) =>
     b.addEventListener("click", () => {
-      if (b.dataset.view === "profile") fillProfile(state.profile);
+      if (b.dataset.view === "profile") fillProfile(state?.profile ?? null);
       else renderDashboard();
       show(b.dataset.view);
     }),
   );
 
-  state = await api("GET", "/api/state");
-  if (!state.profile) {
-    fillProfile(null);
-    show("profile");
-    return;
-  }
-  // The next scheduled day, unless only today has a plan so far.
-  const day = !state.plans[state.next] && state.plans[state.today] ? state.today : state.next;
-  selectedDay = day === state.today ? "today" : "tomorrow";
-  renderDashboard();
-  show("dashboard");
-  loadModels();
+  await initializeSession();
 }
 
 start().catch((error) => {

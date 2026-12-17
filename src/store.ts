@@ -1,15 +1,45 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { CheckIn, DayPlan, Profile } from "./types.ts";
+import { withProfileDefaults } from "./profile.ts";
+import { addDays } from "./training.ts";
+import { MAX_PAST_TRIPS, tripIsOver } from "./travel.ts";
+import type {
+  CheckIn,
+  DayPlan,
+  DiningRecord,
+  HistoryDay,
+  Profile,
+  ShoppingList,
+  Trip,
+} from "./types.ts";
 
-interface Data {
+export const MAX_DINING_RECORDS = 50;
+
+export interface CoachData {
   version: 1;
   profile: Profile | null;
   plans: Record<string, DayPlan>;
   checkIns: Record<string, CheckIn>;
+  /** Shopping lists by start date, with the items the user has ticked off. */
+  shoppingLists: Record<string, ShoppingList>;
+  /** The current Travel mode trip, kept apart from the home profile. Null when at home. */
+  trip: Trip | null;
+  /** Ended trips, oldest first. */
+  pastTrips: Trip[];
+  /** Saved Going Out to Eat recommendations, oldest first. */
+  diningRecords: DiningRecord[];
 }
 
-const empty = (): Data => ({ version: 1, profile: null, plans: {}, checkIns: {} });
+export const emptyCoachData = (): CoachData => ({
+  version: 1,
+  profile: null,
+  plans: {},
+  checkIns: {},
+  shoppingLists: {},
+  trip: null,
+  pastTrips: [],
+  diningRecords: [],
+});
 
 /**
  * The profile, plans and check-ins, kept in one JSON file (data/coach.json by default).
@@ -18,25 +48,22 @@ const empty = (): Data => ({ version: 1, profile: null, plans: {}, checkIns: {} 
  */
 export class Store {
   private readonly file: string | null;
-  private memory = empty();
+  private memory = emptyCoachData();
 
   constructor(dataDir: string) {
     this.file = dataDir === ":memory:" ? null : path.join(dataDir, "coach.json");
-    if (this.file) load(this.file); // Fail now, not on first use, if the file is broken.
+    if (this.file) loadCoachData(this.file); // Fail now, not on first use, if the file is broken.
   }
 
-  private get data(): Data {
-    return this.file ? load(this.file) : this.memory;
+  private get data(): CoachData {
+    return this.file ? loadCoachData(this.file) : this.memory;
   }
 
-  private update(change: (data: Data) => void): void {
+  private update(change: (data: CoachData) => void): void {
     const data = this.data;
     change(data);
     if (!this.file) return;
-    mkdirSync(path.dirname(this.file), { recursive: true });
-    const temp = `${this.file}.${process.pid}.tmp`;
-    writeFileSync(temp, JSON.stringify(data, null, 2));
-    renameSync(temp, this.file);
+    writeJsonAtomic(this.file, data);
   }
 
   get profile(): Profile | null {
@@ -66,6 +93,100 @@ export class Store {
       .sort((a, b) => a.date.localeCompare(b.date));
   }
 
+  /**
+   * The main meals and workouts of the `days` days before `date`, oldest first. Only days that
+   * have a plan appear. Each store holds one user's data, so the history is per user.
+   */
+  history(date: string, days: number): HistoryDay[] {
+    return this.plans(addDays(date, -days), addDays(date, -1)).map((p) => ({
+      date: p.date,
+      mainMeals: p.meals.meals.filter((m) => !/snack/i.test(m.slot)).map((m) => m.title),
+      workout:
+        p.workout.rest || !p.workout.exercises.length
+          ? null
+          : {
+              title: p.workout.title,
+              sessionType: p.workout.sessionType,
+              exercises: p.workout.exercises.map((e) => e.name),
+            },
+    }));
+  }
+
+  /** The shopping list that starts on `startDate`, or null when none was made. */
+  shoppingList(startDate: string): ShoppingList | null {
+    return this.data.shoppingLists[startDate] ?? null;
+  }
+
+  saveShoppingList(list: ShoppingList): void {
+    this.update((data) => {
+      data.shoppingLists[list.startDate] = list;
+    });
+  }
+
+  /** Ticks or unticks one item and keeps it. Returns the list, or null when item or list is unknown. */
+  setShoppingItemChecked(startDate: string, key: string, checked: boolean): ShoppingList | null {
+    let result: ShoppingList | null = null;
+    this.update((data) => {
+      const list = data.shoppingLists[startDate];
+      const item = list?.items.find((i) => i.key === key);
+      if (!list || !item) return;
+      item.checked = checked;
+      result = list;
+    });
+    return result;
+  }
+
+  /**
+   * The active trip on `today`, or null when at home. A trip found past its last day is ended
+   * here, and its plans for days after the trip are dropped so they are rebuilt from home.
+   */
+  activeTrip(today: string): Trip | null {
+    const trip = this.data.trip;
+    if (!trip?.active) return null;
+    if (!tripIsOver(trip, today)) return trip;
+    // Travel plans from today on are dropped; earlier days stay as history.
+    this.finishTrip(addDays(today, -1));
+    return null;
+  }
+
+  /** Ended trips, oldest first. */
+  get pastTrips(): Trip[] {
+    return this.data.pastTrips;
+  }
+
+  /**
+   * Starts a trip. Plans already made for days after `today` were made for home, so they are
+   * dropped and rebuilt for the trip. Today's plan is kept. The profile is not touched.
+   */
+  startTrip(trip: Trip, today: string): Trip {
+    this.update((data) => {
+      if (data.trip) archive(data, data.trip);
+      data.trip = trip;
+      dropPlans(data, (p) => p.date > today && !p.travel);
+    });
+    return trip;
+  }
+
+  /**
+   * Ends the active trip. Travel plans for days after `today` are dropped so they are rebuilt
+   * with the home settings. Returns the ended trip, or null when there was none.
+   */
+  endTrip(today: string): Trip | null {
+    return this.finishTrip(today);
+  }
+
+  private finishTrip(after: string): Trip | null {
+    let ended: Trip | null = null;
+    this.update((data) => {
+      if (!data.trip) return;
+      ended = archive(data, data.trip);
+      data.trip = null;
+      dropPlans(data, (p) => p.date > after && Boolean(p.travel));
+    });
+    return ended;
+  }
+
+  /** Merges partial reports. A supplied workout list replaces that day's list, including []. */
   saveCheckIn(checkIn: CheckIn): CheckIn {
     let merged = checkIn;
     this.update((data) => {
@@ -85,20 +206,73 @@ export class Store {
       .filter((c) => c.date >= from && c.date <= to)
       .sort((a, b) => a.date.localeCompare(b.date));
   }
+
+  /** Saved Going Out to Eat recommendations, oldest first. */
+  get diningRecords(): DiningRecord[] {
+    return [...this.data.diningRecords];
+  }
+
+  /** Saves a Going Out to Eat record under this user's store, keeping the newest MAX_DINING_RECORDS. */
+  saveDiningRecord(record: DiningRecord): DiningRecord {
+    this.update((data) => {
+      data.diningRecords = [...data.diningRecords, record].slice(-MAX_DINING_RECORDS);
+    });
+    return record;
+  }
 }
 
-function load(file: string): Data {
+function archive(data: CoachData, trip: Trip): Trip {
+  const ended: Trip = { ...trip, active: false, endedAt: trip.endedAt ?? new Date().toISOString() };
+  data.pastTrips = [...data.pastTrips.filter((t) => t.id !== trip.id), ended].slice(
+    -MAX_PAST_TRIPS,
+  );
+  return ended;
+}
+
+function dropPlans(data: CoachData, drop: (plan: DayPlan) => boolean): void {
+  for (const [date, plan] of Object.entries(data.plans)) {
+    if (drop(plan)) delete data.plans[date];
+  }
+}
+
+export function loadCoachData(file: string): CoachData {
+  return readJsonFile(file, emptyCoachData, (raw) => ({
+    ...emptyCoachData(),
+    ...raw,
+    profile: raw.profile ? withProfileDefaults(raw.profile) : null,
+    plans: raw.plans ?? {},
+    checkIns: raw.checkIns ?? {},
+    shoppingLists: raw.shoppingLists ?? {},
+    trip: raw.trip ?? null,
+    pastTrips: raw.pastTrips ?? [],
+    diningRecords: raw.diningRecords ?? [],
+    version: 1,
+  }));
+}
+
+export function readJsonFile<T>(
+  file: string,
+  fallback: () => T,
+  merge?: (parsed: Partial<T>) => T,
+): T {
   let text: string;
   try {
     text = readFileSync(file, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty();
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return fallback();
     throw error;
   }
   try {
-    const data = JSON.parse(text) as Partial<Data>;
-    return { ...empty(), ...data, version: 1 };
+    const parsed = JSON.parse(text) as Partial<T>;
+    return merge ? merge(parsed) : ({ ...fallback(), ...parsed } as T);
   } catch {
     throw new Error(`${file} is not valid JSON. Fix or move it, then start again.`);
   }
+}
+
+export function writeJsonAtomic(file: string, data: unknown): void {
+  mkdirSync(path.dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.tmp`;
+  writeFileSync(temp, JSON.stringify(data, null, 2));
+  renameSync(temp, file);
 }
