@@ -232,17 +232,16 @@ export function dashboardState(deps: DashboardDeps) {
   const flags = medicalFlags(profile);
   const split = chooseSplit(profile, flags);
   const todayTraining = trainingForDay(profile, today, split, checkIns, plans);
-  const targetsFor = (date: string, trainingDay: boolean) =>
+  const tomorrowTraining = trainingForDay(profile, tomorrow, split, checkIns, plans);
+  const targetsFor = (date: string, training: ReturnType<typeof trainingForDay>) =>
     dailyTargets(profile, checkIns, {
       date,
-      trainingDay,
+      trainingDay: training.trainingDay,
+      recovery: training.recovery,
       pregnancy: flags.includes("pregnancy"),
     });
-  const todayTargets = targetsFor(today, todayTraining.trainingDay);
-  const tomorrowTargets = targetsFor(
-    tomorrow,
-    trainingForDay(profile, tomorrow, split, checkIns, plans).trainingDay,
-  );
+  const todayTargets = targetsFor(today, todayTraining);
+  const tomorrowTargets = targetsFor(tomorrow, tomorrowTraining);
   return {
     profile,
     trip,
@@ -295,6 +294,7 @@ export function readinessState(store: Store, date: string) {
     targets: dailyTargets(profile, checkIns, {
       date,
       trainingDay: training.trainingDay,
+      recovery: training.recovery,
       pregnancy: flags.includes("pregnancy"),
     }),
   };

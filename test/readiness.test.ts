@@ -4,6 +4,7 @@ import { dailyTargets } from "../src/nutrition.ts";
 import { Planner } from "../src/planner.ts";
 import { parseCheckIn, ValidationError } from "../src/profile.ts";
 import { assessReadiness } from "../src/readiness.ts";
+import { readinessState } from "../src/server.ts";
 import { Store } from "../src/store.ts";
 import type { CheckIn, ExternalWorkout } from "../src/types.ts";
 import { meals, profile, scriptedAsker, WORKOUT } from "./helpers.ts";
@@ -76,6 +77,22 @@ test("logged external expenditure increases daily calories and macros with a dat
   const ketoActive = dailyTargets(keto, logs, { ...rest, date: MONDAY });
   assert.equal(ketoActive.carbsG, ketoBaseline.carbsG);
   assert.ok(ketoActive.fatG > ketoBaseline.fatG);
+
+  const store = new Store(":memory:");
+  store.saveProfile(profile({ trainingDays: [1, 2, 4, 5], weightKg: 64 }));
+  const before = readinessState(store, TUESDAY);
+  assert.ok(before);
+  store.saveCheckIn({
+    date: MONDAY,
+    sleepHours: 4.5,
+    externalWorkouts: [{ type: "Basketball", durationMinutes: 90, intensity: "high" }],
+  });
+  const after = readinessState(store, TUESDAY);
+  assert.ok(after);
+  assert.equal(after.readiness.status, "recovery");
+  assert.ok(after.targets.calories > before.targets.calories);
+  assert.ok(after.targets.carbsG > before.targets.carbsG);
+  assert.ok(after.targets.fatG > before.targets.fatG);
 });
 
 test("planning defers an overlapping session, then resumes rotation with readiness and OT/PT guardrails", async () => {

@@ -105,7 +105,12 @@ export function weightTrend(profile: Profile, checkIns: CheckIn[]): WeightTrend 
 export function dailyTargets(
   profile: Profile,
   checkIns: CheckIn[],
-  options: { trainingDay: boolean; pregnancy?: boolean; date?: string } = { trainingDay: true },
+  options: {
+    trainingDay: boolean;
+    recovery?: "recovery" | "reduced";
+    pregnancy?: boolean;
+    date?: string;
+  } = { trainingDay: true },
 ): Targets {
   const trend = weightTrend(profile, checkIns);
   const weight = trend.latestKg;
@@ -148,6 +153,8 @@ export function dailyTargets(
   if (options.trainingDay) {
     calories += 100;
     why.push("Training day: +100 kcal, mostly carbs.");
+  } else if (options.recovery === "recovery") {
+    why.push("Recovery day: holding baseline calories to support recovery.");
   } else {
     calories -= 100;
     why.push("Rest day: −100 kcal.");
