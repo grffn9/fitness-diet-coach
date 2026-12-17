@@ -105,7 +105,12 @@ export function weightTrend(profile: Profile, checkIns: CheckIn[]): WeightTrend 
 export function dailyTargets(
   profile: Profile,
   checkIns: CheckIn[],
-  options: { trainingDay: boolean; pregnancy?: boolean; date?: string } = { trainingDay: true },
+  options: {
+    trainingDay: boolean;
+    deferredRecovery?: boolean;
+    pregnancy?: boolean;
+    date?: string;
+  } = { trainingDay: true },
 ): Targets {
   const trend = weightTrend(profile, checkIns);
   const weight = trend.latestKg;
@@ -145,9 +150,17 @@ export function dailyTargets(
     }
   }
 
+  const estimate = options.date
+    ? Math.round(externalWorkoutCalories(options.date, checkIns, weight))
+    : 0;
+
   if (options.trainingDay) {
     calories += 100;
     why.push("Training day: +100 kcal, mostly carbs.");
+  } else if (options.deferredRecovery && estimate > 0) {
+    why.push(
+      "Recovery day after logged external workouts: holding baseline calories to support recovery.",
+    );
   } else {
     calories -= 100;
     why.push("Rest day: −100 kcal.");
@@ -159,15 +172,12 @@ export function dailyTargets(
     why.push(`Held at a floor of ${Math.round(floor)} kcal.`);
   }
 
-  if (options.date) {
-    const estimate = Math.round(externalWorkoutCalories(options.date, checkIns, weight));
-    if (estimate > 0) {
-      const extra = Math.min(estimate, Math.round(tdee / 2));
-      calories += extra;
-      why.push(
-        `Logged external workouts: +${extra} kcal of estimated extra energy (75% on the activity day, 25% the next day)${extra < estimate ? ", limited to half your estimated maintenance calories" : ""}.`,
-      );
-    }
+  if (estimate > 0) {
+    const extra = Math.min(estimate, Math.round(tdee / 2));
+    calories += extra;
+    why.push(
+      `Logged external workouts: +${extra} kcal of estimated extra energy (75% on the activity day, 25% the next day)${extra < estimate ? ", limited to half your estimated maintenance calories" : ""}.`,
+    );
   }
 
   const heightM = profile.heightCm / 100;
