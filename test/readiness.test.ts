@@ -79,9 +79,20 @@ test("logged external expenditure increases daily calories and macros with a dat
   assert.ok(ketoActive.fatG > ketoBaseline.fatG);
 
   const store = new Store(":memory:");
-  store.saveProfile(profile({ trainingDays: [1, 2, 4, 5], weightKg: 64 }));
+  const scheduledUser = profile({ trainingDays: [1, 2, 4, 5], weightKg: 64 });
+  store.saveProfile(scheduledUser);
   const before = readinessState(store, TUESDAY);
   assert.ok(before);
+
+  store.saveCheckIn({ date: MONDAY, sleepHours: 4.5 });
+  const sleepOnly = readinessState(store, TUESDAY);
+  assert.ok(sleepOnly);
+  assert.equal(sleepOnly.readiness.status, "recovery");
+  assert.equal(
+    sleepOnly.targets.calories,
+    dailyTargets(scheduledUser, [], { trainingDay: false }).calories,
+  );
+
   store.saveCheckIn({
     date: MONDAY,
     sleepHours: 4.5,
@@ -93,6 +104,13 @@ test("logged external expenditure increases daily calories and macros with a dat
   assert.ok(after.targets.calories > before.targets.calories);
   assert.ok(after.targets.carbsG > before.targets.carbsG);
   assert.ok(after.targets.fatG > before.targets.fatG);
+
+  const restDayReport = readinessState(store, WEDNESDAY);
+  assert.ok(restDayReport);
+  assert.equal(
+    restDayReport.targets.calories,
+    dailyTargets(scheduledUser, [], { trainingDay: false }).calories,
+  );
 });
 
 test("planning defers an overlapping session, then resumes rotation with readiness and OT/PT guardrails", async () => {

@@ -19,8 +19,15 @@ import { parseCheckIn, parseProfile, ValidationError } from "./profile.ts";
 import { buildShoppingList, DEFAULT_SHOPPING_DAYS, MAX_SHOPPING_DAYS } from "./shopping.ts";
 import type { Store } from "./store.ts";
 import { EQUIPMENT_LABELS, FOOD_SOURCE_INFO, MAX_TRIP_DAYS, parseTrip } from "./travel.ts";
-import { EQUIPMENT, FOOD_SOURCES } from "./types.ts";
-import { addDays, chooseSplit, isoDate, medicalFlags, needsClearance } from "./training.ts";
+import { EQUIPMENT, FOOD_SOURCES, type CheckIn, type Profile } from "./types.ts";
+import {
+  addDays,
+  chooseSplit,
+  isoDate,
+  isTrainingDay,
+  medicalFlags,
+  needsClearance,
+} from "./training.ts";
 
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_DINING_BODY_BYTES = 8 * 1024 * 1024;
@@ -216,6 +223,21 @@ export interface DashboardDeps {
   now?: () => Date;
 }
 
+function targetsForTraining(
+  profile: Profile,
+  date: string,
+  checkIns: CheckIn[],
+  training: ReturnType<typeof trainingForDay>,
+  pregnancy: boolean,
+) {
+  return dailyTargets(profile, checkIns, {
+    date,
+    trainingDay: training.trainingDay,
+    deferredRecovery: isTrainingDay(profile, date) && training.recovery === "recovery",
+    pregnancy,
+  });
+}
+
 /** What the dashboard shows: profile, today's and the next plan, history and derived numbers. */
 export function dashboardState(deps: DashboardDeps) {
   const { store, planner } = deps;
@@ -233,15 +255,15 @@ export function dashboardState(deps: DashboardDeps) {
   const split = chooseSplit(profile, flags);
   const todayTraining = trainingForDay(profile, today, split, checkIns, plans);
   const tomorrowTraining = trainingForDay(profile, tomorrow, split, checkIns, plans);
-  const targetsFor = (date: string, training: ReturnType<typeof trainingForDay>) =>
-    dailyTargets(profile, checkIns, {
-      date,
-      trainingDay: training.trainingDay,
-      recovery: training.recovery,
-      pregnancy: flags.includes("pregnancy"),
-    });
-  const todayTargets = targetsFor(today, todayTraining);
-  const tomorrowTargets = targetsFor(tomorrow, tomorrowTraining);
+  const pregnancy = flags.includes("pregnancy");
+  const todayTargets = targetsForTraining(profile, today, checkIns, todayTraining, pregnancy);
+  const tomorrowTargets = targetsForTraining(
+    profile,
+    tomorrow,
+    checkIns,
+    tomorrowTraining,
+    pregnancy,
+  );
   return {
     profile,
     trip,
@@ -291,12 +313,7 @@ export function readinessState(store: Store, date: string) {
     sessionType: training.sessionType,
     recovery: training.recovery ?? null,
     rotationNote: training.rotationNote,
-    targets: dailyTargets(profile, checkIns, {
-      date,
-      trainingDay: training.trainingDay,
-      recovery: training.recovery,
-      pregnancy: flags.includes("pregnancy"),
-    }),
+    targets: targetsForTraining(profile, date, checkIns, training, flags.includes("pregnancy")),
   };
 }
 

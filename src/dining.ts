@@ -227,19 +227,17 @@ export function computeDiningContext(
   const flags = medicalFlags(profile);
   const pregnancy = flags.includes("pregnancy");
   const plan = store.plan(req.date);
-  const training = trainingForDay(
-    profile,
-    req.date,
-    chooseSplit(profile, flags),
-    checkIns,
-    store.plans(from, addDays(req.date, -1)),
-  );
   const baseTargets =
     plan?.meals.targets ??
     dailyTargets(profile, checkIns, {
       date: req.date,
-      trainingDay: training.trainingDay,
-      recovery: training.recovery,
+      trainingDay: trainingForDay(
+        profile,
+        req.date,
+        chooseSplit(profile, flags),
+        checkIns,
+        store.plans(from, addDays(req.date, -1)),
+      ).trainingDay,
       pregnancy,
     });
 

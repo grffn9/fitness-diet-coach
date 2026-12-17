@@ -173,7 +173,6 @@ export class Planner {
     const targets = dailyTargets(profile, checkIns, {
       date,
       trainingDay,
-      recovery,
       pregnancy: medical.includes("pregnancy"),
     });
     const trend = weightTrend(profile, checkIns);
