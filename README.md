@@ -141,7 +141,7 @@ Keys are kept in memory only and asked for again after a minute. `npm run plan` 
 
 When a key hits its limit, the coach leaves it alone until the provider says it's over, or for 15 minutes if it doesn't say, and tells the person how long that is. A different key is tried right away. `usage.db` remembers which key a limit belongs to by a hash.
 
-A provider's error can quote the key, so its text is never shown, logged or stored, for the server's own accounts as well. People see what went wrong in the coach's words, and the log has only the backend and the kind of failure, such as `gemini-api-3.8-flash: auth`.
+A provider's error can quote the key, so its text is never shown, logged or stored, for the server's own accounts as well. People see what went wrong in the coach's words, and the log has only the backend, the kind of failure and the HTTP status, such as `gemini-api-3.8-flash: auth 403`.
 
 The service answers `POST <AI_PROFILE_URL>/v1/ai`, sent with `Authorization: Bearer <AI_PROFILE_TOKEN>` and the body `{"email": "person@example.com"}`, with status 200 and the keys, first choice first:
 
