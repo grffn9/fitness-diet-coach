@@ -7,21 +7,24 @@ import {
   defaultReaders,
   describeProviders,
   findCommand,
+  forUser,
   LiveUsage,
   loadConnections,
   lookupOnce,
+  PROVIDER_CATALOG,
   runWithFallback,
   UsageLedger,
 } from "model-backends";
 import type {
+  Account,
   Adapter,
   Attachment,
   Backend,
   ChatMessage,
+  Connections,
   LimitUsage,
   LiveReader,
   LiveUsageSource,
-  ParsedConnections,
   Provider,
   RunEvent,
 } from "model-backends";
@@ -41,8 +44,12 @@ export function resolveDataDir(env: Env = process.env): string {
 export interface AppOptions {
   /** Defaults to APP_CONFIG, then config/connections.yaml. */
   configFile?: string;
+  /** The accounts and backends to use instead of a connections file. */
+  connections?: Connections;
   /** Where the usage ledger lives. Defaults to APP_DATA_DIR, then data/. ":memory:" keeps none. */
   dataDir?: string;
+  /** The usage ledger to count in instead of the one in dataDir. */
+  ledger?: UsageLedger;
   env?: Env;
   /** Replace or add adapters, such as a scripted one in tests. */
   adapters?: Record<string, Adapter>;
@@ -129,30 +136,81 @@ export interface AccountStatus extends Provider {
  * usage ledger and live provider usage. Build your app's own logic on ask() and status().
  */
 export class App {
-  readonly connections: ParsedConnections;
+  readonly connections: Connections;
   private readonly env: Env;
   private readonly adapters: Record<string, Adapter>;
+  private readonly dataDir: string;
   private readonly ledger: UsageLedger;
+  /** The ledgers of people on their own AI, by user id. */
+  private readonly ledgers = new Map<string, UsageLedger>();
   private readonly live: LiveUsage;
   private readonly hasCommand: (command: string) => boolean;
   private readonly now: () => number;
 
   constructor(options: AppOptions = {}) {
     this.env = options.env ?? process.env;
-    const configFile =
-      options.configFile ??
-      path.resolve(ROOT, this.env.APP_CONFIG || path.join("config", "connections.yaml"));
-    this.connections = loadConnections(configFile, this.env, {
-      adapters: Object.keys(options.adapters ?? {}),
-    });
+    this.connections =
+      options.connections ??
+      loadConnections(
+        options.configFile ??
+          path.resolve(ROOT, this.env.APP_CONFIG || path.join("config", "connections.yaml")),
+        this.env,
+        { adapters: Object.keys(options.adapters ?? {}) },
+      );
     this.adapters = defaultAdapters(options.adapters);
-    const dataDir = options.dataDir ?? resolveDataDir(this.env);
-    this.ledger = new UsageLedger(
-      dataDir === ":memory:" ? dataDir : path.join(dataDir, "usage.db"),
-    );
+    this.dataDir = options.dataDir ?? resolveDataDir(this.env);
+    this.ledger = options.ledger ?? this.openLedger();
     this.now = options.now ?? Date.now;
     this.live = new LiveUsage(options.readers ?? defaultReaders(), { now: this.now });
     this.hasCommand = options.hasCommand ?? ((command) => findCommand(command, this.env) !== null);
+  }
+
+  private openLedger(...folder: string[]): UsageLedger {
+    const inMemory = this.dataDir === ":memory:";
+    return new UsageLedger(inMemory ? ":memory:" : path.join(this.dataDir, ...folder, "usage.db"));
+  }
+
+  /** The providers whose API key a person can bring, as they appear in their AI profile. */
+  personalProviders(): string[] {
+    const keys = new Set(this.connections.backends.map((backend) => backend.apiKeyEnv));
+    return PROVIDER_CATALOG.filter((p) => p.env && keys.has(p.env)).map((p) => p.label);
+  }
+
+  /**
+   * This app on one person's own API keys, or null when they open none of its backends. Nothing
+   * falls back to the server's accounts. Backends are tried in the order of the keys, then of the
+   * config. Calls and pauses go in the person's own usage.db, next to their profile, and the
+   * config's caps are left out, because they protect the budget of whoever runs the server.
+   */
+  forPerson(userId: string, keys: readonly { env: string; key: string }[]): App | null {
+    const own = forUser(this.connections, {
+      keys: Object.fromEntries(keys.map(({ env, key }) => [env, key])),
+    });
+    if (!own.backends.length) return null;
+    const backends = keys.flatMap(({ env }) => own.backends.filter((b) => b.apiKeyEnv === env));
+    const accounts = new Map<string, Account>();
+    for (const { account: id, apiKeyEnv } of backends) {
+      const account = own.accounts.get(id);
+      const provider = PROVIDER_CATALOG.find((p) => p.env === apiKeyEnv);
+      if (account) {
+        accounts.set(id, { ...account, label: provider?.label ?? account.label, limits: [] });
+      }
+    }
+    let ledger = this.ledgers.get(userId);
+    if (!ledger) {
+      ledger = this.openLedger("users", userId);
+      this.ledgers.set(userId, ledger);
+    }
+    return new App({
+      connections: { accounts, backends },
+      dataDir: this.dataDir,
+      ledger,
+      env: this.env,
+      adapters: this.adapters,
+      readers: {},
+      hasCommand: this.hasCommand,
+      now: this.now,
+    });
   }
 
   /** The backends a request may use, in the order they are tried. */
@@ -283,6 +341,8 @@ export class App {
 
   close(): void {
     this.ledger.close();
+    for (const ledger of this.ledgers.values()) ledger.close();
+    this.ledgers.clear();
   }
 }
 
