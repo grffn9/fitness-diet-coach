@@ -1770,6 +1770,8 @@ test("text-only rejections and corrupt-image errors are told apart", () => {
     "Could not process image: the data is malformed",
     "Invalid base64 image data",
     "Failed to decode image",
+    "Provided image is not valid.",
+    "Unable to process input image. Please retry or report in troubleshooting",
   ]) {
     assert.equal(isTextOnlyRejection(message), false, message);
     assert.equal(isInvalidImageError(message), true, message);
