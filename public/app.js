@@ -57,8 +57,12 @@ let currentUser = null;
 let authMode = "login";
 /** Set when the server signs people in through Cloudflare Access instead of a password. */
 let logoutUrl = "";
-/** True when the person who runs the server has not let this account use its AI. */
-let aiOff = false;
+/** Why no AI answers this account right now, or "" when one does. */
+let aiOff = "";
+/** Where this account's person changes the AI in their profile, when the server has profiles. */
+let aiPage = "";
+/** What the link there says, or "" when going there wouldn't help. */
+let aiLink = "";
 let selectedDay = "today";
 let sessionEpoch = 0;
 let checkInDraft = null;
@@ -591,24 +595,9 @@ function renderDashboard() {
     b.setAttribute("aria-selected", String(b.dataset.day === selectedDay));
   });
 
-  const planning = state.planning?.includes(dayDate());
-  $("#plan-status").textContent = planning
-    ? "Planning… the agents are writing this day."
-    : plan
-      ? `Planned ${new Date(plan.createdAt).toLocaleString()}${
-          aiOff
-            ? ""
-            : ` · next automatic plan ${
-                p.planMode === "evening" ? "tonight" : "tomorrow morning"
-              } at ${p.planTime}`
-        }`
-      : aiOff
-        ? "No plan yet. Plans need this server's AI, which isn't switched on for you."
-        : `No plan yet. One is built automatically ${
-            p.planMode === "evening" ? "each evening for the next day" : "each morning"
-          } at ${p.planTime}, or build it now.`;
+  renderPlanStatus();
   $("#build-plan").textContent = plan ? "Rebuild" : "Build plan";
-  $("#build-plan").disabled = Boolean(planning);
+  $("#build-plan").disabled = Boolean(state.planning?.includes(dayDate()));
 
   renderTravel();
   renderWorkout(plan);
@@ -620,6 +609,34 @@ function renderDashboard() {
   renderDining();
   if (state.planning?.length && !building) pollWhilePlanning();
 }
+
+function renderPlanStatus() {
+  const p = state.profile;
+  const plan = currentPlan();
+  const planning = state.planning?.includes(dayDate());
+  const text = planning
+    ? "Planning… the agents are writing this day."
+    : plan
+      ? `Planned ${new Date(plan.createdAt).toLocaleString()}${
+          aiOff
+            ? ""
+            : ` · next automatic plan ${
+                p.planMode === "evening" ? "tonight" : "tomorrow morning"
+              } at ${p.planTime}`
+        }`
+      : aiOff
+        ? `No plan yet. ${aiOff}`
+        : `No plan yet. One is built automatically ${
+            p.planMode === "evening" ? "each evening for the next day" : "each morning"
+          } at ${p.planTime}, or build it now.`;
+  fill($("#plan-status"), text, aiOff && !plan && !planning && profileLink());
+}
+
+/** A link to this person's AI profile, with a space before it, or nothing. */
+const profileLink = () =>
+  aiLink && aiPage
+    ? [" ", h("a", { href: aiPage, target: "_blank", rel: "noopener" }, aiLink)]
+    : [];
 
 let building = false;
 let polling = null;
@@ -1849,17 +1866,31 @@ async function toggleShoppingItem(key, checked, box) {
 
 async function loadModels() {
   const epoch = sessionEpoch;
+  const before = aiOff + aiLink;
+  let line = "";
   try {
     const accounts = await api("GET", "/api/models");
     if (epoch !== sessionEpoch) return;
     const linked = accounts.filter((a) => a.linked);
-    $("#models-line").textContent = linked.length
-      ? `Models: ${linked.map((a) => a.label).join(", ")}`
-      : "No model linked. Run `npm start -- status` to see how to link one.";
+    const own = accounts.some((a) => a.own);
+    const names = linked.map((a) => a.label).join(", ");
+    line = !linked.length
+      ? "No model linked. Run `npm start -- status` to see how to link one."
+      : own
+        ? `Your own AI: ${names}.`
+        : `Models: ${names}`;
+    aiOff = "";
+    aiLink = own ? "Change it in your AI profile" : "";
   } catch (error) {
-    // 403: the person who runs this server hasn't let this account use its AI.
-    const message = error.status === 403 ? error.message : "";
-    if (epoch === sessionEpoch) $("#models-line").textContent = message;
+    if (epoch !== sessionEpoch) return;
+    // 403: no AI answers this person, and one in their profile would. 503: the profile is down.
+    if (error.status === 403 || error.status === 503) line = aiOff = error.message;
+    aiLink = error.status === 403 ? "Open your AI profile" : "";
+  }
+  fill($("#models-line"), line, profileLink());
+  if (aiOff + aiLink !== before && state?.profile) {
+    renderPlanStatus();
+    $("#plan-status").className = "muted";
   }
 }
 
@@ -1897,7 +1928,8 @@ async function initializeSession() {
   try {
     const session = await api("GET", "/api/auth/session");
     logoutUrl = session.logoutUrl ?? "";
-    aiOff = Boolean(session.aiOff);
+    aiOff = session.aiOff ? (session.aiMessage ?? "") : "";
+    aiPage = session.aiPage ?? "";
     if (!session.authenticated) {
       setAuthMode("login");
       show("auth");
@@ -2020,6 +2052,10 @@ async function start() {
   });
   $("#dining-eaten-slots").addEventListener("change", renderDiningRemaining);
   $("#dining-form").addEventListener("input", renderDiningRemaining);
+  // Back from the AI profile, or after an outage, the page finds out without a reload.
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && aiOff && state?.profile) loadModels();
+  });
   document.querySelectorAll(".day-switch [data-day]").forEach((b) =>
     b.addEventListener("click", () => {
       selectedDay = b.dataset.day;
