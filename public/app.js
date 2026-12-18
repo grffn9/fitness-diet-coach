@@ -55,6 +55,8 @@ const CM_PER_IN = 2.54;
 let state = null;
 let currentUser = null;
 let authMode = "login";
+/** Set when the server signs people in through Cloudflare Access instead of a password. */
+let logoutUrl = "";
 let selectedDay = "today";
 let sessionEpoch = 0;
 let checkInDraft = null;
@@ -183,11 +185,18 @@ async function api(method, url, body) {
   if (serverUrl) {
     options.credentials = "omit";
     options.redirect = "error";
+  } else {
+    // Makes Cloudflare Access answer 401 once its sign-in has expired, not redirect to a login page.
+    headers["x-requested-with"] = "XMLHttpRequest";
   }
   const res = await fetch(resolveApiUrl(url), options);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if (res.status === 401 && url !== "/api/auth/login" && url !== "/api/auth/register") {
+    if (res.status === 401 && logoutUrl) {
+      // Stay on the page, so a half-filled form survives signing in again.
+      data.error =
+        "Your sign-in has expired. Open this page in a new tab to sign in, then try again here.";
+    } else if (res.status === 401 && url !== "/api/auth/login" && url !== "/api/auth/register") {
       if (tokenKey && readStorage(tokenKey) === token) writeStorage(tokenKey, "");
       resetUserState();
       show("auth");
@@ -353,6 +362,10 @@ async function submitAuth(event) {
 }
 
 async function signOutUser() {
+  if (logoutUrl) {
+    window.location.assign(logoutUrl);
+    return;
+  }
   try {
     await api("POST", "/api/auth/logout", {});
   } catch {
@@ -1873,6 +1886,7 @@ async function initializeSession() {
 
   try {
     const session = await api("GET", "/api/auth/session");
+    logoutUrl = session.logoutUrl ?? "";
     if (!session.authenticated) {
       setAuthMode("login");
       show("auth");

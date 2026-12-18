@@ -36,6 +36,7 @@ A local exercise and diet coach: an exercise agent and a diet agent plan each da
 - Code must work on Windows, macOS and Linux: use path helpers, not hard-coded separators or shell-specific scripts.
 - TypeScript must stay erasable (no enums or parameter properties), because Node runs `src/` directly.
 - Reach models only through `model-backends`. A fix to an adapter, the CLI flags or usage reading belongs in that package, not here, so every app gets it.
+- Behind Cloudflare Access (`src/access.ts`), `createServer` verifies the token before it answers anything but the health check. Never add a route above that check.
 - Keep any server loopback-only, and API keys out of CLI and MCP child environments (`withoutSecrets`).
 - CLI backends run tool-free in the empty sandbox folder. The one exception is agent mode, `--folder` / `ask({ folder })`: only CLI backends run there, inside that folder, with tools on.
 - Never store prompt text in the usage database.

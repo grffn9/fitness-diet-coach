@@ -1,5 +1,6 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { accessSettings, AccessVerifier } from "./access.ts";
 import { App, mealPlanLines, resolveDataDir, ROOT } from "./app.ts";
 import type { AccountStatus } from "./app.ts";
 import { collectText } from "./agents.ts";
@@ -94,11 +95,13 @@ async function serve(
   host: string,
   port: number,
   allowedOrigins: string[],
+  access?: AccessVerifier,
 ): Promise<void> {
   const planners = new Map<string, Planner>();
   const deps = {
     app,
     auth,
+    access,
     asker: app,
     planners,
     host,
@@ -111,7 +114,10 @@ async function serve(
     server.listen(port, host, resolve);
   });
   const displayHost = host === "127.0.0.1" ? "localhost" : host;
-  console.log(`Fitness & diet coach on http://${displayHost}:${port}`);
+  console.log(
+    `Fitness & diet coach on http://${displayHost}:${port}, ` +
+      (access ? "signing in through Cloudflare Access" : "with its own accounts"),
+  );
   startScheduler(deps);
   await new Promise<void>((resolve) => {
     process.once("SIGINT", () => server.close(() => resolve()));
@@ -181,9 +187,11 @@ async function main(argv: string[]): Promise<number> {
           console.error("--port must be a port number");
           return 1;
         }
+        const settings = accessSettings(process.env);
+        const access = settings ? new AccessVerifier(settings) : undefined;
         const auth = new AuthStore(dataDir);
         const allowedOrigins = parseAllowedOrigins(process.env.CORS_ORIGINS);
-        await serve(app, auth, host, port, allowedOrigins);
+        await serve(app, auth, host, port, allowedOrigins, access);
         return 0;
       }
       case "plan": {

@@ -25,6 +25,7 @@
     "mobile:ios": "cap sync ios"
   },
   "dependencies": {
+    "jose": "^6.3.1",
     "model-backends": "github:grffn9/model-backends#v0.6.0"
   },
   "devDependencies": {

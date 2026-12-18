@@ -3,6 +3,7 @@ import http from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { BackendError } from "model-backends";
+import { ACCESS_HEADER, ACCESS_LOGOUT_PATH, AccessDenied, type AccessVerifier } from "./access.ts";
 import type { Asker } from "./agents.ts";
 import { ImageBackendUnavailableError, type App } from "./app.ts";
 import { AuthError, type AuthStore } from "./auth.ts";
@@ -19,7 +20,7 @@ import { parseCheckIn, parseProfile, ValidationError } from "./profile.ts";
 import { buildShoppingList, DEFAULT_SHOPPING_DAYS, MAX_SHOPPING_DAYS } from "./shopping.ts";
 import type { Store } from "./store.ts";
 import { EQUIPMENT_LABELS, FOOD_SOURCE_INFO, MAX_TRIP_DAYS, parseTrip } from "./travel.ts";
-import { EQUIPMENT, FOOD_SOURCES, type CheckIn, type Profile } from "./types.ts";
+import { EQUIPMENT, FOOD_SOURCES, type CheckIn, type Profile, type PublicUser } from "./types.ts";
 import {
   addDays,
   chooseSplit,
@@ -164,8 +165,9 @@ function readCookie(req: IncomingMessage, name: string): string | undefined {
   return undefined;
 }
 
-function sessionCookieHeader(token: string, maxAgeSeconds: number): string {
-  return `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`;
+/** `secure` is false on plain HTTP, such as a LAN address, where browsers drop Secure cookies. */
+function sessionCookieHeader(token: string, maxAgeSeconds: number, secure: boolean): string {
+  return `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}${secure ? "; Secure" : ""}`;
 }
 
 async function readJson(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<unknown> {
@@ -201,6 +203,18 @@ function sendJson(
   res.end(JSON.stringify(body));
 }
 
+/** Refuses a request Cloudflare Access didn't vouch for: JSON for the API, a sentence for people. */
+function sendAccessDenied(res: ServerResponse, api: boolean): void {
+  const error = "You can't open this app. Ask the person who runs it to add your email.";
+  if (api) return sendJson(res, 403, { error });
+  res.writeHead(403, {
+    "content-type": "text/plain; charset=utf-8",
+    "cache-control": "no-store",
+    ...SECURITY_HEADERS,
+  });
+  res.end(error);
+}
+
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 export interface ServerDeps {
@@ -208,6 +222,11 @@ export interface ServerDeps {
   store?: Store;
   planner?: Planner;
   auth?: AuthStore;
+  /**
+   * Set when the app runs behind Cloudflare Access. Every request but the health check then needs
+   * a valid token, whose email picks the account. Passwords, sessions and CORS are off.
+   */
+  access?: AccessVerifier;
   asker?: Asker;
   planners?: Map<string, Planner>;
   host?: string;
@@ -399,24 +418,37 @@ export function createServer(deps: ServerDeps): http.Server {
   if (!deps.auth && (!deps.store || !deps.planner)) {
     throw new Error("createServer requires either auth or store+planner");
   }
+  if (deps.access && !deps.auth) {
+    throw new Error("Cloudflare Access sign-in requires an account store");
+  }
   if (deps.auth && !deps.asker) {
     throw new Error("createServer with auth requires asker");
   }
 
   const log = deps.log ?? ((m: string) => console.log(m));
   const planners = deps.planners ?? new Map<string, Planner>();
+  // Behind Access no other origin is allowed: the phone app can't get through it anyway, and
+  // Access's cookie would sign in a request from any page on an allowed origin.
   const allowedOrigins = new Set(
-    (deps.allowedOrigins ?? DEFAULT_MOBILE_ORIGINS)
+    (deps.access ? [] : (deps.allowedOrigins ?? DEFAULT_MOBILE_ORIGINS))
       .map((o) => normalizeOrigin(o))
       .filter((o): o is string => Boolean(o)),
   );
+
+  /** Who Access says each request is from. Only set once its token has been verified. */
+  const accessEmails = new WeakMap<IncomingMessage, string>();
+
+  const signedInUser = (req: IncomingMessage, auth: AuthStore): PublicUser | null => {
+    if (!deps.access) return auth.authenticate(readAuthToken(req));
+    const email = accessEmails.get(req);
+    return email ? auth.accountForEmail(email) : null;
+  };
 
   const requireUserContext = (req: IncomingMessage) => {
     if (!deps.auth) {
       return { user: null, store: deps.store!, planner: deps.planner! };
     }
-    const token = readAuthToken(req);
-    const user = deps.auth.authenticate(token);
+    const user = signedInUser(req, deps.auth);
     if (!user) throw new HttpError(401, "Authentication required");
     const store = deps.auth.storeFor(user.id);
     const planner = getUserPlanner(planners, user.id, store, deps.asker!, deps.now);
@@ -437,6 +469,17 @@ export function createServer(deps: ServerDeps): http.Server {
           allowRemote ? "Cross-origin request rejected" : "Only local requests are allowed",
         );
       }
+      const url = new URL(req.url ?? "/", "http://localhost");
+      const route = `${req.method} ${url.pathname}`;
+
+      if (route === "GET /health" || route === "GET /api/health") {
+        return sendJson(res, 200, { ok: true, status: "ok" }, cors);
+      }
+      // Nothing above this line may depend on who is asking, and everything below it needs a token.
+      if (deps.access) {
+        accessEmails.set(req, await deps.access.verify(req.headers[ACCESS_HEADER]));
+      }
+
       if (req.method === "OPTIONS") {
         res.writeHead(204, {
           ...SECURITY_HEADERS,
@@ -452,12 +495,6 @@ export function createServer(deps: ServerDeps): http.Server {
         res.end();
         return;
       }
-      const url = new URL(req.url ?? "/", "http://localhost");
-      const route = `${req.method} ${url.pathname}`;
-
-      if (route === "GET /health" || route === "GET /api/health") {
-        return sendJson(res, 200, { ok: true, status: "ok" }, cors);
-      }
 
       const asset = STATIC_FILES[url.pathname];
       if (req.method === "GET" && asset) {
@@ -472,13 +509,22 @@ export function createServer(deps: ServerDeps): http.Server {
         return;
       }
 
-      if (deps.auth) {
+      if (deps.auth && route === "GET /api/auth/session") {
+        const user = signedInUser(req, deps.auth);
+        return sendJson(
+          res,
+          200,
+          {
+            authenticated: Boolean(user),
+            user,
+            ...(deps.access ? { logoutUrl: ACCESS_LOGOUT_PATH } : {}),
+          },
+          cors,
+        );
+      }
+      if (deps.auth && !deps.access) {
         const currentToken = readAuthToken(req);
         switch (route) {
-          case "GET /api/auth/session": {
-            const user = deps.auth.authenticate(currentToken);
-            return sendJson(res, 200, { authenticated: Boolean(user), user }, cors);
-          }
           case "POST /api/auth/register": {
             const body = (await readJson(req)) as Record<string, unknown>;
             const { user, token } = deps.auth.register(body?.username, body?.password, {
@@ -490,7 +536,7 @@ export function createServer(deps: ServerDeps): http.Server {
               { authenticated: true, user, token },
               {
                 ...cors,
-                "set-cookie": sessionCookieHeader(token, deps.auth.sessionMaxAgeSeconds),
+                "set-cookie": sessionCookieHeader(token, deps.auth.sessionMaxAgeSeconds, https),
               },
             );
           }
@@ -505,7 +551,7 @@ export function createServer(deps: ServerDeps): http.Server {
               { authenticated: true, user, token },
               {
                 ...cors,
-                "set-cookie": sessionCookieHeader(token, deps.auth.sessionMaxAgeSeconds),
+                "set-cookie": sessionCookieHeader(token, deps.auth.sessionMaxAgeSeconds, https),
               },
             );
           }
@@ -515,7 +561,7 @@ export function createServer(deps: ServerDeps): http.Server {
               res,
               200,
               { ok: true, authenticated: false },
-              { ...cors, "set-cookie": sessionCookieHeader("", 0) },
+              { ...cors, "set-cookie": sessionCookieHeader("", 0, https) },
             );
           }
         }
@@ -681,6 +727,12 @@ export function createServer(deps: ServerDeps): http.Server {
       }
       throw new HttpError(404, "Not found");
     } catch (error) {
+      if (error instanceof AccessDenied) {
+        // Health checks send no token, so only a token that was refused is worth a line.
+        const requestPath = (req.url ?? "/").split("?")[0] ?? "/";
+        if (error.hadToken) log(`Access refused ${req.method} ${requestPath}: ${error.message}`);
+        return sendAccessDenied(res, requestPath.startsWith("/api/"));
+      }
       if (error instanceof ValidationError) {
         return sendJson(res, 400, { error: error.message, problems: error.problems }, cors);
       }
@@ -756,6 +808,8 @@ export function startScheduler(
   const tick = () => {
     if (deps.auth && deps.asker) {
       for (const user of deps.auth.listUsers()) {
+        // Someone taken off ALLOWED_EMAILS can't see a plan, so don't spend model calls on one.
+        if (deps.access && !deps.access.allows(user.username)) continue;
         const store = deps.auth.storeFor(user.id);
         const planner = getUserPlanner(planners, user.id, store, deps.asker, deps.now);
         scheduleFor(user.id, store, planner);

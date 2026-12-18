@@ -276,7 +276,8 @@ export interface MealPlan {
 export interface UserAccount {
   id: string;
   username: string;
-  passwordHash: string;
+  /** Null for an account that signs in through Cloudflare Access. Its username is the email. */
+  passwordHash: string | null;
   createdAt: string;
 }
 
