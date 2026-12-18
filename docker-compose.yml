@@ -8,6 +8,11 @@ services:
       PORT: ${PORT:-4317}
       APP_DATA_DIR: /data
       APP_CONFIG: ${APP_CONFIG:-}
+      APP_ENV: ${APP_ENV:-}
+      CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:-}
+      CF_ACCESS_AUD: ${CF_ACCESS_AUD:-}
+      ALLOWED_EMAILS: ${ALLOWED_EMAILS:-}
+      TZ: ${TZ:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
@@ -15,6 +20,10 @@ services:
       CODEX_HOME: ${CODEX_HOME:-}
     volumes:
       - coach_data:/data
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     restart: unless-stopped
 
 volumes:

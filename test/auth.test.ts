@@ -88,6 +88,39 @@ test("invalid auth.json fails fast with a clear message", () => {
   assert.throws(() => new AuthStore(bad), /is not valid JSON/);
 });
 
+test("the session cookie is Secure over HTTPS, and still works on a plain HTTP LAN address", async () => {
+  const { asker } = scriptedAsker(() => WORKOUT);
+  const server = createServer({
+    app: { status: async () => [] },
+    auth: new AuthStore(":memory:"),
+    asker,
+    host: "0.0.0.0",
+    publicDir: path.join(ROOT, "public"),
+    log: () => {},
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const cookie = async (route: string, username: string, headers: Record<string, string>) => {
+    const res = await fetch(`${base}/api/auth/${route}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify({ username, password: "long-password-123" }),
+    });
+    return res.headers.get("set-cookie") ?? "";
+  };
+  try {
+    const https = { "x-forwarded-proto": "https" };
+    for (const route of ["register", "login", "logout"]) {
+      assert.match(await cookie(route, "over-https", https), /; HttpOnly;.*; Secure$/, route);
+      const plain = await cookie(route, "over-http", {});
+      assert.match(plain, /; HttpOnly;/, route);
+      assert.doesNotMatch(plain, /Secure/, route);
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 test("multi-user server enforces session auth, isolates user data, and serves health check", async () => {
   const dir = mkdtempSync(path.join(tempRoot, "srv-"));
   const auth = new AuthStore(dir);
