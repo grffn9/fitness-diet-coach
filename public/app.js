@@ -57,6 +57,8 @@ let currentUser = null;
 let authMode = "login";
 /** Set when the server signs people in through Cloudflare Access instead of a password. */
 let logoutUrl = "";
+/** True when the person who runs the server has not let this account use its AI. */
+let aiOff = false;
 let selectedDay = "today";
 let sessionEpoch = 0;
 let checkInDraft = null;
@@ -593,12 +595,18 @@ function renderDashboard() {
   $("#plan-status").textContent = planning
     ? "Planning… the agents are writing this day."
     : plan
-      ? `Planned ${new Date(plan.createdAt).toLocaleString()} · next automatic plan ${
-          p.planMode === "evening" ? "tonight" : "tomorrow morning"
-        } at ${p.planTime}`
-      : `No plan yet. One is built automatically ${
-          p.planMode === "evening" ? "each evening for the next day" : "each morning"
-        } at ${p.planTime}, or build it now.`;
+      ? `Planned ${new Date(plan.createdAt).toLocaleString()}${
+          aiOff
+            ? ""
+            : ` · next automatic plan ${
+                p.planMode === "evening" ? "tonight" : "tomorrow morning"
+              } at ${p.planTime}`
+        }`
+      : aiOff
+        ? "No plan yet. Plans need this server's AI, which isn't switched on for you."
+        : `No plan yet. One is built automatically ${
+            p.planMode === "evening" ? "each evening for the next day" : "each morning"
+          } at ${p.planTime}, or build it now.`;
   $("#build-plan").textContent = plan ? "Rebuild" : "Build plan";
   $("#build-plan").disabled = Boolean(planning);
 
@@ -1848,8 +1856,10 @@ async function loadModels() {
     $("#models-line").textContent = linked.length
       ? `Models: ${linked.map((a) => a.label).join(", ")}`
       : "No model linked. Run `npm start -- status` to see how to link one.";
-  } catch {
-    if (epoch === sessionEpoch) $("#models-line").textContent = "";
+  } catch (error) {
+    // 403: the person who runs this server hasn't let this account use its AI.
+    const message = error.status === 403 ? error.message : "";
+    if (epoch === sessionEpoch) $("#models-line").textContent = message;
   }
 }
 
@@ -1887,6 +1897,7 @@ async function initializeSession() {
   try {
     const session = await api("GET", "/api/auth/session");
     logoutUrl = session.logoutUrl ?? "";
+    aiOff = Boolean(session.aiOff);
     if (!session.authenticated) {
       setAuthMode("login");
       show("auth");

@@ -13,6 +13,7 @@ import { ROOT } from "../src/app.ts";
 import { AuthStore } from "../src/auth.ts";
 import { createServer, startScheduler } from "../src/server.ts";
 import { Store } from "../src/store.ts";
+import { isoDate } from "../src/training.ts";
 import { meals, profile, scriptedAsker, WORKOUT } from "./helpers.ts";
 
 const ISSUER = "https://example-team.cloudflareaccess.com";
@@ -22,10 +23,13 @@ const ENV = {
   CF_ACCESS_AUD: AUDIENCE,
   ALLOWED_EMAILS: "alice@example.com, Bob@Example.com",
 };
+const AI_OFF = /AI isn't switched on for you/;
 
 const tempRoot = mkdtempSync(path.join(os.tmpdir(), "coach-access-test-"));
 const logs: string[] = [];
-const { asker } = scriptedAsker((agent) => (agent === "exercise" ? WORKOUT : meals(2200, 140)));
+const { asker, calls } = scriptedAsker((agent) =>
+  agent === "exercise" ? WORKOUT : meals(2200, 140),
+);
 const auth = new AuthStore(tempRoot);
 let teamKey: CryptoKey;
 let strangerKey: CryptoKey;
@@ -79,11 +83,11 @@ before(async () => {
   teamKey = team.privateKey;
   strangerKey = (await generateKeyPair("RS256")).privateKey;
   const jwk = { ...(await exportJWK(team.publicKey)), kid: "team-key", alg: "RS256", use: "sig" };
-  const settings = accessSettings(ENV);
+  const settings = accessSettings({ ...ENV, AI_ALLOWED_EMAILS: "Alice@example.com" });
   assert.ok(settings);
   access = new AccessVerifier(settings, createLocalJWKSet({ keys: [jwk] }));
   server = createServer({
-    app: { status: async () => [] },
+    app: { status: async () => [{ label: "OWNER_ACCOUNT", linked: true }] as never },
     auth,
     access,
     asker,
@@ -167,6 +171,62 @@ test("each email has its own data", async () => {
   const state = await send("GET", "/api/state", bob);
   assert.equal(JSON.parse(state.text).profile, null);
   assert.doesNotMatch(state.text, /PRIVATE_NOTE/);
+});
+
+test("only people on the AI list reach the server's AI, on every route that uses it", async () => {
+  const bob = await token({ claims: { email: "bob@example.com" } });
+  const date = isoDate(new Date());
+  assert.equal((await send("PUT", "/api/profile", bob, { body: profile() })).status, 200);
+  const trip = {
+    location: "Denver",
+    durationDays: 3,
+    equipment: "bodyweight",
+    primaryFoodSource: "restaurants",
+  };
+  assert.equal((await send("POST", "/api/travel", bob, { body: trip })).status, 201);
+  calls.length = 0;
+  for (const [url, body] of [
+    ["/api/plan", { date }],
+    ["/api/travel/plan", { date }],
+    ["/api/shopping-list", { startDate: date, days: 1 }],
+    ["/api/dining", { menuText: "Grilled salmon with rice 24" }],
+  ] as const) {
+    const res = await send("POST", url, bob, { body });
+    assert.equal(res.status, 403, `${url}: ${res.text}`);
+    assert.match(res.text, AI_OFF, url);
+  }
+  assert.equal(calls.length, 0, "no prompt may be sent");
+
+  // The page uses this to stop promising this person automatic plans.
+  const aiOff = async (accessToken: string) =>
+    JSON.parse((await send("GET", "/api/auth/session", accessToken)).text).aiOff;
+  assert.equal(await aiOff(bob), true);
+  assert.equal(await aiOff(await token()), false);
+
+  const models = await send("GET", "/api/models", bob);
+  assert.equal(models.status, 403);
+  assert.doesNotMatch(models.text, /OWNER_ACCOUNT/);
+
+  assert.match((await send("GET", "/api/models", await token())).text, /OWNER_ACCOUNT/);
+  assert.equal((await send("POST", "/api/plan", await token(), { body: { date } })).status, 200);
+  assert.ok(calls.length > 0);
+});
+
+test("the AI list is empty unless set, and never reaches past who may sign in", () => {
+  const verifier = (AI_ALLOWED_EMAILS?: string) => {
+    const settings = accessSettings({ ...ENV, AI_ALLOWED_EMAILS });
+    assert.ok(settings);
+    return new AccessVerifier(settings);
+  };
+  for (const list of [undefined, "", " , "]) {
+    assert.equal(verifier(list).mayUseAi("alice@example.com"), false, String(list));
+  }
+  assert.equal(verifier("ALICE@example.com").mayUseAi("alice@example.com"), true);
+  assert.equal(verifier("alice@example.com").mayUseAi("bob@example.com"), false);
+  assert.equal(verifier("*").mayUseAi("bob@example.com"), true);
+  for (const list of ["*", "mallory@example.com"]) {
+    assert.equal(verifier(list).mayUseAi("mallory@example.com"), false, list);
+  }
 });
 
 test("a request with no token is refused everywhere but the health check, and isn't logged", async () => {
@@ -273,10 +333,11 @@ test("an Access account has no password, and never takes over a single-user coac
   assert.throws(() => new AuthStore(dir).login("x1", "anything"), /Invalid username or password/);
 });
 
-test("the scheduler plans only for people who are still allowed in", async () => {
+test("the scheduler plans only for people on the AI list who are still allowed in", async () => {
   const dir = mkdtempSync(path.join(tempRoot, "schedule-"));
+  new Store(dir).saveProfile(profile({ name: "Single-user data" }));
   const accounts = new AuthStore(dir);
-  for (const email of ["alice@example.com", "removed@example.com"]) {
+  for (const email of ["alice@example.com", "bob@example.com", "removed@example.com"]) {
     accounts.storeFor(accounts.accountForEmail(email).id).saveProfile(profile({ name: email }));
   }
   const planned: string[] = [];

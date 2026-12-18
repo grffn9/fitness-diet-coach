@@ -189,6 +189,9 @@ async function main(argv: string[]): Promise<number> {
         }
         const settings = accessSettings(process.env);
         const access = settings ? new AccessVerifier(settings) : undefined;
+        if (settings && !settings.aiEmails.size) {
+          console.log("AI_ALLOWED_EMAILS is empty, so nobody can use this server's AI yet");
+        }
         const auth = new AuthStore(dataDir);
         const allowedOrigins = parseAllowedOrigins(process.env.CORS_ORIGINS);
         await serve(app, auth, host, port, allowedOrigins, access);

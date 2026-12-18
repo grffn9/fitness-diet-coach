@@ -59,8 +59,16 @@ test(".env.example and README.md document container environment variables and se
   assert.match(envExample, /HOST=/);
   assert.match(envExample, /PORT=/);
   assert.match(envExample, /docker-compose\.yml/i);
-  for (const name of ["APP_ENV", "CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD", "ALLOWED_EMAILS"]) {
+  const compose = await fs.readFile(path.join(ROOT, "docker-compose.yml"), "utf8");
+  for (const name of [
+    "APP_ENV",
+    "CF_ACCESS_TEAM_DOMAIN",
+    "CF_ACCESS_AUD",
+    "ALLOWED_EMAILS",
+    "AI_ALLOWED_EMAILS",
+  ]) {
     assert.match(envExample, new RegExp(`^${name}=$`, "m"));
+    assert.ok(compose.includes(`${name}: \${${name}:-}`), `docker-compose.yml should pass ${name}`);
     assert.ok(readme.includes(name), `README.md should document ${name}`);
   }
   // Copied to .env, an empty TZ would move a laptop to UTC.

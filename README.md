@@ -111,6 +111,8 @@ On a server behind a Cloudflare tunnel, people can sign in once with [Cloudflare
 | `CF_ACCESS_AUD`         | The Access application's AUD tag                                        |
 | `ALLOWED_EMAILS`        | Who may use the app, separated by commas                                |
 
+Nobody can use the server's AI accounts until you say who. List them in `AI_ALLOWED_EMAILS`, separated by commas (`*` means everyone in `ALLOWED_EMAILS`), and restart. Everyone else can still sign in, fill in their profile and check in, but plans, menu advice and new shopping list days answer that the AI isn't switched on for them, and the nightly run skips them.
+
 The app then checks the signed token Access adds to every request: its signature, issuer, audience and expiry, and that its email is on the list. Anything else gets a 403, except `GET /health`. An email gets its own account on its first visit. Creating accounts and signing in with a password are off, and **Sign out** ends the Access session. Taking an email off the list and restarting locks that person out and stops their nightly plans; their data stays in `APP_DATA_DIR`.
 
 Accounts made with a password don't carry over. To keep one's data, sign in through Access once, then copy its `users/<old id>/coach.json` over the new account's while the app is stopped. `auth.json` lists the ids.

@@ -394,6 +394,25 @@ export function diningState(store: Store, app: ServerDeps["app"], today: string)
   };
 }
 
+/** Throws for someone the owner hasn't let use the server's AI. Only Access sign-in has a list. */
+function requireAi(deps: ServerDeps, user: PublicUser | null): void {
+  if (!deps.access || (user && deps.access.mayUseAi(user.username))) return;
+  throw new HttpError(
+    403,
+    "This server's AI isn't switched on for you. Ask the person who runs it to add you.",
+  );
+}
+
+/** The AI for one person's requests. It checks every call, so no route can skip the check. */
+function askerFor(deps: ServerDeps, user: PublicUser): Asker {
+  return {
+    ask(prompt, options) {
+      requireAi(deps, user);
+      return deps.asker!.ask(prompt, options);
+    },
+  };
+}
+
 function getUserPlanner(
   planners: Map<string, Planner>,
   userId: string,
@@ -451,7 +470,7 @@ export function createServer(deps: ServerDeps): http.Server {
     const user = signedInUser(req, deps.auth);
     if (!user) throw new HttpError(401, "Authentication required");
     const store = deps.auth.storeFor(user.id);
-    const planner = getUserPlanner(planners, user.id, store, deps.asker!, deps.now);
+    const planner = getUserPlanner(planners, user.id, store, askerFor(deps, user), deps.now);
     return { user, store, planner };
   };
 
@@ -517,7 +536,12 @@ export function createServer(deps: ServerDeps): http.Server {
           {
             authenticated: Boolean(user),
             user,
-            ...(deps.access ? { logoutUrl: ACCESS_LOGOUT_PATH } : {}),
+            ...(deps.access
+              ? {
+                  logoutUrl: ACCESS_LOGOUT_PATH,
+                  aiOff: !user || !deps.access.mayUseAi(user.username),
+                }
+              : {}),
           },
           cors,
         );
@@ -707,15 +731,15 @@ export function createServer(deps: ServerDeps): http.Server {
           const now = (deps.now ?? (() => new Date()))();
           const today = isoDate(now);
           const parsed = parseDiningRequest(await readJson(req, MAX_DINING_BODY_BYTES), today);
-          const asker = deps.asker ?? planner.asker;
-          const record = await recommendDining(asker, store, parsed, {
+          const record = await recommendDining(planner.asker, store, parsed, {
             now: () => now,
             progress: (m) => log(m),
           });
           return sendJson(res, 200, record, cors);
         }
         case "GET /api/models": {
-          requireUserContext(req);
+          // The list names the owner's accounts, so only people who may use them see it.
+          requireAi(deps, requireUserContext(req).user);
           const accounts = await deps.app.status();
           return sendJson(
             res,
@@ -808,13 +832,14 @@ export function startScheduler(
   const tick = () => {
     if (deps.auth && deps.asker) {
       for (const user of deps.auth.listUsers()) {
-        // Someone taken off ALLOWED_EMAILS can't see a plan, so don't spend model calls on one.
-        if (deps.access && !deps.access.allows(user.username)) continue;
+        // Also skips someone taken off ALLOWED_EMAILS, who can't see a plan any more.
+        if (deps.access && !deps.access.mayUseAi(user.username)) continue;
         const store = deps.auth.storeFor(user.id);
-        const planner = getUserPlanner(planners, user.id, store, deps.asker, deps.now);
+        const planner = getUserPlanner(planners, user.id, store, askerFor(deps, user), deps.now);
         scheduleFor(user.id, store, planner);
       }
-      const legacy = deps.auth.legacyStore();
+      // Nobody signs in to the single-user data behind Access, so nobody was given AI for it.
+      const legacy = deps.access ? null : deps.auth.legacyStore();
       if (legacy?.profile) {
         const legacyPlanner = getUserPlanner(planners, "__legacy__", legacy, deps.asker, deps.now);
         scheduleFor("__legacy__", legacy, legacyPlanner);

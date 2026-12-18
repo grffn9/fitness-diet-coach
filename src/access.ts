@@ -14,6 +14,8 @@ export interface AccessSettings {
   issuer: string;
   audience: string;
   allowedEmails: ReadonlySet<string>;
+  /** Which of them may use the server's AI accounts. "*" is all of them, and empty is nobody. */
+  aiEmails: ReadonlySet<string>;
 }
 
 /** A request without a valid token for an allowed email. The message never holds token contents. */
@@ -40,6 +42,15 @@ function teamIssuer(teamDomain: string): string {
   throw new Error("CF_ACCESS_TEAM_DOMAIN must look like https://<team>.cloudflareaccess.com");
 }
 
+function emailSet(list: string | undefined): ReadonlySet<string> {
+  return new Set(
+    (list ?? "")
+      .toLowerCase()
+      .split(/[\s,;]+/)
+      .filter(Boolean),
+  );
+}
+
 /**
  * The Cloudflare Access settings, or null when the app runs without it and uses its own accounts.
  * Throws when they are incomplete, and when APP_ENV=production has none, so a server that should
@@ -59,12 +70,8 @@ export function accessSettings(env: Record<string, string | undefined>): AccessS
   return {
     issuer: teamIssuer(value("CF_ACCESS_TEAM_DOMAIN")),
     audience: value("CF_ACCESS_AUD"),
-    allowedEmails: new Set(
-      value("ALLOWED_EMAILS")
-        .toLowerCase()
-        .split(/[\s,;]+/)
-        .filter(Boolean),
-    ),
+    allowedEmails: emailSet(env.ALLOWED_EMAILS),
+    aiEmails: emailSet(env.AI_ALLOWED_EMAILS),
   };
 }
 
@@ -81,6 +88,12 @@ export class AccessVerifier {
 
   allows(email: string): boolean {
     return this.settings.allowedEmails.has(email.toLowerCase());
+  }
+
+  /** Whether this person's requests may run on the server's own AI accounts. */
+  mayUseAi(email: string): boolean {
+    const { aiEmails } = this.settings;
+    return this.allows(email) && (aiEmails.has("*") || aiEmails.has(email.toLowerCase()));
   }
 
   /** The verified, lower-case email of whoever sent the request. Throws AccessDenied otherwise. */
