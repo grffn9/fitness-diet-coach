@@ -336,7 +336,11 @@ test("the nightly run plans for people with their own AI, and waits out an outag
   const started = () => logs.filter((m) => m.startsWith("scheduled plan")).length;
   const finished = () => logs.filter((m) => /^plan for .* ready/.test(m)).length;
   const until = async (done: () => boolean) => {
-    while (!done()) await new Promise((r) => setTimeout(r, 5));
+    const deadline = performance.now() + 10_000;
+    while (!done()) {
+      assert.ok(performance.now() < deadline, `gave up waiting:\n${logs.join("\n")}`);
+      await new Promise((r) => setTimeout(r, 5));
+    }
   };
 
   service.broken = failing(503);
