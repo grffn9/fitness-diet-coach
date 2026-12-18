@@ -13,7 +13,9 @@ COPY config ./config
 COPY public ./public
 COPY src ./src
 
-RUN mkdir -p /data
+# The app runs as the image's unprivileged user. A new named volume takes over /data's owner.
+RUN mkdir -p /data && chown node:node /data
+USER node
 
 ENV NODE_ENV=production \
   HOST=0.0.0.0 \

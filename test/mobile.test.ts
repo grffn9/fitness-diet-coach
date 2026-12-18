@@ -117,11 +117,16 @@ function loadClient(
   ]);
   const requests: ClientRequest[] = [];
   let reloads = 0;
+  const visits: string[] = [];
   const context = vm.createContext({
     URL,
     window: {
       Capacitor: { isNativePlatform: () => native },
-      location: { protocol: "http:", reload: () => reloads++ },
+      location: {
+        protocol: "http:",
+        reload: () => reloads++,
+        assign: (url: string) => visits.push(url),
+      },
     },
     document: { querySelector: (selector: string) => elements.get(selector) },
     localStorage: {
@@ -131,7 +136,8 @@ function loadClient(
     },
     fetch: async (url: string, options: RequestInit) => {
       requests.push({ url, options });
-      return Response.json(await respond(url));
+      const answer = await respond(url);
+      return answer instanceof Response ? answer : Response.json(answer);
     },
   });
   // Exercise the shipped request and form handlers without mounting the dashboard.
@@ -142,11 +148,21 @@ function loadClient(
     isNativeShell: () => boolean;
     resolveApiUrl: (path: string) => string;
     api: (method: string, path: string) => Promise<unknown>;
+    initializeSession: () => Promise<void>;
+    signOutUser: () => Promise<void>;
     submitAuth: (event: { preventDefault(): void }) => Promise<void>;
     saveServerConfig: (event: { preventDefault(): void }) => Promise<void>;
     toggleServerPanel: (open: boolean) => void;
   };
-  return { client, requests, serverButton, serverPanel, serverForm, reloads: () => reloads };
+  return {
+    client,
+    requests,
+    visits,
+    serverButton,
+    serverPanel,
+    serverForm,
+    reloads: () => reloads,
+  };
 }
 
 test("app.js preserves same-origin browser defaults and supports a configured native server", async () => {
@@ -177,6 +193,32 @@ test("app.js preserves same-origin browser defaults and supports a configured na
   assert.equal(normalizeServerUrl("   "), "");
   assert.throws(() => normalizeServerUrl("not-a-url"), /http:\/\/ or https:\/\//);
   assert.throws(() => normalizeServerUrl("ftp://example.com"), /http:\/\/ or https:\/\//);
+});
+
+test("behind Cloudflare Access, the page signs out there and explains an expired sign-in", async () => {
+  let expired = false;
+  const page = loadClient(new Map(), false, async (url) => {
+    if (expired) return new Response("", { status: 401 });
+    if (url !== "/api/auth/session") return { ok: true };
+    const user = { id: "1", username: "sam@example.com" };
+    return { authenticated: true, user, logoutUrl: "/cdn-cgi/access/logout" };
+  });
+  await page.client.initializeSession();
+  // Access answers an expired fetch with 401, not a redirect, only when it sees this header.
+  const headers = new Headers(page.requests[0]?.options.headers);
+  assert.equal(headers.get("x-requested-with"), "XMLHttpRequest");
+
+  expired = true;
+  await assert.rejects(page.client.api("PUT", "/api/profile"), /sign-in has expired/);
+  assert.equal(page.reloads(), 0, "a half-filled form must survive");
+
+  await page.client.signOutUser();
+  assert.deepEqual(page.visits, ["/cdn-cgi/access/logout"]);
+
+  // The phone app's cross-origin requests must not need a header the server's CORS rules refuse.
+  const native = loadClient(new Map([["fdc_server_url", "http://192.168.1.50:4317"]]), true);
+  await native.client.api("GET", "/api/state");
+  assert.equal(new Headers(native.requests[0]?.options.headers).has("x-requested-with"), false);
 });
 
 test("a sign-in completing after a server switch keeps each server's credential separate", async () => {

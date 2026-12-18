@@ -83,7 +83,7 @@ cp .env.example .env   # add any API keys you use; PORT is optional (default 431
 docker compose up -d --build
 ```
 
-The container runs `src/main.ts` directly on Node 24+, binds `0.0.0.0` behind session auth, and sets `APP_DATA_DIR=/data` backed by the `coach_data` volume so registered users, profiles, plans, check-ins and `usage.db` persist across restarts. Check container health with `docker compose ps` (uses `GET /health`).
+The container runs `src/main.ts` directly on Node 24+ as an unprivileged user, binds `0.0.0.0` behind session auth, and sets `APP_DATA_DIR=/data` backed by the `coach_data` volume so registered users, profiles, plans, check-ins and `usage.db` persist across restarts. Check container health with `docker compose ps` (uses `GET /health`).
 
 Or build and run with `docker` directly:
 
@@ -91,6 +91,33 @@ Or build and run with `docker` directly:
 docker build -t fitness-diet-coach .
 docker run -d --name fitness-diet-coach -p 4317:4317 -v coach_data:/data --env-file .env fitness-diet-coach
 ```
+
+The image has no model CLIs, so the container needs at least one API key from `.env`, and everyone who signs in shares it. Set `TZ` too: without it a container runs on UTC, so plan times and the day itself are off.
+
+A volume made before the container stopped running as root still belongs to root. Hand it over once:
+
+```bash
+docker compose run --rm --user root --cap-add CHOWN coach chown -R node:node /data
+```
+
+### Behind Cloudflare Access
+
+On a server behind a Cloudflare tunnel, people can sign in once with [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/) and skip the app's own passwords. Set these and restart:
+
+| Variable                | Value                                                                   |
+| ----------------------- | ----------------------------------------------------------------------- |
+| `APP_ENV`               | `production`, so the app refuses to start if one of the rest is missing |
+| `CF_ACCESS_TEAM_DOMAIN` | `https://<team>.cloudflareaccess.com`                                   |
+| `CF_ACCESS_AUD`         | The Access application's AUD tag                                        |
+| `ALLOWED_EMAILS`        | Who may use the app, separated by commas                                |
+
+Nobody can use the server's AI accounts until you say who. List them in `AI_ALLOWED_EMAILS`, separated by commas (`*` means everyone in `ALLOWED_EMAILS`), and restart. Everyone else can still sign in, fill in their profile and check in, but plans, menu advice and new shopping list days answer that the AI isn't switched on for them, and the nightly run skips them.
+
+The app then checks the signed token Access adds to every request: its signature, issuer, audience and expiry, and that its email is on the list. Anything else gets a 403, except `GET /health`. An email gets its own account on its first visit. Creating accounts and signing in with a password are off, and **Sign out** ends the Access session. Taking an email off the list and restarting locks that person out and stops their nightly plans; their data stays in `APP_DATA_DIR`.
+
+Accounts made with a password don't carry over. To keep one's data, sign in through Access once, then copy its `users/<old id>/coach.json` over the new account's while the app is stopped. `auth.json` lists the ids.
+
+The sideloaded phone app can't sign in through Access, so on a phone open the address in the browser and choose "Add to Home Screen". The sideloaded app still works with a server that uses the app's own accounts.
 
 ### Mobile (PWA & Capacitor sideloading)
 
@@ -158,7 +185,7 @@ The "Going out to eat" card (also linked from Travel mode) takes a pasted menu o
 
 ### Your data
 
-Everything lives in `data/` (gitignored), or in the folder `APP_DATA_DIR` names: accounts in `auth.json`, and each account's profile, medical notes, plans, check-ins, shopping lists, trips and meals out in `users/<id>/coach.json`. No account can read another's. Nothing leaves your machine except the prompts sent to your own model accounts. The server answers only on 127.0.0.1 unless you set `HOST` (LAN or Docker), and every API request needs a signed-in session either way. The history window (2–6 weeks, 3 by default) sets how far back the agents look.
+Everything lives in `data/` (gitignored), or in the folder `APP_DATA_DIR` names: accounts in `auth.json`, and each account's profile, medical notes, plans, check-ins, shopping lists, trips and meals out in `users/<id>/coach.json`. No account can read another's. Nothing leaves your machine except the prompts sent to your own model accounts. The server answers only on 127.0.0.1 unless you set `HOST` (LAN or Docker), and every API request needs a signed-in session, or a verified Cloudflare Access token, either way. The history window (2–6 weeks, 3 by default) sets how far back the agents look.
 
 ## How a plan is built
 

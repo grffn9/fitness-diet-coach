@@ -83,7 +83,7 @@ function parseCredentials(
 
 /**
  * Multi-user account registry, cookie sessions, and isolated per-user Stores.
- * Persists credentials and hashed session tokens in <dataDir>/auth.json and each user's
+ * Persists credentials and hashed session tokens in <dataDir>/auth.json, and each user's
  * profile, plans, and check-ins in <dataDir>/users/<userId>/coach.json (or in memory).
  */
 export class AuthStore {
@@ -207,7 +207,7 @@ export class AuthStore {
     const key = username.toLowerCase();
     return this.update((data) => {
       const account = Object.values(data.users).find((u) => u.username.toLowerCase() === key);
-      if (!account) {
+      if (!account?.passwordHash) {
         scryptSync(password, DUMMY_SALT, 64);
         throw new AuthError(401, "Invalid username or password");
       }
@@ -216,6 +216,26 @@ export class AuthStore {
       }
       const token = this.createSession(data, account.id, options.previousToken);
       return { user: toPublicUser(account), token };
+    });
+  }
+
+  /**
+   * The account of someone Cloudflare Access verified, created on their first visit. The email is
+   * the username, which `register` can't create because it refuses "@". Unlike `register`, this
+   * never adopts a leftover single-user coach.json: the first visitor may not be its owner.
+   */
+  accountForEmail(email: string): PublicUser {
+    const existing = this.findUser(email);
+    if (existing) return existing;
+    return this.update((data) => {
+      const account: UserAccount = {
+        id: randomUUID(),
+        username: email,
+        passwordHash: null,
+        createdAt: new Date(this.now()).toISOString(),
+      };
+      data.users[account.id] = account;
+      return toPublicUser(account);
     });
   }
 

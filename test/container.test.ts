@@ -14,6 +14,28 @@ test("Dockerfile configures Node 24+, 0.0.0.0 binding, APP_DATA_DIR, and healthc
   assert.doesNotMatch(dockerfile, /\btsc\b/);
 });
 
+test("the container runs unprivileged, with a read-only root filesystem and no capabilities", async () => {
+  const dockerfile = await fs.readFile(path.join(ROOT, "Dockerfile"), "utf8");
+  assert.match(dockerfile, /chown node:node \/data\nUSER node$/m);
+  const compose = await fs.readFile(path.join(ROOT, "docker-compose.yml"), "utf8");
+  for (const line of [
+    /read_only: true/,
+    /tmpfs: \[\/tmp\]/,
+    /cap_drop: \[ALL\]/,
+    /no-new-privileges:true/,
+  ]) {
+    assert.match(compose, line);
+  }
+});
+
+test("the image workflow publishes only from main, and only to a private package", async () => {
+  const workflow = await fs.readFile(path.join(ROOT, ".github/workflows/image.yml"), "utf8");
+  assert.match(workflow, /PUBLISH: \$\{\{ github\.ref == 'refs\/heads\/main' \}\}/);
+  assert.match(workflow, /push: \$\{\{ env\.PUBLISH == 'true' \}\}/);
+  const guard = workflow.indexOf("name: Check that the package is private");
+  assert.ok(guard > 0 && guard < workflow.indexOf("uses: docker/build-push-action"));
+});
+
 test("docker-compose.yml binds 0.0.0.0 and persists APP_DATA_DIR via a volume", async () => {
   const compose = await fs.readFile(path.join(ROOT, "docker-compose.yml"), "utf8");
   assert.match(compose, /HOST:\s*0\.0\.0\.0/);
@@ -37,6 +59,20 @@ test(".env.example and README.md document container environment variables and se
   assert.match(envExample, /HOST=/);
   assert.match(envExample, /PORT=/);
   assert.match(envExample, /docker-compose\.yml/i);
+  const compose = await fs.readFile(path.join(ROOT, "docker-compose.yml"), "utf8");
+  for (const name of [
+    "APP_ENV",
+    "CF_ACCESS_TEAM_DOMAIN",
+    "CF_ACCESS_AUD",
+    "ALLOWED_EMAILS",
+    "AI_ALLOWED_EMAILS",
+  ]) {
+    assert.match(envExample, new RegExp(`^${name}=$`, "m"));
+    assert.ok(compose.includes(`${name}: \${${name}:-}`), `docker-compose.yml should pass ${name}`);
+    assert.ok(readme.includes(name), `README.md should document ${name}`);
+  }
+  // Copied to .env, an empty TZ would move a laptop to UTC.
+  assert.doesNotMatch(envExample, /^TZ=/m);
   assert.match(readme, /docker compose/i);
   assert.match(readme, /APP_DATA_DIR=\/data/);
 });
