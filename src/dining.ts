@@ -44,8 +44,11 @@ const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 export class InvalidMenuImageError extends Error {
   readonly status = 400;
 
-  constructor(message: string) {
-    super(`The menu photo could not be read: ${message}`);
+  constructor() {
+    super(
+      "The menu photo could not be read. It may be a corrupt image, too large or an unsupported " +
+        "type. Try another photo, or paste the menu text.",
+    );
     this.name = "InvalidMenuImageError";
   }
 }
@@ -741,7 +744,7 @@ export async function recommendDining(
       throw new ImageBackendUnavailableError();
     }
     if (attachments.length && isInvalidImageError(errorMessage(error))) {
-      throw new InvalidMenuImageError(errorMessage(error));
+      throw new InvalidMenuImageError();
     }
     throw error;
   }

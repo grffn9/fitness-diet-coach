@@ -1,4 +1,5 @@
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import {
   BackendError,
   checkBackend,
@@ -29,9 +30,15 @@ import type {
   RunEvent,
 } from "model-backends";
 
+import { AiError, keyMark, pausedKey, pauseNote } from "./ai-errors.ts";
+import type { AiFailure, Why } from "./ai-errors.ts";
 import type { Meal, MealGuidance, MealPlan } from "./types.ts";
 
 type Env = Record<string, string | undefined>;
+
+// Anthropic's client prints a reply it can't read to the console, where it could show a key, and at
+// its debug level prompts too.
+process.env.ANTHROPIC_LOG = "off";
 
 /** The repo root, so the default config and data folder don't depend on the working folder. */
 export const ROOT = path.resolve(import.meta.dirname, "..");
@@ -50,6 +57,8 @@ export interface AppOptions {
   dataDir?: string;
   /** The usage ledger to count in instead of the one in dataDir. */
   ledger?: UsageLedger;
+  /** Set when the connections are one person's own keys, so that errors tell them so. */
+  own?: boolean;
   env?: Env;
   /** Replace or add adapters, such as a scripted one in tests. */
   adapters?: Record<string, Adapter>;
@@ -121,6 +130,33 @@ export function backendAcceptsImages(backend: Backend): boolean {
   return !CLI_ADAPTERS.includes(backend.adapter);
 }
 
+/** A 400 that is about the key, which Gemini sends where others send 401. */
+const KEY_REFUSED =
+  /\bapi[ _-]?key (?:is )?(?:not valid|invalid|expired)\b|\bAPI_KEY_INVALID\b|\binvalid (?:x-)?api[ _-]?key\b/i;
+
+/** A 400 that is about money, which Anthropic sends where others send 402. */
+const NO_CREDIT =
+  /\bcredit balance is too low\b|\binsufficient (?:balance|credits?|funds|quota)\b|\bAPI usage limits?\b/i;
+
+/** A 400 that is about a prompt too long for the model. */
+const TOO_LONG = /\bcontext (?:length|window)\b|\bprompt is too long\b/i;
+
+/** What an adapter's error was about. This is the last place that reads a provider's text. */
+function whyOf(error: unknown, hasImages: boolean): Why {
+  const kind = error instanceof BackendError ? error.kind : "unavailable";
+  const message = error instanceof Error ? error.message : "";
+  if (kind === "bad_request") {
+    if (KEY_REFUSED.test(message)) return "auth";
+    if (NO_CREDIT.test(message)) return "no_credit";
+    if (TOO_LONG.test(message)) return "too_long";
+  }
+  if (hasImages && (kind === "bad_request" || kind === "unavailable" || kind === "refused")) {
+    if (isInvalidImageError(message)) return "bad_image";
+    if (isTextOnlyRejection(message)) return "text_only";
+  }
+  return kind;
+}
+
 /** Where an account's usage numbers come from, or why it has none. */
 export type UsageReport =
   | { source: "provider"; limits: LimitUsage[]; checkedAt: number | null }
@@ -141,6 +177,7 @@ export class App {
   private readonly adapters: Record<string, Adapter>;
   private readonly dataDir: string;
   private readonly ledger: UsageLedger;
+  private readonly own: boolean;
   /** The ledgers of people on their own AI, by user id. */
   private readonly ledgers = new Map<string, UsageLedger>();
   private readonly live: LiveUsage;
@@ -160,14 +197,138 @@ export class App {
     this.adapters = defaultAdapters(options.adapters);
     this.dataDir = options.dataDir ?? resolveDataDir(this.env);
     this.ledger = options.ledger ?? this.openLedger();
+    this.own = options.own ?? false;
     this.now = options.now ?? Date.now;
     this.live = new LiveUsage(options.readers ?? defaultReaders(), { now: this.now });
     this.hasCommand = options.hasCommand ?? ((command) => findCommand(command, this.env) !== null);
   }
 
   private openLedger(...folder: string[]): UsageLedger {
-    const inMemory = this.dataDir === ":memory:";
-    return new UsageLedger(inMemory ? ":memory:" : path.join(this.dataDir, ...folder, "usage.db"));
+    if (this.dataDir === ":memory:") return new UsageLedger(":memory:");
+    const file = path.join(this.dataDir, ...folder, "usage.db");
+    const ledger = new UsageLedger(file);
+    this.clearOldPauses(ledger, file);
+    return ledger;
+  }
+
+  /**
+   * Removes pauses from before their reason was the app's own words, which can quote a provider's
+   * reply and so a key. A limit that still stands is found again by the next call.
+   */
+  private clearOldPauses(ledger: UsageLedger, file: string): void {
+    const isOld = (reason: string | null | undefined) =>
+      typeof reason === "string" && pausedKey(reason) === null;
+    // As of 1970, so that pauses that have ended count too: they stay in the file.
+    const accounts = [...this.connections.accounts.values()].filter((account) =>
+      isOld(ledger.headroom({ ...account, limits: [] }, 0).cooldownReason),
+    );
+    const models = this.connections.backends.filter((backend) =>
+      isOld(ledger.modelCooldown(backend.id, 0)?.reason),
+    );
+    if (!accounts.length && !models.length) return;
+    for (const account of accounts) ledger.clearCooldown(account.id);
+    ledger.clearModelCooldowns(models.map((backend) => backend.id));
+    // SQLite leaves deleted text in the file until it is rewritten.
+    const db = new DatabaseSync(file, { timeout: 5_000 });
+    try {
+      db.exec("VACUUM");
+    } catch {
+      // Another process is busy with it. The pauses are gone, and SQLite reuses their space in time.
+    } finally {
+      db.close();
+    }
+  }
+
+  /** The API key a backend's calls use, if any. */
+  private keyOf(backend: Backend): string | undefined {
+    return backend.apiKey ?? (backend.apiKeyEnv ? this.env[backend.apiKeyEnv] : undefined);
+  }
+
+  /** When a limit's pause on a backend ends, and whose it is, or null when there's none. */
+  private pauseOf(backend: Backend): { until: number; reason: string } | null {
+    const model = this.ledger.modelCooldown(backend.id, this.now());
+    if (model) return model;
+    const account = this.connections.accounts.get(backend.account);
+    if (!account) return null;
+    const { cooldownUntil, cooldownReason } = this.ledger.headroom(
+      { ...account, limits: [] },
+      this.now(),
+    );
+    return cooldownUntil === null ? null : { until: cooldownUntil, reason: cooldownReason ?? "" };
+  }
+
+  /** Lifts the pauses that another key ran into, so a new key is tried right away. */
+  private liftOldKeysPauses(backends: Backend[]): void {
+    for (const backend of backends) {
+      const pause = this.pauseOf(backend);
+      if (!pause) continue;
+      const sharing = this.connections.backends.filter((b) => b.account === backend.account);
+      const marks = sharing.map((b) => keyMark(this.keyOf(b)));
+      if (marks.includes(pausedKey(pause.reason) ?? "")) continue;
+      this.ledger.clearCooldown(backend.account);
+      this.ledger.clearModelCooldowns([backend.id]);
+    }
+  }
+
+  /**
+   * The adapters, with every error replaced before model-backends stores it or passes it on. Each
+   * failure is added to `failures`.
+   */
+  private quietAdapters(failures: AiFailure[]): Record<string, Adapter> {
+    const quiet = (error: unknown, backend: Backend, hasImages: boolean) => {
+      const why = whyOf(error, hasImages);
+      const kind =
+        why === "auth" ? why : error instanceof BackendError ? error.kind : "unavailable";
+      const provider = this.connections.accounts.get(backend.account)?.label ?? backend.label;
+      failures.push({ kind, why, backend: backend.id, provider, own: this.own });
+      const retryAfterMs = error instanceof BackendError ? error.retryAfterMs : undefined;
+      return new BackendError(kind, pauseNote(keyMark(this.keyOf(backend))), retryAfterMs);
+    };
+    const wrap = (adapter: Adapter): Adapter =>
+      async function* (backend, input) {
+        try {
+          yield* adapter(backend, input);
+        } catch (error) {
+          throw quiet(error, backend, input.attachments.length > 0);
+        }
+      };
+    return Object.fromEntries(
+      Object.entries(this.adapters).map(([name, adapter]) => [name, wrap(adapter)]),
+    );
+  }
+
+  /** Why none of the backends answered, for the person who asked. */
+  private explain(backends: Backend[], failures: AiFailure[], hasImages: boolean): Error {
+    // A backend that read the image and found it corrupt outranks a later text-only refusal.
+    const badImage = failures.find((failure) => failure.why === "bad_image");
+    if (badImage) return new AiError(badImage);
+    const last = failures.at(-1);
+    if (last?.why === "text_only") return new ImageBackendUnavailableError();
+    // Pasting the menu's text gets past a limit only if a backend that reads no images is linked.
+    const noImages = !last && hasImages ? new ImageBackendUnavailableError() : null;
+    if (noImages && this.hasTextOnlyBackend()) return noImages;
+    if (!last || last.why === "rate_limit") {
+      const [first] = backends
+        .flatMap((backend) => {
+          const pause = this.pauseOf(backend);
+          return pause ? [{ backend, until: pause.until }] : [];
+        })
+        .sort((a, b) => a.until - b.until);
+      if (first) {
+        const { id, label, account } = first.backend;
+        return new AiError({
+          kind: "rate_limit",
+          why: "rate_limit",
+          backend: id,
+          provider: this.connections.accounts.get(account)?.label ?? label,
+          own: this.own,
+          retryAfterMs: first.until - this.now(),
+        });
+      }
+    }
+    if (noImages) return noImages;
+    const notReady = { backend: "none", provider: "", own: this.own } as const;
+    return new AiError(last ?? { kind: "unavailable", why: "not_ready", ...notReady });
   }
 
   /** The providers whose API key a person can bring, as they appear in their AI profile. */
@@ -205,6 +366,7 @@ export class App {
       connections: { accounts, backends },
       dataDir: this.dataDir,
       ledger,
+      own: true,
       env: this.env,
       adapters: this.adapters,
       readers: {},
@@ -233,10 +395,18 @@ export class App {
 
   /** True when at least one non-CLI backend, which may take image attachments, is available. */
   hasImageBackend(): boolean {
+    return this.hasBackend(backendAcceptsImages);
+  }
+
+  private hasTextOnlyBackend(): boolean {
+    return this.hasBackend((backend) => !backendAcceptsImages(backend));
+  }
+
+  private hasBackend(suits: (backend: Backend) => boolean): boolean {
     const hasCommand = lookupOnce(this.hasCommand);
     return this.connections.backends.some(
       (backend) =>
-        backendAcceptsImages(backend) &&
+        suits(backend) &&
         Boolean(this.adapters[backend.adapter]) &&
         checkBackend(backend, this.env, hasCommand).available,
     );
@@ -252,14 +422,13 @@ export class App {
       (a) => a.liveUsage && candidateAccounts.has(a.id),
     );
     await this.live.refresh(accounts);
+    this.liftOldKeysPauses(backends);
     const attachments = options.attachments ?? [];
-    let attempted = 0;
-    // A backend that read the image and found it corrupt outranks a later text-only refusal.
-    let invalidImage: BackendError | null = null;
+    const failures: AiFailure[] = [];
     try {
       for await (const event of runWithFallback({
         backends,
-        adapters: this.adapters,
+        adapters: this.quietAdapters(failures),
         accounts: this.connections.accounts,
         ledger: this.ledger,
         live: this.live,
@@ -275,31 +444,14 @@ export class App {
           ...(options.signal ? { signal: options.signal } : {}),
         },
       })) {
-        if (event.type === "attempt") attempted++;
-        if (
-          event.type === "fallback" &&
-          attachments.length &&
-          !invalidImage &&
-          isInvalidImageError(event.reason)
-        ) {
-          invalidImage = new BackendError("bad_request", event.reason);
-        }
-        yield event;
+        const failure = failures.at(-1);
+        yield event.type === "fallback" && failure
+          ? { ...event, reason: new AiError(failure).message }
+          : event;
       }
     } catch (error) {
-      if (invalidImage) throw invalidImage;
-      if (
-        attachments.length &&
-        error instanceof BackendError &&
-        ((attempted === 0 && error.kind === "unavailable") ||
-          ((error.kind === "bad_request" ||
-            error.kind === "unavailable" ||
-            error.kind === "refused") &&
-            isTextOnlyRejection(error.message)))
-      ) {
-        throw new ImageBackendUnavailableError();
-      }
-      throw error;
+      if (!(error instanceof BackendError)) throw error;
+      throw this.explain(backends, failures, attachments.length > 0);
     }
   }
 

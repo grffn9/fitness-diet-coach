@@ -5,6 +5,7 @@ import path from "node:path";
 import { BackendError } from "model-backends";
 import { ACCESS_HEADER, ACCESS_LOGOUT_PATH, AccessDenied, type AccessVerifier } from "./access.ts";
 import type { Asker } from "./agents.ts";
+import { AiError, errorForLog } from "./ai-errors.ts";
 import { type AiProfiles, ProfileUnreachableError } from "./ai-profiles.ts";
 import { ImageBackendUnavailableError, type App } from "./app.ts";
 import { AuthError, type AuthStore } from "./auth.ts";
@@ -59,10 +60,13 @@ const SECURITY_HEADERS = {
 
 class HttpError extends Error {
   readonly status: number;
+  /** True when the person can put it right in their AI profile, so the page links there. */
+  readonly inProfile: boolean;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, inProfile = false) {
     super(message);
     this.status = status;
+    this.inProfile = inProfile;
   }
 }
 
@@ -445,7 +449,7 @@ async function aiFor(deps: AiDeps, user: PublicUser | null): Promise<PersonAi> {
   }
   if (access.mayUseAi(user.username)) return server;
   const why = profiles ? noAiInProfile(app) : AI_NOT_LENT;
-  return { source: "none", refusal: new HttpError(403, why) };
+  return { source: "none", refusal: new HttpError(403, why, Boolean(profiles)) };
 }
 
 /**
@@ -848,13 +852,17 @@ export function createServer(deps: ServerDeps): http.Server {
           cors,
         );
       }
-      if (error instanceof BackendError && error.kind === "bad_request") {
-        return sendJson(res, 400, { error: error.message }, cors);
-      }
-      const status = error instanceof HttpError ? error.status : 500;
-      const message = error instanceof Error ? error.message : String(error);
-      if (status === 500) log(`error: ${message}`);
-      sendJson(res, status, { error: message }, cors);
+      const failure = error instanceof BackendError ? AiError.from(error) : error;
+      const known = failure instanceof HttpError || failure instanceof AiError ? failure : null;
+      const status = known?.status ?? 500;
+      const message = failure instanceof Error ? failure.message : String(failure);
+      if (status === 500) log(`error: ${errorForLog(failure)}`);
+      sendJson(
+        res,
+        status,
+        { error: message, ...(known?.inProfile ? { inProfile: true } : {}) },
+        cors,
+      );
     }
   });
 }
@@ -891,7 +899,7 @@ export function startScheduler(
       (plan) => log(`plan for ${date} ready: ${plan.workout.title}`),
       (error: unknown) => {
         failedAt.set(`${key}:${date}`, now().getTime());
-        log(`plan for ${date} failed: ${error instanceof Error ? error.message : error}`);
+        log(`plan for ${date} failed: ${errorForLog(error)}`);
       },
     );
   };
@@ -917,7 +925,7 @@ export function startScheduler(
         const planner = getUserPlanner(planners, user.id, store, askerFor(deps, user), deps.now);
         if (profiles) {
           scheduleWithProfile(user, store, planner).catch((error: unknown) =>
-            log(`scheduled plan not started: ${error instanceof Error ? error.message : error}`),
+            log(`scheduled plan not started: ${errorForLog(error)}`),
           );
         } else {
           scheduleFor(user.id, store, planner);
