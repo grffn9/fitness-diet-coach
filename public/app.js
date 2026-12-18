@@ -1911,8 +1911,8 @@ async function loadModels() {
     aiLink = error.status === 403 ? "Open your AI profile" : "";
   }
   fill($("#models-line"), line, profileLink());
-  // Having an AI again answers a build that failed for want of one.
-  if (wasOff && !aiOff) buildFailure = null;
+  // Having an AI again answers a build that failed for want of one (403, 503), and no other.
+  if (wasOff && !aiOff && [403, 503].includes(buildFailure?.error.status)) buildFailure = null;
   if (aiOff + aiLink !== before && state?.profile) renderPlanStatus();
 }
 
