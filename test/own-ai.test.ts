@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { after, beforeEach, test } from "node:test";
-import { promisify } from "node:util";
+import { inspect, promisify } from "node:util";
 import vm from "node:vm";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { BackendError, UsageLedger } from "model-backends";
@@ -17,6 +17,7 @@ import { AiProfiles } from "../src/ai-profiles.ts";
 import { App, ROOT } from "../src/app.ts";
 import { AuthStore } from "../src/auth.ts";
 import { createServer, startScheduler } from "../src/server.ts";
+import { Store } from "../src/store.ts";
 import { isoDate } from "../src/training.ts";
 import {
   anthropicKey,
@@ -57,9 +58,14 @@ let calls: { backend: string; key?: string }[] = [];
 let tokens = 1000;
 /** Backends whose provider refuses the key. */
 let refused: string[] = [];
+/** Keys that have hit their provider's limit, for 20 minutes. */
+let limited: string[] = [];
 const answer: Adapter = async function* (backend, input) {
   calls.push({ backend: backend.id, key: backend.apiKey });
   if (refused.includes(backend.id)) throw new BackendError("auth", "That key was refused");
+  if (limited.includes(backend.apiKey ?? "")) {
+    throw new BackendError("rate_limit", `No quota for ${backend.apiKey}`, 20 * MINUTE);
+  }
   const exercise = input.instructions === EXERCISE_INSTRUCTIONS;
   const dining = !exercise && input.messages[0]?.content.includes("Grilled salmon");
   const dish = { name: "Grilled salmon", category: "meal", estimatedCalories: 600, proteinG: 40 };
@@ -76,15 +82,26 @@ let clock = 0;
 let logs: string[] = [];
 const opened: (() => void)[] = [];
 
+interface StartOptions {
+  /** A data folder to go on with, as after a restart. */
+  dir?: string;
+  /** The server's own keys. */
+  env?: Record<string, string>;
+  /** The scripted models, or {} for the real adapters. */
+  adapters?: Record<string, Adapter>;
+  /** Who has filled in their coach profile. */
+  people?: string[];
+}
+
 /** A server with its own data folder, on the shipped connections file and the owner's one key. */
-async function start() {
-  const dir = mkdtempSync(path.join(tempRoot, "data-"));
+async function start(options: StartOptions = {}) {
+  const dir = options.dir ?? mkdtempSync(path.join(tempRoot, "data-"));
   const auth = new AuthStore(dir);
   const app = new App({
     configFile: path.join(ROOT, "config", "connections.yaml"),
     dataDir: dir,
-    env: { ANTHROPIC_API_KEY: OWNER_KEY },
-    adapters: { anthropic: answer, gemini: answer, openai: answer },
+    env: options.env ?? { ANTHROPIC_API_KEY: OWNER_KEY },
+    adapters: options.adapters ?? { anthropic: answer, gemini: answer, openai: answer },
     readers: {},
     hasCommand: () => false,
   });
@@ -125,12 +142,28 @@ async function start() {
     return { status: res.status, text, json: JSON.parse(text) };
   };
   const plan = (email: string) => as(email, "POST", "/api/plan", { date: isoDate(new Date()) });
-  for (const email of [ALICE, BOB]) {
+  for (const email of options.people ?? [ALICE, BOB]) {
     const saved = await as(email, "PUT", "/api/profile", profile({ medicalNotes: "PRIVATE_NOTE" }));
     assert.equal(saved.status, 200);
   }
   const idOf = (email: string) => auth.findUser(email)!.id;
   return { dir, auth, deps, as, plan, idOf };
+}
+
+/** Waits for something the server does on its own. */
+async function until(done: () => boolean) {
+  const deadline = performance.now() + 10_000;
+  while (!done()) {
+    assert.ok(performance.now() < deadline, `gave up waiting:\n${logs.join("\n")}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+/** Every file in a data folder, as text. */
+function filesIn(dir: string) {
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((f) => f.isFile())
+    .map((f) => ({ name: f.name, text: readFileSync(path.join(f.parentPath, f.name), "latin1") }));
 }
 
 /** The calls recorded in a usage.db, oldest first. */
@@ -149,6 +182,7 @@ beforeEach(() => {
   logs = [];
   tokens = 1000;
   refused = [];
+  limited = [];
   clock = 0;
 });
 after(() => {
@@ -205,7 +239,7 @@ test("their first choice is tried first, then their others, and never the server
   // Alice may use the server's AI, but not as a way around her own key failing.
   service.people.set(ALICE, [{ env: "GEMINI_API_KEY", key: geminiKey("alice") }]);
   calls = [];
-  assert.match((await plan(ALICE)).json.error, /That key was refused/);
+  assert.match((await plan(ALICE)).json.error, /^Google Gemini refused your key\./);
   assert.ok(calls.length && calls.every((c) => c.key === geminiKey("alice")));
 });
 
@@ -335,13 +369,6 @@ test("the nightly run plans for people with their own AI, and waits out an outag
   );
   const started = () => logs.filter((m) => m.startsWith("scheduled plan")).length;
   const finished = () => logs.filter((m) => /^plan for .* ready/.test(m)).length;
-  const until = async (done: () => boolean) => {
-    const deadline = performance.now() + 10_000;
-    while (!done()) {
-      assert.ok(performance.now() < deadline, `gave up waiting:\n${logs.join("\n")}`);
-      await new Promise((r) => setTimeout(r, 5));
-    }
-  };
 
   service.broken = failing(503);
   const stop = startScheduler(
@@ -391,14 +418,248 @@ test("keys, the token and medical notes reach neither the log nor a reply, and n
   const secrets = new RegExp(`${anthropicKey("bob")}|${OWNER_KEY}|${PROFILE_TOKEN}`);
   assert.doesNotMatch(replies.map((r) => r.text).join("\n"), secrets);
   assert.doesNotMatch(logs.join("\n"), new RegExp(`${secrets.source}|PRIVATE_NOTE|@example`));
-  const files = readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) =>
-    f.isFile(),
-  );
+  const files = filesIn(dir);
   assert.ok(files.some((f) => f.name === "usage.db"));
-  for (const file of files) {
-    const text = readFileSync(path.join(file.parentPath, file.name), "latin1");
-    assert.doesNotMatch(text, secrets, file.name);
+  for (const { name, text } of files) assert.doesNotMatch(text, secrets, name);
+});
+
+const SAID = "ZEBRA-SAYS";
+const json = (status: number, message: string, headers: Record<string, string> = {}) =>
+  Response.json(
+    { type: "error", error: { type: "some_error", code: status, message } },
+    { status, headers: { "x-should-retry": "false", ...headers } },
+  );
+const stream = (...events: string[]) =>
+  new Response(events.map((e) => `${e}\n\n`).join(""), {
+    headers: { "content-type": "text/event-stream" },
+  });
+
+/** How a provider can fail while repeating the key, and what its owner must be told. */
+const FAILURES: [string, (said: string, google: boolean) => Response, RegExp][] = [
+  ["400", (said) => json(400, said), /^Your own AI \(.+\) couldn't handle this request\.$/],
+  [
+    "400 for a bad key",
+    (said) => json(400, `API key not valid. Please pass a valid API key. ${said}`),
+    /^.+ refused your key\. Check it in your AI profile/,
+  ],
+  [
+    "400 for no credit",
+    (said) => json(400, `Your credit balance is too low to access the API. ${said}`),
+    /^Your .+ key has no credit left.* in your AI profile\.$/,
+  ],
+  ["401", (said) => json(401, said), /^.+ refused your key\. Check it in your AI profile/],
+  [
+    "402",
+    (said) => json(402, said, { "retry-after": "1200" }),
+    /^(Your .+ key has reached its limit or run out of credit|Your own AI)/,
+  ],
+  [
+    "403",
+    (said) => json(403, `Permission denied: Consumer 'api_key:${said}' has been suspended.`),
+    /^.+ refused your key\. Check it in your AI profile/,
+  ],
+  [
+    "429",
+    (said) => json(429, said, { "retry-after": "1200" }),
+    /^Your .+ key has reached its limit.* Try again in about 20 minutes, or connect another AI/,
+  ],
+  ["500", (said) => json(500, said), /^Your own AI \(.+\) isn't answering right now\./],
+  [
+    "an error in the stream",
+    (said, google) => {
+      const error = JSON.stringify({ type: "error", error: { message: said } });
+      return stream(google ? `data: ${error}` : `event: error\ndata: ${error}`);
+    },
+    /^Your own AI \(.+\) isn't answering right now\./,
+  ],
+  [
+    "a stream that isn't JSON",
+    (said, google) => stream(google ? `data: ${said}` : `event: message_start\ndata: ${said}`),
+    /^Your own AI \(.+\) isn't answering right now\./,
+  ],
+  [
+    "a dropped connection",
+    (said) => {
+      throw new TypeError(`fetch failed for ${said}`);
+    },
+    /^Your own AI \(.+\) isn't answering right now\./,
+  ],
+];
+
+test("a provider that quotes the key in an error can't get it to a reply, the log or the disk", async (t) => {
+  const realFetch = globalThis.fetch;
+  let fail = FAILURES[0]![1];
+  const used = new Set<string>();
+  t.mock.method(globalThis, "fetch", (async (input, init) => {
+    const { hostname } = new URL(input instanceof Request ? input.url : input);
+    const google = hostname === "generativelanguage.googleapis.com";
+    if (!google && hostname !== "api.anthropic.com") return realFetch(input, init);
+    const headers = new Headers(init?.headers);
+    const key = headers.get("x-goog-api-key") ?? headers.get("authorization")!.split(" ")[1]!;
+    used.add(key);
+    return fail(`${SAID} ${key}`, google);
+  }) as typeof fetch);
+  // What the process itself prints is in the container's log as well.
+  const printed: string[] = [];
+  for (const level of ["log", "info", "warn", "error", "debug"] as const) {
+    t.mock.method(console, level, (...args: unknown[]) => printed.push(inspect(args)));
   }
+  // Without a key of their own in a call, the adapters read the server's from here.
+  const owner = { ANTHROPIC_API_KEY: OWNER_KEY, GEMINI_API_KEY: geminiKey("owner") };
+  const before = { ...process.env };
+  Object.assign(process.env, owner);
+  delete process.env.ANTHROPIC_BASE_URL;
+  t.after(() => {
+    for (const name of Object.keys(owner)) delete process.env[name];
+    Object.assign(process.env, before);
+  });
+  const own = { ANTHROPIC_API_KEY: anthropicKey("bob"), GEMINI_API_KEY: geminiKey("bob") };
+  const secrets = new RegExp([SAID, ...Object.values(owner), ...Object.values(own)].join("|"));
+  const date = isoDate(new Date());
+
+  for (const [name, failure, told] of FAILURES) {
+    fail = failure;
+    for (const env of Object.keys(own) as (keyof typeof own)[]) {
+      // Anthropic's client waits and tries again, and its error never has the reason.
+      if (name === "a dropped connection" && env === "ANTHROPIC_API_KEY") continue;
+      const where = `${name} from ${env}`;
+      logs = [];
+      used.clear();
+      service.people.set(BOB, [{ env, key: own[env] }]);
+      const { as, deps, dir } = await start({ adapters: {}, env: { [env]: owner[env] } });
+      clock += MINUTE;
+      const replies = [];
+      for (const email of [BOB, ALICE]) {
+        for (const [url, body] of [
+          ["/api/plan", { date }],
+          ["/api/dining", { menuText: "Grilled salmon" }],
+          ["/api/dining", { menuImage: IMAGE }],
+        ] as const) {
+          const res = await as(email, "POST", url, body);
+          assert.ok(res.status === 400 || res.status === 500, `${where}: ${res.text}`);
+          replies.push(res.text);
+          if (email === BOB) assert.match(res.json.error, told, where);
+          else assert.doesNotMatch(res.json.error, /your (own|key)/i, where);
+          // The page links to the profile exactly when the message sends them there.
+          assert.equal(res.json.inProfile, /AI profile/.test(res.json.error) || undefined, where);
+        }
+        replies.push((await as(email, "GET", "/api/models")).text);
+      }
+      const evening = () => new Date(2026, 11, 1, 21);
+      const stop = startScheduler({ ...deps, publicDir: "", now: evening }, 1000);
+      await until(() => logs.filter((m) => /^plan for .* failed/.test(m)).length === 2);
+      stop();
+
+      assert.deepEqual(used, new Set([own[env], owner[env]]), `${where}: both were quoted`);
+      assert.doesNotMatch(replies.join("\n"), secrets, where);
+      assert.doesNotMatch([...logs, ...printed].join("\n"), secrets, where);
+      const backend = env === "GEMINI_API_KEY" ? "gemini-api-3.8-flash" : "claude-api-sonnet-5-5";
+      for (const line of logs.filter((m) => /^error|failed: /.test(m))) {
+        assert.match(line, new RegExp(`^(error|plan for \\S+ failed): ${backend}: [a-z_]+$`));
+      }
+      const files = filesIn(dir);
+      assert.equal(files.filter((f) => f.name === "usage.db").length, 2, where);
+      for (const file of files) assert.doesNotMatch(file.text, secrets, `${where}: ${file.name}`);
+    }
+  }
+});
+
+test("text saved with a pause by an earlier version is cleared from the disk", async () => {
+  const first = await start();
+  const reason = `Limit reached: HTTP 429: ${SAID} ${OWNER_KEY} ${anthropicKey("bob")}`;
+  for (const folder of [[], ["users", first.idOf(BOB)]]) {
+    const ledger = new UsageLedger(path.join(first.dir, ...folder, "usage.db"));
+    ledger.setCooldown("claude-api", Date.now() + 60 * MINUTE, reason);
+    ledger.setCooldown("gemini-api", 1, reason);
+    ledger.setModelCooldown("claude-api-sonnet-5-5", Date.now() + 60 * MINUTE, reason);
+    ledger.close();
+  }
+  const dbs = () => filesIn(first.dir).filter((f) => f.name === "usage.db");
+  assert.ok(dbs().every((db) => db.text.includes(SAID)));
+
+  service.people.set(BOB, [{ env: "ANTHROPIC_API_KEY", key: anthropicKey("bob") }]);
+  const { plan } = await start({ dir: first.dir });
+  for (const email of [ALICE, BOB]) {
+    const planned = await plan(email);
+    assert.equal(planned.status, 200, `nobody is held up by it: ${planned.text}`);
+  }
+  assert.equal(dbs().length, 2);
+  for (const db of dbs()) assert.ok(!db.text.includes(SAID));
+});
+
+test("a pause goes with the key that hit its limit, and says when to try again", async () => {
+  const { as, plan, dir, idOf } = await start();
+  const connect = (name: string) =>
+    service.people.set(BOB, [{ env: "GEMINI_API_KEY", key: geminiKey(name) }]);
+  const PAUSED =
+    /^Your Google Gemini key has reached its limit or run out of credit\. Try again in about (19|20) minutes, or connect another AI in your AI profile\.$/;
+  connect("empty");
+  limited = [geminiKey("empty")];
+  assert.match((await plan(BOB)).json.error, PAUSED);
+
+  // While it lasts, nothing calls the provider, and every route says the same.
+  calls = [];
+  const restarted = await start({ dir, people: [] });
+  for (const request of [as, restarted.as]) {
+    for (const [url, body] of [
+      ["/api/plan", { date: isoDate(new Date()) }],
+      ["/api/dining", { menuText: "Grilled salmon" }],
+      ["/api/dining", { menuImage: IMAGE }],
+    ] as const) {
+      const res = await request(BOB, "POST", url, body);
+      assert.equal(res.status, 500);
+      assert.match(res.json.error, PAUSED, url);
+      assert.equal(res.json.inProfile, true);
+    }
+  }
+  assert.equal(calls.length, 0);
+
+  connect("new");
+  clock = MINUTE;
+  const planned = await restarted.plan(BOB);
+  assert.equal(planned.status, 200, planned.text);
+  assert.deepEqual(new Set(calls.map((c) => c.key)), new Set([geminiKey("new")]));
+  const usage = readFileSync(path.join(dir, "users", idOf(BOB), "usage.db"), "latin1");
+  assert.ok(!usage.includes(geminiKey("empty")), "only a hash of the key is kept");
+});
+
+test("a pause on one model also goes with the key", async () => {
+  const dir = mkdtempSync(path.join(tempRoot, "scope-"));
+  const configFile = path.join(dir, "connections.yaml");
+  writeFileSync(
+    configFile,
+    `accounts:
+  g: { label: G, kind: free, limitScope: model }
+backends:
+  - { id: big, account: g, adapter: gemini, model: big, apiKeyEnv: GEMINI_API_KEY }
+  - { id: small, account: g, adapter: gemini, model: small, apiKeyEnv: GEMINI_API_KEY }
+`,
+  );
+  const tried: string[] = [];
+  const app = new App({
+    configFile,
+    dataDir: dir,
+    env: {},
+    adapters: {
+      gemini: async function* (backend) {
+        tried.push(`${backend.id} ${backend.apiKey}`);
+        if (backend.id === "big" && backend.apiKey === geminiKey("old")) {
+          throw new BackendError("rate_limit", "No quota", 20 * MINUTE);
+        }
+        yield { type: "text", text: "hi" };
+      },
+    },
+  });
+  opened.push(() => app.close());
+  const ask = async (name: string) => {
+    tried.length = 0;
+    const own = app.forPerson("bob", [{ env: "GEMINI_API_KEY", key: geminiKey(name) }])!;
+    for await (const event of own.ask("hello")) assert.ok(event);
+    return tried.map((t) => t.split(" ")[0]);
+  };
+  assert.deepEqual(await ask("old"), ["big", "small"]);
+  assert.deepEqual(await ask("old"), ["small"], "only the model that hit it is paused");
+  assert.deepEqual(await ask("new"), ["big"]);
 });
 
 test("profiles can't be turned on without a verified sign-in", () => {
@@ -412,14 +673,29 @@ test("profiles can't be turned on without a verified sign-in", () => {
   );
 });
 
-test("`plan` on the command line also uses each person's own AI", async () => {
-  // A model host on this computer, so a real run of main.ts can be watched from outside.
-  const authorized: (string | undefined)[] = [];
+/**
+ * Runs `main.ts plan` for real behind Access, where only Alice is on the owner's AI list. The model
+ * host is on this computer, so the test sees whose key it gets.
+ */
+async function runPlan(
+  people: string[],
+  options: {
+    env?: Record<string, string>;
+    args?: string[];
+    /** Answers instead of a plan. */
+    fail?: (res: http.ServerResponse, key: string) => void;
+    /** Also leaves single-user data in the folder, as from before accounts. */
+    legacy?: boolean;
+  } = {},
+) {
+  const keys: string[] = [];
   const host = http.createServer((req, res) => {
     let body = "";
     req.on("data", (chunk: Buffer) => (body += chunk.toString("utf8")));
     req.on("end", () => {
-      authorized.push(req.headers.authorization);
+      const key = req.headers.authorization?.replace("Bearer ", "") ?? "";
+      keys.push(key);
+      if (options.fail) return options.fail(res, key);
       const value = body.includes("strength and conditioning coach") ? WORKOUT : meals(2200, 140);
       const delta = { content: JSON.stringify(value) };
       res.writeHead(200, { "content-type": "text/event-stream" });
@@ -439,136 +715,287 @@ backends:
 `,
   );
   const auth = new AuthStore(dir);
-  for (const email of [BOB, "carol@example.com", "removed@example.com"]) {
+  for (const email of people) {
     auth.storeFor(auth.accountForEmail(email).id).saveProfile(profile());
   }
-  service.people.set(BOB, [{ env: "ANTHROPIC_API_KEY", key: anthropicKey("bob") }]);
+  if (options.legacy) new Store(dir).saveProfile(profile());
   try {
     const run = await promisify(execFile)(
       process.execPath,
-      [path.join(ROOT, "src", "main.ts"), "plan"],
+      [path.join(ROOT, "src", "main.ts"), "plan", ...(options.args ?? [])],
       {
         env: {
           ...process.env,
           ...ACCESS_ENV,
-          ALLOWED_EMAILS: `${BOB},carol@example.com`,
+          ALLOWED_EMAILS: `${ALICE},${BOB},carol@example.com`,
           APP_CONFIG: config,
           APP_DATA_DIR: dir,
           ANTHROPIC_API_KEY: OWNER_KEY,
-          AI_PROFILE_URL: service.url,
-          AI_PROFILE_TOKEN: PROFILE_TOKEN,
+          AI_PROFILE_URL: "",
+          AI_PROFILE_TOKEN: "",
+          ...options.env,
         },
         timeout: 20_000,
       },
     ).then(
-      () => assert.fail("Carol has no AI, so the command must not report success"),
+      (done) => ({ code: 0, ...done }),
       (error: { code: number; stdout: string; stderr: string }) => error,
     );
-    assert.equal(run.code, 1);
-    assert.match(run.stdout, /Push day/, run.stderr);
-    assert.match(run.stderr, /^carol@example\.com: Your AI profile has no AI the coach can use/m);
-    assert.doesNotMatch(run.stderr, /removed@/);
-    assert.deepEqual(new Set(authorized), new Set([`Bearer ${anthropicKey("bob")}`]));
+    const { code, stdout, stderr } = run;
+    return { code, stdout, stderr, keys: new Set(keys), dir };
   } finally {
     host.close();
   }
+}
+
+test("`plan` on the command line also uses each person's own AI", async () => {
+  const env = { AI_PROFILE_URL: service.url, AI_PROFILE_TOKEN: PROFILE_TOKEN };
+  service.people.set(BOB, [{ env: "ANTHROPIC_API_KEY", key: anthropicKey("bob") }]);
+  const people = [BOB, "carol@example.com", "removed@example.com"];
+  const run = await runPlan(people, { env, legacy: true });
+  assert.equal(run.code, 1, "Carol has no AI, so the command must not report success");
+  assert.match(run.stdout, /Push day/, run.stderr);
+  assert.match(run.stderr, /^carol@example\.com: Your AI profile has no AI the coach can use/m);
+  assert.doesNotMatch(run.stderr, /removed@|legacy/);
+  assert.deepEqual(run.keys, new Set([anthropicKey("bob")]));
 });
 
-/** The shipped page script with stand-ins for the parts of the dashboard that mention AI. */
-function page(respond: (url: string) => { status: number; body: unknown }) {
-  class El {
-    textContent = "";
-    className = "";
-    attrs: Record<string, string> = {};
-    childNodes: El[] = [];
-    setAttribute(name: string, value: string) {
-      this.attrs[name] = value;
-    }
-    append(child: El) {
-      this.childNodes.push(child);
-    }
-    replaceChildren(...nodes: El[]) {
-      this.childNodes = nodes;
-    }
-    get text(): string {
-      return this.textContent + this.childNodes.map((n) => n.text).join("");
+test("`plan` follows the lists behind Access when there are no AI profiles", async () => {
+  // With neither setting, then with the address but no token.
+  for (const url of ["", service.url]) {
+    const env = { AI_PROFILE_URL: url };
+    const run = await runPlan([ALICE, BOB, "removed@example.com"], { env, legacy: true });
+    assert.equal(run.code, 1, run.stdout);
+    assert.equal(run.stdout.match(/^Written by/gm)?.length, 1, "only Alice gets a plan");
+    assert.match(run.stdout, /^User: alice@example\.com$/m);
+    assert.match(run.stderr, /^bob@example\.com: This server's AI isn't switched on for you/m);
+    assert.doesNotMatch(run.stdout + run.stderr, /removed@|legacy/);
+  }
+  const named = await runPlan([BOB], { args: ["--user", BOB] });
+  assert.equal(named.code, 1);
+  assert.match(named.stderr, /This server's AI isn't switched on for you/);
+  assert.equal(named.keys.size, 0, "the owner's key isn't used for Bob by name either");
+  const single = await runPlan([], { legacy: true });
+  assert.match(single.stderr, /^No profile yet/m);
+  assert.equal(single.keys.size, 0);
+});
+
+test("`plan` on the command line doesn't print or store what a provider says", async () => {
+  for (const status of [403, 429]) {
+    const run = await runPlan([ALICE], {
+      fail: (res, key) => res.writeHead(status).end(`${SAID} ${key}`),
+    });
+    assert.equal(run.code, 1);
+    assert.deepEqual(run.keys, new Set([OWNER_KEY]));
+    assert.match(run.stderr, /^alice@example\.com: A .+ \(b: [a-z_]+\)$/m);
+    for (const text of [run.stdout, run.stderr, ...filesIn(run.dir).map((f) => f.text)]) {
+      assert.ok(!text.includes(OWNER_KEY) && !text.includes(SAID), `${status}: ${run.stderr}`);
     }
   }
-  const els = { "#plan-status": new El(), "#models-line": new El() } as Record<string, El>;
+});
+
+class El {
+  textContent = "";
+  className = "";
+  value = "";
+  hidden = false;
+  disabled = false;
+  attrs: Record<string, string> = {};
+  childNodes: El[] = [];
+  listeners: Record<string, (event?: unknown) => unknown> = {};
+  classList = { toggle() {} };
+  setAttribute(name: string, value: string) {
+    this.attrs[name] = value;
+  }
+  addEventListener(name: string, listener: () => unknown) {
+    this.listeners[name] = listener;
+  }
+  append(child: El) {
+    this.childNodes.push(child);
+  }
+  replaceChildren(...nodes: El[]) {
+    this.childNodes = nodes;
+    this.textContent = "";
+  }
+  get text(): string {
+    return this.textContent + this.childNodes.map((n) => n.text).join("");
+  }
+  /** Where its link goes, if it has one. */
+  get link(): string | undefined {
+    return this.childNodes.find((n) => n.attrs.href)?.attrs.href;
+  }
+}
+
+/** An element whose form controls exist as soon as the page asks for one. */
+const element = (): El =>
+  new Proxy(new El(), {
+    get(el, name) {
+      if (typeof name === "string" && !(name in el)) Object.assign(el, { [name]: element() });
+      return Reflect.get(el, name, el);
+    },
+  });
+
+/** The shipped page, really started, in front of a server as one person. */
+async function openPage(as: Awaited<ReturnType<typeof start>>["as"], email: string) {
+  const els = new Map<string, El>();
+  const find = (selector: string) => {
+    if (!els.has(selector)) els.set(selector, element());
+    return els.get(selector)!;
+  };
+  const page = Object.assign(new El(), {
+    querySelector: find,
+    querySelectorAll: () => [],
+    createElement: () => new El(),
+    createTextNode: (text: string) => Object.assign(new El(), { textContent: text }),
+  });
+  const requests: string[] = [];
+  let waiting = 0;
   const context = vm.createContext({
     URL,
     Node: El,
-    window: { location: { protocol: "http:" } },
-    document: {
-      querySelector: (selector: string) => els[selector],
-      createElement: () => new El(),
-      createTextNode: (text: string) => Object.assign(new El(), { textContent: text }),
-    },
+    window: { location: { protocol: "http:" }, scrollTo() {} },
+    document: page,
     localStorage: { getItem: () => null },
-    fetch: async (url: string) => {
-      const { status, body } = respond(url);
-      return Response.json(body, { status });
+    setInterval: () => 1,
+    clearInterval() {},
+    fetch: async (url: string, { method, body }: { method: string; body?: string }) => {
+      requests.push(`${method} ${url}`);
+      waiting++;
+      try {
+        const { status, json } = await as(email, method, url, body ? JSON.parse(body) : undefined);
+        return Response.json(json, { status });
+      } finally {
+        waiting--;
+      }
     },
   });
   const source = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
   vm.runInContext(source.slice(0, source.lastIndexOf("start().catch")), context);
+  // The parts of the page that don't mention AI aren't drawn, and the form is filled in.
+  const parts = "Workout,Meals,CheckIn,Weight,History,Shopping,Travel,Dining".split(",");
   vm.runInContext(
-    `loadInitialView = async () => {
-      state = { today: "2026-12-01", plans: {}, profile: { planMode: "evening", planTime: "20:00" } };
-      renderPlanStatus();
-      await loadModels();
-    };`,
+    `${parts.map((part) => `render${part} = () => {};`).join("")} fillProfile = () => {};
+    readProfile = () => (${JSON.stringify(profile())});`,
     context,
   );
-  const client = context as { initializeSession(): Promise<void>; loadModels(): Promise<void> };
-  const link = () => els["#models-line"]!.childNodes.find((n) => n.attrs.href)?.attrs.href;
+  /** Runs something the page does and waits for every request that follows from it. */
+  const run = async (action: () => unknown) => {
+    await action();
+    let quiet = 0;
+    while (quiet < 5) {
+      await new Promise((r) => setTimeout(r, 1));
+      quiet = waiting ? 0 : quiet + 1;
+    }
+  };
+  await run(() => (context as { start(): Promise<void> }).start());
   return {
-    client,
-    status: () => els["#plan-status"]!.text,
-    models: () => els["#models-line"]!.text,
-    link,
+    requests,
+    status: find("#plan-status"),
+    models: find("#models-line"),
+    build: () => run(() => find("#build-plan").listeners.click!()),
+    save: () =>
+      run(() =>
+        find("#profile-form").listeners.submit!({ preventDefault() {}, submitter: { hidden: 0 } }),
+      ),
+    /** Leaves the tab and comes back. */
+    comeBack: () =>
+      run(() => {
+        Object.assign(page, { hidden: true });
+        page.listeners.visibilitychange!();
+        Object.assign(page, { hidden: false });
+        return page.listeners.visibilitychange!();
+      }),
+    show: (day: "today" | "tomorrow") =>
+      vm.runInContext(`selectedDay = "${day}"; renderDashboard();`, context),
   };
 }
 
 test("the page says whose AI it is, why there is none, and when the profile is unreachable", async () => {
   const { as } = await start();
-  const load = async (email: string) => {
-    const replies = new Map<string, { status: number; body: unknown }>();
-    const refresh = async () => {
-      for (const url of ["/api/auth/session", "/api/models"]) {
-        const { status, json } = await as(email, "GET", url);
-        replies.set(url, { status, body: json });
-      }
-    };
-    await refresh();
-    const view = page((url) => replies.get(url)!);
-    await view.client.initializeSession();
-    return { ...view, refresh };
-  };
+  const none = await openPage(as, BOB);
+  assert.match(none.status.text, /^No plan yet\. Your AI profile has no AI.*Open your AI profile$/);
+  assert.match(none.models.text, /has no AI the coach can use.*Open your AI profile$/);
+  assert.equal(none.models.link, PAGE);
 
-  const none = await load(BOB);
-  assert.match(none.status(), /^No plan yet\. Your AI profile has no AI.*Open your AI profile$/);
-  assert.match(none.models(), /has no AI the coach can use.*Open your AI profile$/);
-  assert.equal(none.link(), PAGE);
-
-  // Coming back after connecting one.
-  service.people.set(BOB, [{ env: "GEMINI_API_KEY", key: geminiKey("bob") }]);
-  clock = 5000;
-  await none.refresh();
-  await none.client.loadModels();
-  assert.match(none.status(), /One is built automatically each evening.*build it now\.$/);
-  assert.equal(none.models(), "Your own AI: Google Gemini. Change it in your AI profile");
-  assert.equal(none.link(), PAGE);
-
-  const server = await load(ALICE);
-  assert.match(server.status(), /One is built automatically/);
-  assert.equal(server.models(), "Models: Claude API");
-  assert.equal(server.link(), undefined);
+  const server = await openPage(as, ALICE);
+  assert.match(server.status.text, /One is built automatically/);
+  assert.equal(server.models.text, "Models: Claude API");
+  assert.equal(server.models.link, undefined);
 
   service.broken = failing(503);
   clock = 20 * MINUTE;
-  const outage = await load(ALICE);
-  assert.match(outage.status(), /^No plan yet\. Your AI profile can't be reached.*minutes\.$/);
-  assert.match(outage.models(), OUTAGE);
-  assert.equal(outage.link(), undefined);
+  const outage = await openPage(as, ALICE);
+  assert.match(outage.status.text, /^No plan yet\. Your AI profile can't be reached.*minutes\.$/);
+  assert.match(outage.models.text, OUTAGE);
+  assert.equal(outage.models.link, undefined);
+});
+
+test("someone new without an AI gets a link to their profile as soon as they save the form", async () => {
+  const { as } = await start({ people: [] });
+  const page = await openPage(as, BOB);
+  assert.ok(!page.requests.includes("GET /api/models"));
+  await page.save();
+  const asked = page.requests.filter((r) => /models|plan/.test(r)).slice(0, 2);
+  assert.deepEqual(asked, ["GET /api/models", "POST /api/plan"], "a first plan takes minutes");
+  assert.match(page.status.text, /^Couldn't build the plan: Your AI profile has no AI/);
+  assert.equal(page.status.className, "error");
+  assert.equal(page.status.link, PAGE);
+  assert.match(page.models.text, NO_AI);
+  assert.equal(page.models.link, PAGE);
+
+  // The same for someone new whose key doesn't work: the reason stays, with the link.
+  service.people.set(ALICE, [{ env: "GEMINI_API_KEY", key: geminiKey("alice") }]);
+  refused = ["gemini-api-3.8-flash"];
+  const other = await openPage(as, ALICE);
+  await other.save();
+  assert.match(other.status.text, /^Couldn't build the plan: Google Gemini refused your key\./);
+  assert.equal(other.status.link, PAGE);
+  assert.match(other.models.text, /^Your own AI: Google Gemini\./);
+});
+
+test("the page checks whose AI it is on every return to the tab, and after a build", async () => {
+  const { as } = await start();
+  const key = (name: string) => [{ env: "GEMINI_API_KEY", key: geminiKey(name) }];
+  service.people.set(BOB, key("bob"));
+  const page = await openPage(as, BOB);
+  const OWN = "Your own AI: Google Gemini. Change it in your AI profile";
+  assert.equal(page.models.text, OWN);
+  assert.equal(page.models.link, PAGE);
+
+  service.people.delete(BOB);
+  clock = MINUTE;
+  await page.comeBack();
+  assert.match(page.models.text, NO_AI, "they disconnected it");
+  assert.match(page.status.text, /^No plan yet\. Your AI profile has no AI/);
+
+  // A failure for want of an AI is out of date once there is one.
+  await page.build();
+  assert.match(page.status.text, /^Couldn't build the plan: Your AI profile has no AI/);
+  service.people.set(BOB, key("bob"));
+  clock += 5000;
+  await page.comeBack();
+  assert.equal(page.models.text, OWN);
+  assert.match(page.status.text, /^No plan yet\. One is built automatically.*build it now\.$/);
+  assert.equal(page.status.className, "muted");
+
+  // Connected on another device, so the first this page knows of it is that the build works.
+  service.people.delete(BOB);
+  clock += MINUTE;
+  await page.comeBack();
+  assert.match(page.models.text, NO_AI);
+  service.people.set(BOB, key("bob"));
+  clock += 5000;
+  page.show("today");
+  await page.build();
+  assert.match(page.status.text, /^Planned /);
+  assert.equal(page.models.text, OWN);
+  page.show("tomorrow");
+  assert.match(page.status.text, /^No plan yet\. One is built automatically/);
+
+  // And the other way round, from a build that fails.
+  service.people.delete(BOB);
+  clock += MINUTE;
+  await page.build();
+  assert.match(page.status.text, /^Couldn't build the plan: Your AI profile has no AI/);
+  assert.match(page.models.text, NO_AI);
 });
