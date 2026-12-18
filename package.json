@@ -25,7 +25,7 @@
     "mobile:ios": "cap sync ios"
   },
   "dependencies": {
-    "model-backends": "github:grffn9/model-backends#v0.6.4"
+    "model-backends": "github:grffn9/model-backends#v0.8.1"
   },
   "devDependencies": {
     "@capacitor/android": "^9.2.0",
