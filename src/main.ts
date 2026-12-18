@@ -1,16 +1,17 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { accessSettings, AccessVerifier } from "./access.ts";
+import { AiProfiles, takeAiProfileSettings } from "./ai-profiles.ts";
 import { App, mealPlanLines, resolveDataDir, ROOT } from "./app.ts";
 import type { AccountStatus } from "./app.ts";
-import { collectText } from "./agents.ts";
+import { type Asker, collectText } from "./agents.ts";
 import { AuthStore } from "./auth.ts";
 import { Planner, targetDate } from "./planner.ts";
-import { createServer, parseAllowedOrigins, startScheduler } from "./server.ts";
+import { askerFor, createServer, parseAllowedOrigins, startScheduler } from "./server.ts";
 import { Store } from "./store.ts";
 import { EQUIPMENT_LABELS, FOOD_SOURCE_INFO } from "./travel.ts";
 import { addDays, isoDate } from "./training.ts";
-import type { DayPlan, Profile } from "./types.ts";
+import type { DayPlan, Profile, PublicUser } from "./types.ts";
 
 const USAGE = `Usage:
   npm start                         serve the profile page and dashboard (same as "serve")
@@ -96,12 +97,14 @@ async function serve(
   port: number,
   allowedOrigins: string[],
   access?: AccessVerifier,
+  profiles?: AiProfiles,
 ): Promise<void> {
   const planners = new Map<string, Planner>();
   const deps = {
     app,
     auth,
     access,
+    profiles,
     asker: app,
     planners,
     host,
@@ -126,7 +129,7 @@ async function serve(
 }
 
 async function buildOrLoadPlan(
-  app: App,
+  asker: Asker,
   store: Store,
   profile: Profile,
   options: { date?: string; today?: boolean; tomorrow?: boolean; force?: boolean },
@@ -146,7 +149,7 @@ async function buildOrLoadPlan(
   const plan =
     existing && !options.force
       ? existing
-      : await new Planner(app, store).plan(date, (m) => console.error(`· ${m}`));
+      : await new Planner(asker, store).plan(date, (m) => console.error(`· ${m}`));
   return { plan };
 }
 
@@ -172,6 +175,8 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
 
+  // For every command, so that no model CLI inherits the token.
+  const profileSettings = takeAiProfileSettings(process.env);
   const dataDir = resolveDataDir(process.env);
   const app = new App({ dataDir });
   try {
@@ -192,14 +197,26 @@ async function main(argv: string[]): Promise<number> {
         if (settings && !settings.aiEmails.size) {
           console.log("AI_ALLOWED_EMAILS is empty, so nobody can use this server's AI yet");
         }
+        // An email is only proven by Access sign-in, so nobody's keys are asked for without it.
+        const profiles = access && profileSettings ? new AiProfiles(profileSettings) : undefined;
+        if (profiles) console.log("AI profiles are on: people can use the AI in their own profile");
+        else if (profileSettings) {
+          console.log("AI_PROFILE_URL is ignored: AI profiles need Cloudflare Access sign-in");
+        }
         const auth = new AuthStore(dataDir);
         const allowedOrigins = parseAllowedOrigins(process.env.CORS_ORIGINS);
-        await serve(app, auth, host, port, allowedOrigins, access);
+        await serve(app, auth, host, port, allowedOrigins, access, profiles);
         return 0;
       }
       case "plan": {
         const auth = new AuthStore(dataDir);
-        const targets: { label?: string; store: Store; profile: Profile }[] = [];
+        // With AI profiles, each person is planned for on the AI the server would give them.
+        const settings = profileSettings ? accessSettings(process.env) : null;
+        const access = settings ? new AccessVerifier(settings) : undefined;
+        const profiles = access && profileSettings ? new AiProfiles(profileSettings) : undefined;
+        const asker = (user: PublicUser) =>
+          profiles ? askerFor({ app, asker: app, access, profiles }, user) : app;
+        const targets: { label?: string; store: Store; profile: Profile; asker: Asker }[] = [];
         if (values.user) {
           const user = auth.findUser(values.user);
           if (!user) {
@@ -213,16 +230,18 @@ async function main(argv: string[]): Promise<number> {
             );
             return 1;
           }
-          targets.push({ store: userStore, profile: userStore.profile });
+          targets.push({ store: userStore, profile: userStore.profile, asker: asker(user) });
         } else {
           const users = auth.listUsers();
           for (const user of users) {
+            if (access && !access.allows(user.username)) continue;
             const userStore = auth.storeFor(user.id);
             if (userStore.profile) {
               targets.push({
                 label: user.username,
                 store: userStore,
                 profile: userStore.profile,
+                asker: asker(user),
               });
             }
           }
@@ -232,6 +251,7 @@ async function main(argv: string[]): Promise<number> {
               label: users.length ? "legacy" : undefined,
               store: legacyStore,
               profile: legacyStore.profile,
+              asker: app,
             });
           }
         }
@@ -239,8 +259,19 @@ async function main(argv: string[]): Promise<number> {
           console.error("No profile yet. Run `npm start` and fill in the profile page first.");
           return 1;
         }
+        let failed = false;
         for (const [index, target] of targets.entries()) {
-          const result = await buildOrLoadPlan(app, target.store, target.profile, values);
+          let result: Awaited<ReturnType<typeof buildOrLoadPlan>>;
+          try {
+            result = await buildOrLoadPlan(target.asker, target.store, target.profile, values);
+          } catch (error) {
+            // One person's missing AI doesn't stop the plans of the rest.
+            if (!profiles) throw error;
+            const who = target.label ? `${target.label}: ` : "";
+            console.error(who + (error instanceof Error ? error.message : String(error)));
+            failed = true;
+            continue;
+          }
           if ("error" in result) {
             console.error(result.error);
             return 1;
@@ -251,7 +282,7 @@ async function main(argv: string[]): Promise<number> {
           }
           console.log(formatPlan(result.plan));
         }
-        return 0;
+        return failed ? 1 : 0;
       }
       case "status":
         printStatus(await app.status());

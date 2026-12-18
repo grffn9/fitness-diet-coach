@@ -5,6 +5,7 @@ import path from "node:path";
 import { BackendError } from "model-backends";
 import { ACCESS_HEADER, ACCESS_LOGOUT_PATH, AccessDenied, type AccessVerifier } from "./access.ts";
 import type { Asker } from "./agents.ts";
+import { type AiProfiles, ProfileUnreachableError } from "./ai-profiles.ts";
 import { ImageBackendUnavailableError, type App } from "./app.ts";
 import { AuthError, type AuthStore } from "./auth.ts";
 import {
@@ -218,7 +219,8 @@ function sendAccessDenied(res: ServerResponse, api: boolean): void {
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 export interface ServerDeps {
-  app: Pick<App, "status"> & Partial<Pick<App, "hasImageBackend">>;
+  app: Pick<App, "status"> &
+    Partial<Pick<App, "hasImageBackend" | "forPerson" | "personalProviders">>;
   store?: Store;
   planner?: Planner;
   auth?: AuthStore;
@@ -227,6 +229,8 @@ export interface ServerDeps {
    * a valid token, whose email picks the account. Passwords, sessions and CORS are off.
    */
   access?: AccessVerifier;
+  /** Where people's own AI keys come from. Needs `access`, because it trusts the app's emails. */
+  profiles?: AiProfiles;
   asker?: Asker;
   planners?: Map<string, Planner>;
   host?: string;
@@ -352,7 +356,11 @@ export function travelState(store: Store, today: string) {
 }
 
 /** The Going Out to Eat context (remaining macros, drinking limit, active trip, and past records). */
-export function diningState(store: Store, app: ServerDeps["app"], today: string) {
+export function diningState(
+  store: Store,
+  app: Partial<Pick<App, "hasImageBackend">>,
+  today: string,
+) {
   const profile = store.profile;
   const trip = store.activeTrip(today);
   const imageCapable = app.hasImageBackend ? app.hasImageBackend() : null;
@@ -394,21 +402,62 @@ export function diningState(store: Store, app: ServerDeps["app"], today: string)
   };
 }
 
-/** Throws for someone the owner hasn't let use the server's AI. Only Access sign-in has a list. */
-function requireAi(deps: ServerDeps, user: PublicUser | null): void {
-  if (!deps.access || (user && deps.access.mayUseAi(user.username))) return;
-  throw new HttpError(
-    403,
-    "This server's AI isn't switched on for you. Ask the person who runs it to add you.",
+type AiDeps = Pick<ServerDeps, "app" | "asker" | "access" | "profiles">;
+
+/** Whose AI answers one person, or why none does. */
+type PersonAi =
+  | { source: "own" | "server"; app: ServerDeps["app"]; asker: Asker }
+  | { source: "none" | "unreachable"; refusal: HttpError };
+
+const AI_NOT_LENT =
+  "This server's AI isn't switched on for you. Ask the person who runs it to add you.";
+
+function noAiInProfile(app: ServerDeps["app"]): string {
+  const providers = new Intl.ListFormat("en", { type: "disjunction" }).format(
+    app.personalProviders?.() ?? [],
+  );
+  return (
+    "Your AI profile has no AI the coach can use. " +
+    `Connect ${providers || "one"} there, and check that it's switched on for the coach.`
   );
 }
 
-/** The AI for one person's requests. It checks every call, so no route can skip the check. */
-function askerFor(deps: ServerDeps, user: PublicUser): Asker {
+/**
+ * Finds the AI for one person: the keys in their own profile, else the server's if the owner lets
+ * them use it. A profile that can't be read is neither, so an outage never spends the owner's
+ * money. Without Access sign-in there are no profiles or list, and everyone uses the server's.
+ */
+async function aiFor(deps: AiDeps, user: PublicUser | null): Promise<PersonAi> {
+  const { app, access, profiles } = deps;
+  const server = { source: "server", app, asker: deps.asker! } as const;
+  if (!access) return server;
+  if (!user || !access.allows(user.username)) {
+    return { source: "none", refusal: new HttpError(403, AI_NOT_LENT) };
+  }
+  if (profiles) {
+    try {
+      const own = app.forPerson?.(user.id, await profiles.keysFor(user.username));
+      if (own) return { source: "own", app: own, asker: own };
+    } catch (error) {
+      if (!(error instanceof ProfileUnreachableError)) throw error;
+      return { source: "unreachable", refusal: new HttpError(503, error.message) };
+    }
+  }
+  if (access.mayUseAi(user.username)) return server;
+  const why = profiles ? noAiInProfile(app) : AI_NOT_LENT;
+  return { source: "none", refusal: new HttpError(403, why) };
+}
+
+/**
+ * The AI for one person's requests. It looks again on every call, so no route can skip the check
+ * and a planner kept for days never holds on to old keys.
+ */
+export function askerFor(deps: AiDeps, user: PublicUser): Asker {
   return {
-    ask(prompt, options) {
-      requireAi(deps, user);
-      return deps.asker!.ask(prompt, options);
+    async *ask(prompt, options) {
+      const ai = await aiFor(deps, user);
+      if ("refusal" in ai) throw ai.refusal;
+      yield* ai.asker.ask(prompt, options);
     },
   };
 }
@@ -439,6 +488,9 @@ export function createServer(deps: ServerDeps): http.Server {
   }
   if (deps.access && !deps.auth) {
     throw new Error("Cloudflare Access sign-in requires an account store");
+  }
+  if (deps.profiles && !deps.access) {
+    throw new Error("AI profiles require Cloudflare Access sign-in");
   }
   if (deps.auth && !deps.asker) {
     throw new Error("createServer with auth requires asker");
@@ -530,18 +582,19 @@ export function createServer(deps: ServerDeps): http.Server {
 
       if (deps.auth && route === "GET /api/auth/session") {
         const user = signedInUser(req, deps.auth);
+        const session = { authenticated: Boolean(user), user };
+        if (!deps.access) return sendJson(res, 200, session, cors);
+        const ai = await aiFor(deps, user);
+        const aiOff = "refusal" in ai;
         return sendJson(
           res,
           200,
           {
-            authenticated: Boolean(user),
-            user,
-            ...(deps.access
-              ? {
-                  logoutUrl: ACCESS_LOGOUT_PATH,
-                  aiOff: !user || !deps.access.mayUseAi(user.username),
-                }
-              : {}),
+            ...session,
+            logoutUrl: ACCESS_LOGOUT_PATH,
+            aiOff,
+            ...(aiOff ? { aiMessage: ai.refusal.message } : {}),
+            ...(deps.profiles?.page ? { aiPage: deps.profiles.page } : {}),
           },
           cors,
         );
@@ -721,9 +774,12 @@ export function createServer(deps: ServerDeps): http.Server {
           return sendJson(res, 200, plan, cors);
         }
         case "GET /api/dining": {
-          const { store } = requireUserContext(req);
+          const { user, store } = requireUserContext(req);
           const today = isoDate((deps.now ?? (() => new Date()))());
-          return sendJson(res, 200, diningState(store, deps.app, today), cors);
+          const ai = await aiFor(deps, user);
+          // Someone without an AI in their profile isn't told what the server's can't read.
+          const app = "app" in ai ? ai.app : deps.profiles ? {} : deps.app;
+          return sendJson(res, 200, diningState(store, app, today), cors);
         }
         case "POST /api/dining": {
           const { store, planner } = requireUserContext(req);
@@ -738,13 +794,19 @@ export function createServer(deps: ServerDeps): http.Server {
           return sendJson(res, 200, record, cors);
         }
         case "GET /api/models": {
-          // The list names the owner's accounts, so only people who may use them see it.
-          requireAi(deps, requireUserContext(req).user);
-          const accounts = await deps.app.status();
+          // The server's list names the owner's accounts, so only people who may use them see it.
+          const ai = await aiFor(deps, requireUserContext(req).user);
+          if ("refusal" in ai) throw ai.refusal;
+          const accounts = await ai.app.status();
           return sendJson(
             res,
             200,
-            accounts.map((a) => ({ label: a.label, linked: a.linked, reason: a.reason ?? null })),
+            accounts.map((a) => ({
+              label: a.label,
+              linked: a.linked,
+              reason: a.reason ?? null,
+              ...(ai.source === "own" ? { own: true } : {}),
+            })),
             cors,
           );
         }
@@ -812,31 +874,54 @@ export function startScheduler(
   /** A failed date waits retryMs before the next try, so an outage doesn't burn quota. */
   const failedAt = new Map<string, number>();
 
-  const scheduleFor = (key: string, store: Store, planner: Planner) => {
+  /** The date to build a plan for now, or null. */
+  const dateToPlan = (key: string, store: Store, planner: Planner): string | null => {
     const profile = store.profile;
-    if (!profile) return;
-    const date = planDue(profile, store, now());
-    if (!date || planner.isPlanning(date)) return;
-    const failKey = `${key}:${date}`;
-    if (now().getTime() - (failedAt.get(failKey) ?? -Infinity) < retryMs) return;
+    const date = profile && planDue(profile, store, now());
+    if (!date || planner.isPlanning(date)) return null;
+    const waiting = now().getTime() - (failedAt.get(`${key}:${date}`) ?? -Infinity) < retryMs;
+    return waiting ? null : date;
+  };
+
+  const scheduleFor = (key: string, store: Store, planner: Planner) => {
+    const date = dateToPlan(key, store, planner);
+    if (!date) return;
     log(`scheduled plan for ${date}`);
     planner.plan(date, log).then(
       (plan) => log(`plan for ${date} ready: ${plan.workout.title}`),
       (error: unknown) => {
-        failedAt.set(failKey, now().getTime());
+        failedAt.set(`${key}:${date}`, now().getTime());
         log(`plan for ${date} failed: ${error instanceof Error ? error.message : error}`);
       },
     );
+  };
+
+  /**
+   * Plans only once the person is known to have an AI. Without one they are skipped, and while
+   * their profile can't be read the next tick asks again, since asking costs nothing.
+   */
+  const scheduleWithProfile = async (user: PublicUser, store: Store, planner: Planner) => {
+    if (!dateToPlan(user.id, store, planner)) return;
+    if ("asker" in (await aiFor(deps, user))) scheduleFor(user.id, store, planner);
   };
 
   const tick = () => {
     if (deps.auth && deps.asker) {
       for (const user of deps.auth.listUsers()) {
         // Also skips someone taken off ALLOWED_EMAILS, who can't see a plan any more.
-        if (deps.access && !deps.access.mayUseAi(user.username)) continue;
+        const { access, profiles } = deps;
+        if (access && !(profiles ? access.allows(user.username) : access.mayUseAi(user.username))) {
+          continue;
+        }
         const store = deps.auth.storeFor(user.id);
         const planner = getUserPlanner(planners, user.id, store, askerFor(deps, user), deps.now);
-        scheduleFor(user.id, store, planner);
+        if (profiles) {
+          scheduleWithProfile(user, store, planner).catch((error: unknown) =>
+            log(`scheduled plan not started: ${error instanceof Error ? error.message : error}`),
+          );
+        } else {
+          scheduleFor(user.id, store, planner);
+        }
       }
       // Nobody signs in to the single-user data behind Access, so nobody was given AI for it.
       const legacy = deps.access ? null : deps.auth.legacyStore();
