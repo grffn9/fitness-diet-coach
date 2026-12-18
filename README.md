@@ -111,7 +111,7 @@ On a server behind a Cloudflare tunnel, people can sign in once with [Cloudflare
 | `CF_ACCESS_AUD`         | The Access application's AUD tag                                        |
 | `ALLOWED_EMAILS`        | Who may use the app, separated by commas                                |
 
-Nobody can use the server's AI accounts until you say who. List them in `AI_ALLOWED_EMAILS`, separated by commas (`*` means everyone in `ALLOWED_EMAILS`), and restart. Everyone else can still sign in, fill in their profile and check in, but unless they [bring their own AI](#ai-profiles), plans, menu advice and new shopping list days answer that the AI isn't switched on for them, and the nightly run skips them.
+Nobody can use the server's AI accounts until you say who. List them in `AI_ALLOWED_EMAILS`, separated by commas (`*` means everyone in `ALLOWED_EMAILS`), and restart. Everyone else can still sign in, fill in their profile and check in, but unless they [bring their own AI](#ai-profiles), plans, menu advice and new shopping list days answer that the AI isn't switched on for them, and the nightly run skips them. `npm run plan` follows both lists too.
 
 The app then checks the signed token Access adds to every request: its signature, issuer, audience and expiry, and that its email is on the list. Anything else gets a 403, except `GET /health`. An email gets its own account on its first visit. Creating accounts and signing in with a password are off, and **Sign out** ends the Access session. Taking an email off the list and restarting locks that person out and stops their nightly plans; their data stays in `APP_DATA_DIR`.
 
@@ -138,6 +138,10 @@ Who gets which AI:
 The coach can use a key for any provider in `config/connections.yaml` that takes one. Of those a profile can hold, that's Anthropic and Google Gemini in the shipped file. Each person's calls are counted in their own `users/<id>/usage.db`. The caps in `config/connections.yaml` protect your budget, so they don't apply to people's own keys; they can set a limit with their provider.
 
 Keys are kept in memory only and asked for again after a minute. `npm run plan` follows the same rules as the server.
+
+When a key hits its limit, the coach leaves it alone until the provider says it's over, or for 15 minutes if it doesn't say, and tells the person how long that is. A different key is tried right away. `usage.db` remembers which key a limit belongs to by a hash.
+
+A provider's error can quote the key, so its text is never shown, logged or stored, for the server's own accounts as well. People see what went wrong in the coach's words, and the log has only the backend and the kind of failure, such as `gemini-api-3.8-flash: auth`.
 
 The service answers `POST <AI_PROFILE_URL>/v1/ai`, sent with `Authorization: Bearer <AI_PROFILE_TOKEN>` and the body `{"email": "person@example.com"}`, with status 200 and the keys, first choice first:
 

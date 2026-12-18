@@ -41,6 +41,7 @@ A local exercise and diet coach: an exercise agent and a diet agent plan each da
 - Keep any server loopback-only, and API keys out of CLI and MCP child environments (`withoutSecrets`).
 - CLI backends run tool-free in the empty sandbox folder. The one exception is agent mode, `--folder` / `ask({ folder })`: only CLI backends run there, inside that folder, with tools on.
 - Never store prompt text in the usage database.
+- A provider's error can quote the API key, so its text stops in `App.ask()`, which throws an `AiError` in the app's own words. Never show, log or store anything else about it, and log errors through `errorForLog()`.
 - Never show a guessed limit or usage figure as data, in the UI or the shipped config: show the provider's real numbers, a cap the user set (labelled as theirs), or say there are no numbers and why.
 
 ## Learned conventions

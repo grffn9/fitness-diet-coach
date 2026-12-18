@@ -63,6 +63,8 @@ let aiOff = "";
 let aiPage = "";
 /** What the link there says, or "" when going there wouldn't help. */
 let aiLink = "";
+/** The last failed build, shown until its day gets another plan: { date, error, planAt }. */
+let buildFailure = null;
 let selectedDay = "today";
 let sessionEpoch = 0;
 let checkInDraft = null;
@@ -213,6 +215,7 @@ async function api(method, url, body) {
     error.status = res.status;
     error.code = data.code;
     error.requiresMenuText = Boolean(data.requiresMenuText);
+    error.inProfile = Boolean(data.inProfile);
     throw error;
   }
   return data;
@@ -298,6 +301,7 @@ function resetUserState() {
   currentUser = null;
   selectedDay = "today";
   building = false;
+  buildFailure = null;
   $("#profile-form").reset();
   $("#checkin-form").reset();
   checkInDraft = null;
@@ -554,7 +558,10 @@ async function saveProfile(event) {
     renderDashboard();
     show("dashboard");
     loadDining();
-    if (first) buildPlan();
+    if (first) {
+      loadModels();
+      buildPlan();
+    }
   } catch (error) {
     fill(
       errors,
@@ -614,6 +621,13 @@ function renderPlanStatus() {
   const p = state.profile;
   const plan = currentPlan();
   const planning = state.planning?.includes(dayDate());
+  const failed =
+    !planning && buildFailure?.date === dayDate() && buildFailure.planAt === plan?.createdAt;
+  $("#plan-status").className = failed ? "error" : "muted";
+  if (failed) {
+    fill($("#plan-status"), ...withProfileLink("Couldn't build the plan", buildFailure.error));
+    return;
+  }
   const text = planning
     ? "Planning… the agents are writing this day."
     : plan
@@ -633,10 +647,14 @@ function renderPlanStatus() {
 }
 
 /** A link to this person's AI profile, with a space before it, or nothing. */
-const profileLink = () =>
-  aiLink && aiPage
-    ? [" ", h("a", { href: aiPage, target: "_blank", rel: "noopener" }, aiLink)]
-    : [];
+const profileLink = (text = aiLink) =>
+  text && aiPage ? [" ", h("a", { href: aiPage, target: "_blank", rel: "noopener" }, text)] : [];
+
+/** What failed and why, with a link to the AI profile when that's where to put it right. */
+const withProfileLink = (what, error) => [
+  `${what}: ${error.problems?.join("; ") || error.message}`,
+  ...(error.inProfile ? profileLink("Open your AI profile") : []),
+];
 
 let building = false;
 let polling = null;
@@ -1195,7 +1213,7 @@ function renderTravel() {
 }
 
 function travelMessage(text, isError = false) {
-  $("#travel-msg").textContent = text;
+  fill($("#travel-msg"), text);
   $("#travel-msg").className = isError ? "error small" : "muted small";
 }
 
@@ -1251,11 +1269,12 @@ async function buildTripPlan() {
     travelMessage(`Trip plan ready for ${shortDate(date)}.`);
   } catch (error) {
     state = await api("GET", "/api/state");
-    travelMessage(`Couldn't build the trip plan: ${error.message}`, true);
+    travelMessage(withProfileLink("Couldn't build the trip plan", error), true);
   } finally {
     building = false;
   }
   renderDashboard();
+  loadModels();
 }
 
 async function buildPlan() {
@@ -1267,18 +1286,17 @@ async function buildPlan() {
     const plan = await api("POST", "/api/plan", { date });
     state = await api("GET", "/api/state");
     state.plans[date] = plan;
+    buildFailure = null;
   } catch (error) {
     state = await api("GET", "/api/state");
-    renderDashboard();
-    $("#plan-status").textContent = `Couldn't build the plan: ${error.message}`;
-    $("#plan-status").className = "error";
-    return;
+    buildFailure = { date, error, planAt: state.plans?.[date]?.createdAt };
   } finally {
     building = false;
   }
-  $("#plan-status").className = "muted";
   renderDashboard();
-  loadDining();
+  // The build used the AI of that moment, which may not be the one this page last heard of.
+  loadModels();
+  if (!buildFailure) loadDining();
 }
 
 // ---------- Going Out to Eat ----------
@@ -1726,7 +1744,7 @@ async function submitDining(event) {
       status.textContent = "";
       $("#dining-menu-text").focus();
     } else {
-      status.textContent = `Couldn't get recommendations: ${error.problems?.join("; ") || error.message}`;
+      fill(status, ...withProfileLink("Couldn't get recommendations", error));
       status.className = "error small";
     }
   } finally {
@@ -1844,12 +1862,14 @@ async function buildShopping() {
   } catch (error) {
     generatingShopping = false;
     renderShopping();
-    $("#shopping-status").textContent = `Couldn't build the list: ${error.message}`;
+    fill($("#shopping-status"), ...withProfileLink("Couldn't build the list", error));
     $("#shopping-status").className = "error small";
+    loadModels();
     return;
   }
   generatingShopping = false;
   renderDashboard();
+  loadModels();
 }
 
 async function toggleShoppingItem(key, checked, box) {
@@ -1866,8 +1886,9 @@ async function toggleShoppingItem(key, checked, box) {
 
 async function loadModels() {
   const epoch = sessionEpoch;
+  const wasOff = aiOff;
   const before = aiOff + aiLink;
-  let line = "";
+  let line;
   try {
     const accounts = await api("GET", "/api/models");
     if (epoch !== sessionEpoch) return;
@@ -1884,14 +1905,15 @@ async function loadModels() {
   } catch (error) {
     if (epoch !== sessionEpoch) return;
     // 403: no AI answers this person, and one in their profile would. 503: the profile is down.
-    if (error.status === 403 || error.status === 503) line = aiOff = error.message;
+    // Anything else says nothing about whose AI it is, so the page keeps what it knew.
+    if (error.status !== 403 && error.status !== 503) return;
+    line = aiOff = error.message;
     aiLink = error.status === 403 ? "Open your AI profile" : "";
   }
   fill($("#models-line"), line, profileLink());
-  if (aiOff + aiLink !== before && state?.profile) {
-    renderPlanStatus();
-    $("#plan-status").className = "muted";
-  }
+  // Having an AI again answers a build that failed for want of one.
+  if (wasOff && !aiOff) buildFailure = null;
+  if (aiOff + aiLink !== before && state?.profile) renderPlanStatus();
 }
 
 // ---------- Start ----------
@@ -2052,9 +2074,10 @@ async function start() {
   });
   $("#dining-eaten-slots").addEventListener("change", renderDiningRemaining);
   $("#dining-form").addEventListener("input", renderDiningRemaining);
-  // Back from the AI profile, or after an outage, the page finds out without a reload.
+  // Back from the AI profile, or after an outage, the page finds out without a reload. Whose AI it
+  // is depends on the person only behind Access, which is also what gives a logout address.
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && aiOff && state?.profile) loadModels();
+    if (!document.hidden && logoutUrl && state?.profile) loadModels();
   });
   document.querySelectorAll(".day-switch [data-day]").forEach((b) =>
     b.addEventListener("click", () => {

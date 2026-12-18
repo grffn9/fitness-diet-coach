@@ -1,6 +1,8 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { BackendError } from "model-backends";
 import { accessSettings, AccessVerifier } from "./access.ts";
+import { AiError } from "./ai-errors.ts";
 import { AiProfiles, takeAiProfileSettings } from "./ai-profiles.ts";
 import { App, mealPlanLines, resolveDataDir, ROOT } from "./app.ts";
 import type { AccountStatus } from "./app.ts";
@@ -21,6 +23,15 @@ const USAGE = `Usage:
                                     build a plan now and print it (for cron or launchd)
   npm start -- status               list model accounts, whether each is linked, and usage
   npm start -- ask [--backend <id>] <prompt...>   test a prompt on your models`;
+
+/** An error in words. A model's also names the backend and the kind, never its provider's text. */
+function describe(error: unknown): string {
+  if (error instanceof BackendError) {
+    const failure = AiError.from(error);
+    return `${failure.message} (${failure.brief})`;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
 
 function percent(remaining: number): string {
   return `${Math.round(remaining * 100)}% left`;
@@ -210,12 +221,12 @@ async function main(argv: string[]): Promise<number> {
       }
       case "plan": {
         const auth = new AuthStore(dataDir);
-        // With AI profiles, each person is planned for on the AI the server would give them.
-        const settings = profileSettings ? accessSettings(process.env) : null;
+        // Each person is planned for on the AI the server would give them, and behind Access that
+        // depends on who they are.
+        const settings = accessSettings(process.env);
         const access = settings ? new AccessVerifier(settings) : undefined;
         const profiles = access && profileSettings ? new AiProfiles(profileSettings) : undefined;
-        const asker = (user: PublicUser) =>
-          profiles ? askerFor({ app, asker: app, access, profiles }, user) : app;
+        const asker = (user: PublicUser) => askerFor({ app, asker: app, access, profiles }, user);
         const targets: { label?: string; store: Store; profile: Profile; asker: Asker }[] = [];
         if (values.user) {
           const user = auth.findUser(values.user);
@@ -245,7 +256,8 @@ async function main(argv: string[]): Promise<number> {
               });
             }
           }
-          const legacyStore = auth.legacyStore();
+          // Nobody signs in to the single-user data behind Access, so nobody was given AI for it.
+          const legacyStore = access ? null : auth.legacyStore();
           if (legacyStore?.profile) {
             targets.push({
               label: users.length ? "legacy" : undefined,
@@ -266,9 +278,9 @@ async function main(argv: string[]): Promise<number> {
             result = await buildOrLoadPlan(target.asker, target.store, target.profile, values);
           } catch (error) {
             // One person's missing AI doesn't stop the plans of the rest.
-            if (!profiles) throw error;
+            if (!access) throw error;
             const who = target.label ? `${target.label}: ` : "";
-            console.error(who + (error instanceof Error ? error.message : String(error)));
+            console.error(who + describe(error));
             failed = true;
             continue;
           }
@@ -315,7 +327,7 @@ if (import.meta.main) {
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (error: unknown) => {
-      console.error(error instanceof Error ? error.message : error);
+      console.error(describe(error));
       process.exit(1);
     },
   );
