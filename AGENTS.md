@@ -37,6 +37,7 @@ A local exercise and diet coach: an exercise agent and a diet agent plan each da
 - TypeScript must stay erasable (no enums or parameter properties), because Node runs `src/` directly.
 - Reach models only through `model-backends`. A fix to an adapter, the CLI flags or usage reading belongs in that package, not here, so every app gets it.
 - Behind Cloudflare Access (`src/access.ts`), `createServer` verifies the token before it answers anything but the health check. Never add a route above that check.
+- A signed-in person's AI comes only from `askerFor()` in `src/server.ts`: their own keys, else the server's if `AI_ALLOWED_EMAILS` lists them. A profile that can't be read (`ProfileUnreachableError`) is an error they see, never "no AI", so it can't end up on the server's. Profile keys stay in memory.
 - Keep any server loopback-only, and API keys out of CLI and MCP child environments (`withoutSecrets`).
 - CLI backends run tool-free in the empty sandbox folder. The one exception is agent mode, `--folder` / `ask({ folder })`: only CLI backends run there, inside that folder, with tools on.
 - Never store prompt text in the usage database.

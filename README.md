@@ -92,7 +92,7 @@ docker build -t fitness-diet-coach .
 docker run -d --name fitness-diet-coach -p 4317:4317 -v coach_data:/data --env-file .env fitness-diet-coach
 ```
 
-The image has no model CLIs, so the container needs at least one API key from `.env`, and everyone who signs in shares it. Set `TZ` too: without it a container runs on UTC, so plan times and the day itself are off.
+The image has no model CLIs, so the container needs at least one API key from `.env`, and everyone who signs in shares it. (Behind Cloudflare Access you choose who does, and people can [bring their own](#ai-profiles).) Set `TZ` too: without it a container runs on UTC, so plan times and the day itself are off.
 
 A volume made before the container stopped running as root still belongs to root. Hand it over once:
 
@@ -111,13 +111,43 @@ On a server behind a Cloudflare tunnel, people can sign in once with [Cloudflare
 | `CF_ACCESS_AUD`         | The Access application's AUD tag                                        |
 | `ALLOWED_EMAILS`        | Who may use the app, separated by commas                                |
 
-Nobody can use the server's AI accounts until you say who. List them in `AI_ALLOWED_EMAILS`, separated by commas (`*` means everyone in `ALLOWED_EMAILS`), and restart. Everyone else can still sign in, fill in their profile and check in, but plans, menu advice and new shopping list days answer that the AI isn't switched on for them, and the nightly run skips them.
+Nobody can use the server's AI accounts until you say who. List them in `AI_ALLOWED_EMAILS`, separated by commas (`*` means everyone in `ALLOWED_EMAILS`), and restart. Everyone else can still sign in, fill in their profile and check in, but unless they [bring their own AI](#ai-profiles), plans, menu advice and new shopping list days answer that the AI isn't switched on for them, and the nightly run skips them.
 
 The app then checks the signed token Access adds to every request: its signature, issuer, audience and expiry, and that its email is on the list. Anything else gets a 403, except `GET /health`. An email gets its own account on its first visit. Creating accounts and signing in with a password are off, and **Sign out** ends the Access session. Taking an email off the list and restarting locks that person out and stops their nightly plans; their data stays in `APP_DATA_DIR`.
 
 Accounts made with a password don't carry over. To keep one's data, sign in through Access once, then copy its `users/<old id>/coach.json` over the new account's while the app is stopped. `auth.json` lists the ids.
 
 The sideloaded phone app can't sign in through Access, so on a phone open the address in the browser and choose "Add to Home Screen". The sideloaded app still works with a server that uses the app's own accounts.
+
+### AI profiles
+
+If you run several apps for the same people, you can host one small service where each person saves their own AI keys, and the coach uses the signed-in person's. It needs Cloudflare Access sign-in, because that is what proves an email. Without it, or without both of the first two settings, nothing changes.
+
+| Variable           | Value                                                                  |
+| ------------------ | ---------------------------------------------------------------------- |
+| `AI_PROFILE_URL`   | The service's address, such as `http://ai-profiles:8091`               |
+| `AI_PROFILE_TOKEN` | This app's token for it                                                |
+| `AI_PROFILE_PAGE`  | Optional: where people edit their profile, for a link on the dashboard |
+
+Who gets which AI:
+
+- **Keys in their profile:** their plans and menu advice run on those, whether or not `AI_ALLOWED_EMAILS` lists them, and the nightly run includes them. If a key fails, the next of their own is tried, never the server's.
+- **No keys there:** they get the server's AI if `AI_ALLOWED_EMAILS` lists them. Otherwise they're told to connect one.
+- **The service can't be reached:** the coach uses a copy up to 10 minutes old, then says the profile can't be reached, even to someone on the list. The nightly run tries again every minute.
+
+The coach can use a key for any provider in `config/connections.yaml` that takes one. Of those a profile can hold, that's Anthropic and Google Gemini in the shipped file. Each person's calls are counted in their own `users/<id>/usage.db`. The caps in `config/connections.yaml` protect your budget, so they don't apply to people's own keys; they can set a limit with their provider.
+
+Keys are kept in memory only and asked for again after a minute. `npm run plan` follows the same rules as the server.
+
+The service answers `POST <AI_PROFILE_URL>/v1/ai`, sent with `Authorization: Bearer <AI_PROFILE_TOKEN>` and the body `{"email": "person@example.com"}`, with status 200 and the keys, first choice first:
+
+```json
+{
+  "connections": [{ "provider": "anthropic", "env": "ANTHROPIC_API_KEY", "key": "sk-ant-..." }]
+}
+```
+
+An empty list means the person has none. Any other status, a redirect, or no answer within 3 seconds counts as not reachable. `provider` and `env` are the names in model-backends' `PROVIDER_CATALOG`.
 
 ### Mobile (PWA & Capacitor sideloading)
 
@@ -185,7 +215,7 @@ The "Going out to eat" card (also linked from Travel mode) takes a pasted menu o
 
 ### Your data
 
-Everything lives in `data/` (gitignored), or in the folder `APP_DATA_DIR` names: accounts in `auth.json`, and each account's profile, medical notes, plans, check-ins, shopping lists, trips and meals out in `users/<id>/coach.json`. No account can read another's. Nothing leaves your machine except the prompts sent to your own model accounts. The server answers only on 127.0.0.1 unless you set `HOST` (LAN or Docker), and every API request needs a signed-in session, or a verified Cloudflare Access token, either way. The history window (2–6 weeks, 3 by default) sets how far back the agents look.
+Everything lives in `data/` (gitignored), or in the folder `APP_DATA_DIR` names: accounts in `auth.json`, and each account's profile, medical notes, plans, check-ins, shopping lists, trips and meals out in `users/<id>/coach.json`. No account can read another's. Nothing leaves your machine except the prompts sent to your own model accounts, or to a person's own when they [bring their AI](#ai-profiles). The server answers only on 127.0.0.1 unless you set `HOST` (LAN or Docker), and every API request needs a signed-in session, or a verified Cloudflare Access token, either way. The history window (2–6 weeks, 3 by default) sets how far back the agents look.
 
 ## How a plan is built
 

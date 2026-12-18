@@ -66,6 +66,9 @@ test(".env.example and README.md document container environment variables and se
     "CF_ACCESS_AUD",
     "ALLOWED_EMAILS",
     "AI_ALLOWED_EMAILS",
+    "AI_PROFILE_URL",
+    "AI_PROFILE_TOKEN",
+    "AI_PROFILE_PAGE",
   ]) {
     assert.match(envExample, new RegExp(`^${name}=$`, "m"));
     assert.ok(compose.includes(`${name}: \${${name}:-}`), `docker-compose.yml should pass ${name}`);
