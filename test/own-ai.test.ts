@@ -5,7 +5,9 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, beforeEach, test } from "node:test";
+import type { TestContext } from "node:test";
 import { inspect, promisify } from "node:util";
 import vm from "node:vm";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -451,7 +453,7 @@ const FAILURES: [string, (said: string, google: boolean) => Response, RegExp][] 
   [
     "402",
     (said) => json(402, said, { "retry-after": "1200" }),
-    /^(Your .+ key has reached its limit or run out of credit|Your own AI)/,
+    /^Your .+ key has no credit left, .* or connect another AI in your AI profile\./,
   ],
   [
     "403",
@@ -486,24 +488,19 @@ const FAILURES: [string, (said: string, google: boolean) => Response, RegExp][] 
   ],
 ];
 
-test("a provider that quotes the key in an error can't get it to a reply, the log or the disk", async (t) => {
+/** Answers for both providers in place of the network, with the owner's keys set. */
+function fakeProviders(t: TestContext, reply: (key: string, google: boolean) => Response) {
   const realFetch = globalThis.fetch;
-  let fail = FAILURES[0]![1];
-  const used = new Set<string>();
   t.mock.method(globalThis, "fetch", (async (input, init) => {
     const { hostname } = new URL(input instanceof Request ? input.url : input);
     const google = hostname === "generativelanguage.googleapis.com";
     if (!google && hostname !== "api.anthropic.com") return realFetch(input, init);
     const headers = new Headers(init?.headers);
-    const key = headers.get("x-goog-api-key") ?? headers.get("authorization")!.split(" ")[1]!;
-    used.add(key);
-    return fail(`${SAID} ${key}`, google);
+    return reply(
+      headers.get("x-goog-api-key") ?? headers.get("authorization")!.split(" ")[1]!,
+      google,
+    );
   }) as typeof fetch);
-  // What the process itself prints is in the container's log as well.
-  const printed: string[] = [];
-  for (const level of ["log", "info", "warn", "error", "debug"] as const) {
-    t.mock.method(console, level, (...args: unknown[]) => printed.push(inspect(args)));
-  }
   // Without a key of their own in a call, the adapters read the server's from here.
   const owner = { ANTHROPIC_API_KEY: OWNER_KEY, GEMINI_API_KEY: geminiKey("owner") };
   const before = { ...process.env };
@@ -513,6 +510,21 @@ test("a provider that quotes the key in an error can't get it to a reply, the lo
     for (const name of Object.keys(owner)) delete process.env[name];
     Object.assign(process.env, before);
   });
+  return owner;
+}
+
+test("a provider that quotes the key in an error can't get it to a reply, the log or the disk", async (t) => {
+  let fail = FAILURES[0]![1];
+  const used = new Set<string>();
+  const owner = fakeProviders(t, (key, google) => {
+    used.add(key);
+    return fail(`${SAID} ${key}`, google);
+  });
+  // What the process itself prints is in the container's log as well.
+  const printed: string[] = [];
+  for (const level of ["log", "info", "warn", "error", "debug"] as const) {
+    t.mock.method(console, level, (...args: unknown[]) => printed.push(inspect(args)));
+  }
   const own = { ANTHROPIC_API_KEY: anthropicKey("bob"), GEMINI_API_KEY: geminiKey("bob") };
   const secrets = new RegExp([SAID, ...Object.values(owner), ...Object.values(own)].join("|"));
   const date = isoDate(new Date());
@@ -554,9 +566,14 @@ test("a provider that quotes the key in an error can't get it to a reply, the lo
       assert.doesNotMatch(replies.join("\n"), secrets, where);
       assert.doesNotMatch([...logs, ...printed].join("\n"), secrets, where);
       const backend = env === "GEMINI_API_KEY" ? "gemini-api-3.8-flash" : "claude-api-sonnet-5-5";
-      for (const line of logs.filter((m) => /^error|failed: /.test(m))) {
-        assert.match(line, new RegExp(`^(error|plan for \\S+ failed): ${backend}: [a-z_]+$`));
+      const failed = logs.filter((m) => /^error|failed: /.test(m));
+      const status = /^\d+/.exec(name);
+      for (const line of failed) {
+        // A pause answers without a call, so without a status.
+        const brief = `${backend}: [a-z_]+${status ? `( ${status[0]})?` : ""}`;
+        assert.match(line, new RegExp(`^(error|plan for \\S+ failed): ${brief}$`));
       }
+      if (status) assert.ok(failed.some((line) => line.endsWith(` ${status[0]}`)));
       const files = filesIn(dir);
       assert.equal(files.filter((f) => f.name === "usage.db").length, 2, where);
       for (const file of files) assert.doesNotMatch(file.text, secrets, `${where}: ${file.name}`);
@@ -564,27 +581,193 @@ test("a provider that quotes the key in an error can't get it to a reply, the lo
   }
 });
 
-test("text saved with a pause by an earlier version is cleared from the disk", async () => {
-  const first = await start();
+test("each failure gets a sentence that fits, and its status in the log", async (t) => {
+  const anthropic = (status: number, type: string, message: string, details?: object) =>
+    Response.json(
+      { type: "error", error: { type, message, details } },
+      { status, headers: { "x-should-retry": "false" } },
+    );
+  const cutOff = (type: string, message: string) =>
+    stream(`event: error\ndata: ${JSON.stringify({ type: "error", error: { type, message } })}`);
+  const google = (status: number, message: string) =>
+    Response.json({ error: { code: status, message } }, { status });
+  const [own, gemini] = ["Your Anthropic key", "Your Google Gemini key"];
+  const BILLING =
+    "has no credit left, has reached its spending limit or has a payment problem. Check the billing with the provider, or connect another AI in your AI profile.";
+  const NO_MODEL =
+    "can't use the coach's model. Check the key's access with the provider, or connect another AI in your AI profile.";
+  const PHOTO =
+    "The menu photo could not be read. It may be a corrupt image, too large or an unsupported type. Try another photo, or paste the menu text.";
+  const CAPPED = "You have reached your API usage limits: access resumes next month";
+  const cases: [string, () => Response, string, string | null][] = [
+    [
+      "402",
+      () => anthropic(402, "billing_error", "Payment failed"),
+      `${own} ${BILLING}`,
+      "no_credit 402",
+    ],
+    ["cut off", () => cutOff("billing_error", "Payment failed"), `${own} ${BILLING}`, "no_credit"],
+    [
+      "cut off, by its wording",
+      () => cutOff("invalid_request_error", "Your credit balance is too low"),
+      `${own} ${BILLING}`,
+      "no_credit",
+    ],
+    [
+      "spending cap",
+      () =>
+        anthropic(429, "rate_limit_error", CAPPED, { error_code: "enforced_spend_limit_reached" }),
+      `${own} ${BILLING} The coach tries it again in about 15 minutes.`,
+      "no_credit 429",
+    ],
+    [
+      "404",
+      () => anthropic(404, "not_found_error", "model: x"),
+      `${own} ${NO_MODEL}`,
+      "no_model 404",
+    ],
+    ["404", () => google(404, "models/x is not found"), `${gemini} ${NO_MODEL}`, "no_model 404"],
+    [
+      "an ordinary limit",
+      () =>
+        google(429, "You exceeded your current quota, please check your plan and billing details."),
+      `${gemini} has reached its limit or run out of credit. Try again in about 15 minutes, or connect another AI in your AI profile.`,
+      "rate_limit 429",
+    ],
+    ["a photo", () => google(400, "Provided image is not valid."), PHOTO, null],
+    ["a photo", () => google(400, "Unable to process input image. Please retry"), PHOTO, null],
+  ];
+  let reply = cases[0]![1];
+  let asked = 0;
+  fakeProviders(t, () => {
+    asked++;
+    return reply();
+  });
+  for (const [name, response, told, logged] of cases) {
+    reply = response;
+    const env = told.startsWith(own) ? "ANTHROPIC_API_KEY" : "GEMINI_API_KEY";
+    const backend = told.startsWith(own) ? "claude-api-sonnet-5-5" : "gemini-api-3.8-flash";
+    service.people.set(BOB, [
+      { env, key: env[0] === "A" ? anthropicKey("bob") : geminiKey("bob") },
+    ]);
+    const { as } = await start({ adapters: {} });
+    clock += MINUTE;
+    logs = [];
+    const menu = logged ? { menuText: "Grilled salmon" } : { menuImage: IMAGE };
+    const res = await as(BOB, "POST", "/api/dining", menu);
+    assert.equal(res.json.error, told, name);
+    assert.equal(res.status, logged ? 500 : 400, name);
+    assert.equal(res.json.inProfile, logged ? true : undefined, name);
+    const errors = () => logs.filter((line) => line.startsWith("error"));
+    assert.deepEqual(errors(), logged ? [`error: ${backend}: ${logged}`] : [], name);
+    if (!logged?.endsWith("429")) continue;
+    // While it's paused nothing is asked, and the person reads the same.
+    asked = 0;
+    const again = await as(BOB, "POST", "/api/dining", menu);
+    assert.equal(again.json.error, told, name);
+    assert.equal(asked, 0);
+    assert.equal(errors()[1], `error: ${backend}: ${logged.split(" ")[0]}`);
+  }
+
+  // On the server's own keys, whoever runs it is the one to look.
+  const { as } = await start({ adapters: {} });
+  for (const [response, told] of [
+    [
+      () => anthropic(401, "authentication_error", "invalid x-api-key"),
+      /"npm start -- ask hello"\.$/,
+    ],
+    [
+      () => anthropic(404, "not_found_error", "model: x"),
+      /check the model in config\/connections\.yaml\.$/,
+    ],
+  ] as const) {
+    reply = response;
+    const res = await as(ALICE, "POST", "/api/dining", { menuText: "Grilled salmon" });
+    assert.match(res.json.error, told);
+    assert.equal(res.json.inProfile, undefined);
+  }
+});
+
+/** A data folder in which an earlier version saved what a provider said, in everyone's usage.db. */
+async function withOldPauses() {
+  const { dir, idOf } = await start();
   const reason = `Limit reached: HTTP 429: ${SAID} ${OWNER_KEY} ${anthropicKey("bob")}`;
-  for (const folder of [[], ["users", first.idOf(BOB)]]) {
-    const ledger = new UsageLedger(path.join(first.dir, ...folder, "usage.db"));
-    ledger.setCooldown("claude-api", Date.now() + 60 * MINUTE, reason);
-    ledger.setCooldown("gemini-api", 1, reason);
-    ledger.setModelCooldown("claude-api-sonnet-5-5", Date.now() + 60 * MINUTE, reason);
+  const files = [[], ["users", idOf(ALICE)], ["users", idOf(BOB)]].map((folder) =>
+    path.join(dir, ...folder, "usage.db"),
+  );
+  for (const file of files) {
+    const ledger = new UsageLedger(file);
+    // The second leaves some of the first in the file.
+    for (const text of [reason.repeat(3), reason]) {
+      ledger.setCooldown("claude-api", Date.now() + 60 * MINUTE, text);
+      ledger.setCooldown("gone-from-the-config", 1, text);
+      ledger.setModelCooldown("claude-api-sonnet-5-5", Date.now() + 60 * MINUTE, text);
+    }
     ledger.close();
   }
-  const dbs = () => filesIn(first.dir).filter((f) => f.name === "usage.db");
-  assert.ok(dbs().every((db) => db.text.includes(SAID)));
+  const left = () => files.filter((file) => readFileSync(file, "latin1").includes(SAID));
+  assert.deepEqual(left(), files);
+  return { dir, files, left };
+}
 
+test("text saved with a pause by an earlier version is cleared as the coach starts", async () => {
+  const { dir, left } = await withOldPauses();
+  // Nobody has asked for anything, and neither of them has a key of their own.
+  const { plan } = await start({ dir, people: [] });
+  assert.deepEqual(left(), []);
   service.people.set(BOB, [{ env: "ANTHROPIC_API_KEY", key: anthropicKey("bob") }]);
-  const { plan } = await start({ dir: first.dir });
   for (const email of [ALICE, BOB]) {
     const planned = await plan(email);
     assert.equal(planned.status, 200, `nobody is held up by it: ${planned.text}`);
   }
-  assert.equal(dbs().length, 2);
-  for (const db of dbs()) assert.ok(!db.text.includes(SAID));
+});
+
+test("a usage.db that can't be written keeps its old pauses for later and stops nothing", async () => {
+  const { dir, files, left } = await withOldPauses();
+  const others = files.map((file) => {
+    const other = new DatabaseSync(file);
+    other.exec("BEGIN IMMEDIATE");
+    return other;
+  });
+  service.people.set(BOB, [{ env: "ANTHROPIC_API_KEY", key: anthropicKey("bob") }]);
+  const { as, plan } = await start({ dir, people: [] });
+  for (const url of ["/api/auth/session", "/api/models", "/api/dining"]) {
+    const res = await as(BOB, "GET", url);
+    assert.equal(res.status, 200, `${url}: ${res.text}`);
+  }
+  assert.deepEqual(left(), files);
+  for (const other of others) other.close();
+
+  // The next question finishes the job, text and all.
+  for (const email of [ALICE, BOB]) assert.equal((await plan(email)).status, 200);
+  assert.deepEqual(left(), [files[1]]);
+  await start({ dir, people: [] });
+  assert.deepEqual(left(), []);
+});
+
+test("clearing old pauses picks up where it was cut short", async (t) => {
+  const exec = DatabaseSync.prototype.exec;
+  for (const step of ["VACUUM", "DELETE", "COMMIT"]) {
+    const { dir, files, left } = await withOldPauses();
+    let cut = 0;
+    const mocked = t.mock.method(
+      DatabaseSync.prototype,
+      "exec",
+      function (this: DatabaseSync, sql: string) {
+        if (sql.includes(step)) {
+          cut++;
+          throw new Error("cut short");
+        }
+        exec.call(this, sql);
+      },
+    );
+    await start({ dir, people: [] });
+    mocked.mock.restore();
+    assert.ok(cut >= files.length, step);
+    assert.deepEqual(left(), files, step);
+    await start({ dir, people: [] });
+    assert.deepEqual(left(), [], step);
+  }
 });
 
 test("a pause goes with the key that hit its limit, and says when to try again", async () => {
@@ -787,7 +970,7 @@ test("`plan` on the command line doesn't print or store what a provider says", a
     });
     assert.equal(run.code, 1);
     assert.deepEqual(run.keys, new Set([OWNER_KEY]));
-    assert.match(run.stderr, /^alice@example\.com: A .+ \(b: [a-z_]+\)$/m);
+    assert.match(run.stderr, /^alice@example\.com: A .+ \(b: [a-z_]+ \d{3}\)$/m);
     for (const text of [run.stdout, run.stderr, ...filesIn(run.dir).map((f) => f.text)]) {
       assert.ok(!text.includes(OWNER_KEY) && !text.includes(SAID), `${status}: ${run.stderr}`);
     }
@@ -998,4 +1181,27 @@ test("the page checks whose AI it is on every return to the tab, and after a bui
   await page.build();
   assert.match(page.status.text, /^Couldn't build the plan: Your AI profile has no AI/);
   assert.match(page.models.text, NO_AI);
+});
+
+test("a build that fails for another reason stays on the page when there's an AI again", async () => {
+  const { as } = await start();
+  refused = ["gemini-api-3.8-flash"];
+  for (const before of ["no AI", "an outage"]) {
+    clock += 20 * MINUTE;
+    service.people.clear();
+    service.broken = before === "an outage" ? failing(503) : null;
+    const page = await openPage(as, BOB);
+    assert.match(page.status.text, before === "no AI" ? NO_AI : OUTAGE);
+
+    // Put right in another window, so this page learns of it from the build.
+    service.broken = null;
+    service.people.set(BOB, [{ env: "GEMINI_API_KEY", key: geminiKey("bob") }]);
+    clock += 20 * MINUTE;
+    await page.build();
+    assert.match(page.models.text, /^Your own AI: Google Gemini\./, before);
+    assert.match(page.status.text, /^Couldn't build the plan: Google Gemini refused your key\./);
+    assert.equal(page.status.link, PAGE);
+    await page.comeBack();
+    assert.match(page.status.text, /^Couldn't build the plan: Google Gemini refused your key\./);
+  }
 });

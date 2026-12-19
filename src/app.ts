@@ -1,3 +1,4 @@
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -23,6 +24,7 @@ import type {
   Backend,
   ChatMessage,
   Connections,
+  FailureKind,
   LimitUsage,
   LiveReader,
   LiveUsageSource,
@@ -30,7 +32,7 @@ import type {
   RunEvent,
 } from "model-backends";
 
-import { AiError, keyMark, pausedKey, pauseNote } from "./ai-errors.ts";
+import { AiError, keyMark, pausedKey, pauseNote, pauseWhy } from "./ai-errors.ts";
 import type { AiFailure, Why } from "./ai-errors.ts";
 import type { Meal, MealGuidance, MealPlan } from "./types.ts";
 
@@ -55,8 +57,8 @@ export interface AppOptions {
   connections?: Connections;
   /** Where the usage ledger lives. Defaults to APP_DATA_DIR, then data/. ":memory:" keeps none. */
   dataDir?: string;
-  /** The usage ledger to count in instead of the one in dataDir. */
-  ledger?: UsageLedger;
+  /** The usage ledger to count in instead of the one in dataDir, and the file it's in. */
+  usage?: { ledger: UsageLedger; file: string };
   /** Set when the connections are one person's own keys, so that errors tell them so. */
   own?: boolean;
   env?: Env;
@@ -105,7 +107,7 @@ export const TEXT_ONLY_REJECTION =
  * The model could read images, so this is a bad request, not a reason to ask for menu text.
  */
 export const INVALID_IMAGE =
-  /\bcorrupt(?:ed)?\b|\bmalformed\b|\btruncated\b|\bdamaged\b|\b(?:could ?n[o']t|cannot|can't|unable to|failed to) (?:decode|parse|process|load|open|read) (?:the |this |your )?(?:provided |uploaded )?image\b|\binvalid (?:base64|image (?:data|file|format|content|encoding))\b|\bimage (?:data |file )?(?:is )?(?:invalid|too large|exceeds)\b/i;
+  /\bcorrupt(?:ed)?\b|\bmalformed\b|\btruncated\b|\bdamaged\b|\b(?:could ?n[o']t|cannot|can't|unable to|failed to) (?:decode|parse|process|load|open|read) (?:the |this |your )?(?:provided |uploaded |input )?image\b|\binvalid (?:base64|image (?:data|file|format|content|encoding))\b|\bimage (?:data |file )?(?:is )?(?:invalid|not valid|too large|exceeds)\b/i;
 
 /**
  * True when a backend error means the model cannot take image attachments at all, so the user
@@ -134,27 +136,81 @@ export function backendAcceptsImages(backend: Backend): boolean {
 const KEY_REFUSED =
   /\bapi[ _-]?key (?:is )?(?:not valid|invalid|expired)\b|\bAPI_KEY_INVALID\b|\binvalid (?:x-)?api[ _-]?key\b/i;
 
-/** A 400 that is about money, which Anthropic sends where others send 402. */
+/**
+ * An error that is about money. Anthropic sends one as a 400, a 402 or, for a spending cap, a 429.
+ * https://platform.claude.com/docs/en/api/errors
+ */
 const NO_CREDIT =
-  /\bcredit balance is too low\b|\binsufficient (?:balance|credits?|funds|quota)\b|\bAPI usage limits?\b/i;
+  /\bcredit balance is too low\b|\binsufficient[ _](?:balance|credits?|funds|quota)\b|\bAPI usage limits?\b|\benforced_spend_limit_reached\b/i;
 
 /** A 400 that is about a prompt too long for the model. */
 const TOO_LONG = /\bcontext (?:length|window)\b|\bprompt is too long\b/i;
 
-/** What an adapter's error was about. This is the last place that reads a provider's text. */
-function whyOf(error: unknown, hasImages: boolean): Why {
-  const kind = error instanceof BackendError ? error.kind : "unavailable";
+/** The HTTP status an adapter puts first in an error: "HTTP 402: ..." or, for Anthropic, "402 ...". */
+const HTTP_STATUS = /^(?:HTTP )?([45]\d\d)\b/;
+
+/**
+ * What an adapter's error was about, and its HTTP status if it had one. This is the last place that
+ * reads a provider's text.
+ */
+function read(error: unknown, hasImages: boolean): { why: Why; httpStatus?: number } {
   const message = error instanceof Error ? error.message : "";
-  if (kind === "bad_request") {
-    if (KEY_REFUSED.test(message)) return "auth";
+  const status = Number(HTTP_STATUS.exec(message)?.[1]);
+  const why = whyOf(error instanceof BackendError ? error.kind : "unavailable", message, {
+    status,
+    hasImages,
+  });
+  return status ? { why, httpStatus: status } : { why };
+}
+
+function whyOf(
+  kind: FailureKind,
+  message: string,
+  { status, hasImages }: { status: number; hasImages: boolean },
+): Why {
+  if (status === 402 || /\bbilling_error\b/.test(message)) return "no_credit";
+  if (kind === "bad_request" && KEY_REFUSED.test(message)) return "auth";
+  if (kind === "bad_request" || kind === "unavailable" || kind === "rate_limit") {
     if (NO_CREDIT.test(message)) return "no_credit";
-    if (TOO_LONG.test(message)) return "too_long";
   }
+  if (kind === "bad_request" && TOO_LONG.test(message)) return "too_long";
   if (hasImages && (kind === "bad_request" || kind === "unavailable" || kind === "refused")) {
     if (isInvalidImageError(message)) return "bad_image";
     if (isTextOnlyRejection(message)) return "text_only";
   }
+  if (kind === "unavailable" && status === 404) return "no_model";
   return kind;
+}
+
+/**
+ * Removes the pauses in a usage.db whose reason isn't in the app's own words. An earlier version
+ * saved the provider's, which can quote a key. A limit that still stands is found again by the next
+ * call.
+ */
+function clearOldPauses(file: string): void {
+  if (!existsSync(file)) return;
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(file, { timeout: 1_000 });
+    db.function("is_old", (reason) => (pausedKey(String(reason)) === null ? 1 : 0));
+    const isTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
+    const tables: string[] = [];
+    for (const table of ["cooldowns", "model_cooldowns"]) {
+      if (!isTable.get(table)) continue;
+      if (db.prepare(`SELECT 1 FROM ${table} WHERE is_old(reason)`).get()) tables.push(table);
+    }
+    if (!tables.length) return;
+    // SQLite leaves deleted text in the file until it's rewritten or overwritten. The rewrite drops
+    // what earlier pauses left, and comes first, so that if it's cut short the rows are still there
+    // to start it again.
+    db.exec("VACUUM; PRAGMA secure_delete = ON; BEGIN IMMEDIATE");
+    for (const table of tables) db.exec(`DELETE FROM ${table} WHERE is_old(reason)`);
+    db.exec("COMMIT");
+  } catch {
+    // Busy, full, read-only or damaged. The pauses stay for next time, and nothing shows their text.
+  } finally {
+    db?.close();
+  }
 }
 
 /** Where an account's usage numbers come from, or why it has none. */
@@ -177,6 +233,7 @@ export class App {
   private readonly adapters: Record<string, Adapter>;
   private readonly dataDir: string;
   private readonly ledger: UsageLedger;
+  private readonly usageFile: string;
   private readonly own: boolean;
   /** The ledgers of people on their own AI, by user id. */
   private readonly ledgers = new Map<string, UsageLedger>();
@@ -196,47 +253,34 @@ export class App {
       );
     this.adapters = defaultAdapters(options.adapters);
     this.dataDir = options.dataDir ?? resolveDataDir(this.env);
-    this.ledger = options.ledger ?? this.openLedger();
+    this.usageFile = options.usage?.file ?? this.usageFileOf();
+    this.ledger = options.usage?.ledger ?? this.openLedger(this.usageFile);
+    if (!options.usage) this.clearPeoplesOldPauses();
     this.own = options.own ?? false;
     this.now = options.now ?? Date.now;
     this.live = new LiveUsage(options.readers ?? defaultReaders(), { now: this.now });
     this.hasCommand = options.hasCommand ?? ((command) => findCommand(command, this.env) !== null);
   }
 
-  private openLedger(...folder: string[]): UsageLedger {
-    if (this.dataDir === ":memory:") return new UsageLedger(":memory:");
-    const file = path.join(this.dataDir, ...folder, "usage.db");
-    const ledger = new UsageLedger(file);
-    this.clearOldPauses(ledger, file);
-    return ledger;
+  private usageFileOf(...folder: string[]): string {
+    if (this.dataDir === ":memory:") return this.dataDir;
+    return path.join(this.dataDir, ...folder, "usage.db");
   }
 
-  /**
-   * Removes pauses from before their reason was the app's own words, which can quote a provider's
-   * reply and so a key. A limit that still stands is found again by the next call.
-   */
-  private clearOldPauses(ledger: UsageLedger, file: string): void {
-    const isOld = (reason: string | null | undefined) =>
-      typeof reason === "string" && pausedKey(reason) === null;
-    // As of 1970, so that pauses that have ended count too: they stay in the file.
-    const accounts = [...this.connections.accounts.values()].filter((account) =>
-      isOld(ledger.headroom({ ...account, limits: [] }, 0).cooldownReason),
-    );
-    const models = this.connections.backends.filter((backend) =>
-      isOld(ledger.modelCooldown(backend.id, 0)?.reason),
-    );
-    if (!accounts.length && !models.length) return;
-    for (const account of accounts) ledger.clearCooldown(account.id);
-    ledger.clearModelCooldowns(models.map((backend) => backend.id));
-    // SQLite leaves deleted text in the file until it is rewritten.
-    const db = new DatabaseSync(file, { timeout: 5_000 });
+  private openLedger(file: string): UsageLedger {
+    clearOldPauses(file);
+    return new UsageLedger(file);
+  }
+
+  /** At the start, for everyone with a usage.db, because not all of them have a key to open it with. */
+  private clearPeoplesOldPauses(): void {
+    let ids: string[] = [];
     try {
-      db.exec("VACUUM");
+      ids = readdirSync(path.join(this.dataDir, "users"));
     } catch {
-      // Another process is busy with it. The pauses are gone, and SQLite reuses their space in time.
-    } finally {
-      db.close();
+      // Nobody has an account yet.
     }
+    for (const id of ids) clearOldPauses(this.usageFileOf("users", id));
   }
 
   /** The API key a backend's calls use, if any. */
@@ -262,9 +306,15 @@ export class App {
     for (const backend of backends) {
       const pause = this.pauseOf(backend);
       if (!pause) continue;
+      const mark = pausedKey(pause.reason);
+      if (mark === null) {
+        // An earlier version's, which the file was too busy to clear. Deleting only the row would
+        // leave its text in the file for good.
+        clearOldPauses(this.usageFile);
+        continue;
+      }
       const sharing = this.connections.backends.filter((b) => b.account === backend.account);
-      const marks = sharing.map((b) => keyMark(this.keyOf(b)));
-      if (marks.includes(pausedKey(pause.reason) ?? "")) continue;
+      if (sharing.some((b) => keyMark(this.keyOf(b)) === mark)) continue;
       this.ledger.clearCooldown(backend.account);
       this.ledger.clearModelCooldowns([backend.id]);
     }
@@ -276,13 +326,13 @@ export class App {
    */
   private quietAdapters(failures: AiFailure[]): Record<string, Adapter> {
     const quiet = (error: unknown, backend: Backend, hasImages: boolean) => {
-      const why = whyOf(error, hasImages);
+      const { why, httpStatus } = read(error, hasImages);
       const kind =
         why === "auth" ? why : error instanceof BackendError ? error.kind : "unavailable";
       const provider = this.connections.accounts.get(backend.account)?.label ?? backend.label;
-      failures.push({ kind, why, backend: backend.id, provider, own: this.own });
+      failures.push({ kind, why, backend: backend.id, provider, own: this.own, httpStatus });
       const retryAfterMs = error instanceof BackendError ? error.retryAfterMs : undefined;
-      return new BackendError(kind, pauseNote(keyMark(this.keyOf(backend))), retryAfterMs);
+      return new BackendError(kind, pauseNote(keyMark(this.keyOf(backend)), why), retryAfterMs);
     };
     const wrap = (adapter: Adapter): Adapter =>
       async function* (backend, input) {
@@ -307,19 +357,20 @@ export class App {
     // Pasting the menu's text gets past a limit only if a backend that reads no images is linked.
     const noImages = !last && hasImages ? new ImageBackendUnavailableError() : null;
     if (noImages && this.hasTextOnlyBackend()) return noImages;
-    if (!last || last.why === "rate_limit") {
+    if (!last || last.kind === "rate_limit") {
       const [first] = backends
         .flatMap((backend) => {
           const pause = this.pauseOf(backend);
-          return pause ? [{ backend, until: pause.until }] : [];
+          return pause ? [{ backend, ...pause }] : [];
         })
         .sort((a, b) => a.until - b.until);
       if (first) {
         const { id, label, account } = first.backend;
         return new AiError({
           kind: "rate_limit",
-          why: "rate_limit",
+          why: pauseWhy(first.reason),
           backend: id,
+          httpStatus: failures.find((failure) => failure.backend === id)?.httpStatus,
           provider: this.connections.accounts.get(account)?.label ?? label,
           own: this.own,
           retryAfterMs: first.until - this.now(),
@@ -357,15 +408,13 @@ export class App {
         accounts.set(id, { ...account, label: provider?.label ?? account.label, limits: [] });
       }
     }
-    let ledger = this.ledgers.get(userId);
-    if (!ledger) {
-      ledger = this.openLedger("users", userId);
-      this.ledgers.set(userId, ledger);
-    }
+    const file = this.usageFileOf("users", userId);
+    const ledger = this.ledgers.get(userId) ?? this.openLedger(file);
+    this.ledgers.set(userId, ledger);
     return new App({
       connections: { accounts, backends },
       dataDir: this.dataDir,
-      ledger,
+      usage: { ledger, file },
       own: true,
       env: this.env,
       adapters: this.adapters,
@@ -445,9 +494,14 @@ export class App {
         },
       })) {
         const failure = failures.at(-1);
-        yield event.type === "fallback" && failure
-          ? { ...event, reason: new AiError(failure).message }
-          : event;
+        if (event.type === "fallback" && failure) {
+          yield { ...event, reason: new AiError(failure).message };
+        } else if (event.type === "skip" && event.reason.startsWith("Limit reached: ")) {
+          // Can be an earlier version's pause, with the provider's text.
+          yield { ...event, reason: "Paused after a limit" };
+        } else {
+          yield event;
+        }
       }
     } catch (error) {
       if (!(error instanceof BackendError)) throw error;

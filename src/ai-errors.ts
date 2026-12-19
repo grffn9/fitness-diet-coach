@@ -3,7 +3,8 @@ import { BackendError } from "model-backends";
 import type { FailureKind } from "model-backends";
 
 /** What went wrong with a model, in more detail than model-backends' kinds where a person needs it. */
-export type Why = FailureKind | "no_credit" | "too_long" | "text_only" | "bad_image" | "not_ready";
+export type Why =
+  FailureKind | "no_credit" | "no_model" | "too_long" | "text_only" | "bad_image" | "not_ready";
 
 export interface AiFailure {
   kind: FailureKind;
@@ -14,6 +15,8 @@ export interface AiFailure {
   provider: string;
   /** True on the person's own key, which only they can fix. */
   own: boolean;
+  /** The status the provider answered with, for the log. */
+  httpStatus?: number;
   /** How long until a limit is over, when that's known. */
   retryAfterMs?: number;
 }
@@ -36,11 +39,18 @@ function sentence({ why, provider, own, retryAfterMs }: AiFailure): string {
     case "auth":
       return own
         ? `${provider} refused your key. Check it in your AI profile, or connect another AI there.`
-        : `${provider} refused this server's key or sign-in. Whoever runs the server can check it with "npm start -- status".`;
+        : `${provider} refused this server's key or sign-in. Whoever runs the server can check it with "npm start -- ask hello".`;
     case "rate_limit":
       return `${key} has reached its limit or run out of credit. Try again ${waitText(retryAfterMs)}${another}.`;
-    case "no_credit":
-      return `${key} has no credit left or has reached its spending limit. Top it up with the provider${another}.`;
+    case "no_credit": {
+      const again =
+        retryAfterMs === undefined ? "" : ` The coach tries it again ${waitText(retryAfterMs)}.`;
+      return `${key} has no credit left, has reached its spending limit or has a payment problem. Check the billing with the provider${another}.${again}`;
+    }
+    case "no_model":
+      return own
+        ? `${key} can't use the coach's model. Check the key's access with the provider${another}.`
+        : `${provider} doesn't offer the coach's model to this server's key. Whoever runs the server can check the model in config/connections.yaml.`;
     case "unavailable":
     case "timeout":
       return `${who} isn't answering right now. Try again in a few minutes.`;
@@ -67,7 +77,7 @@ function sentence({ why, provider, own, retryAfterMs }: AiFailure): string {
 export class AiError extends BackendError {
   readonly why: Why;
   readonly own: boolean;
-  /** All that the log may say about it: which backend, and what kind of failure. */
+  /** All that the log may say about it: which backend, what kind of failure and the HTTP status. */
   readonly brief: string;
 
   constructor(failure: AiFailure) {
@@ -76,6 +86,7 @@ export class AiError extends BackendError {
     this.why = failure.why;
     this.own = failure.own;
     this.brief = `${failure.backend}: ${failure.why}`;
+    if (failure.httpStatus) this.brief += ` ${failure.httpStatus}`;
   }
 
   /** The same for any BackendError, so one that didn't come through App can't show its text. */
@@ -93,7 +104,7 @@ export class AiError extends BackendError {
 
   /** Whether the person can put it right in their AI profile. */
   get inProfile(): boolean {
-    return this.own && ["auth", "rate_limit", "no_credit"].includes(this.why);
+    return this.own && ["auth", "rate_limit", "no_credit", "no_model"].includes(this.why);
   }
 }
 
@@ -108,8 +119,15 @@ export function keyMark(key: string | undefined): string {
   return key ? createHash("sha256").update(key).digest("hex").slice(0, 16) : "none";
 }
 
+const NO_CREDIT_NOTE = "no credit, ";
+
 /** What the usage database keeps as the reason for a pause: whose it is, by the key's mark. */
-export const pauseNote = (mark: string) => `paused for key ${mark}`;
+export const pauseNote = (mark: string, why: Why) =>
+  `${why === "no_credit" ? NO_CREDIT_NOTE : ""}paused for key ${mark}`;
+
+/** What a saved pause is about. */
+export const pauseWhy = (reason: string): Why =>
+  reason.includes(NO_CREDIT_NOTE) ? "no_credit" : "rate_limit";
 
 /** The mark in a saved pause, or null for one from before pauses had any. */
 export function pausedKey(reason: string): string | null {
