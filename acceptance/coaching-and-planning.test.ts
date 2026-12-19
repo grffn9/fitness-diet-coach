@@ -248,7 +248,11 @@ describe("Coaching, planning, shopping list, variety, and readiness", () => {
     );
     assert.equal(initialState.status, 200);
 
-    const today = new Date().toISOString().slice(0, 10);
+    // The coach goes by the local date. In the evening west of UTC, the UTC date is tomorrow's.
+    const now = new Date();
+    const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+      .map((part) => String(part).padStart(2, "0"))
+      .join("-");
     const checkInRes = await user.json("POST", "/api/checkin", {
       date: today,
       sleepHours: 5.5,
