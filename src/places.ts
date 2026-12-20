@@ -8,8 +8,25 @@ import {
   type Stay,
 } from "./types.ts";
 
-/** The longest date range one stay can cover. */
+/** The longest date range one stay with an end can cover. */
 export const MAX_STAY_DAYS = 366;
+
+/** Later than any real date, so an open-ended stay compares as running on forever. */
+const OPEN_END = "9999-12-31";
+
+/** The last day a stay covers; an open-ended stay has none. */
+const lastDay = (stay: Stay): string => stay.to ?? OPEN_END;
+
+/** The stay with `to` as its last day, or open-ended when `to` is the open end. */
+function endingOn(stay: Stay, to: string): Stay {
+  const { placeId, from } = stay;
+  return to === OPEN_END ? { placeId, from } : { placeId, from, to };
+}
+
+/** The stays that cover `today` or a later day. */
+export function currentStays(stays: Stay[], today: string): Stay[] {
+  return stays.filter((stay) => lastDay(stay) >= today);
+}
 
 /** Every place on the profile, the main one first, by id and name. */
 export function placeList(profile: Profile): PlanPlace[] {
@@ -31,7 +48,7 @@ export function planPlace(profile: Profile, placeId: string): PlanPlace {
  */
 export function placeIdOn(profile: Profile, stays: Stay[], date: string): string {
   const known = new Set(profile.otherPlaces.map((place) => place.id));
-  const stay = stays.find((s) => s.from <= date && date <= s.to && known.has(s.placeId));
+  const stay = stays.find((s) => s.from <= date && date <= lastDay(s) && known.has(s.placeId));
   return stay?.placeId ?? MAIN_PLACE_ID;
 }
 
@@ -53,17 +70,21 @@ export function atPlace(profile: Profile, placeId: string): Profile {
 }
 
 /**
- * The stays after putting the user at `stay.placeId` from `stay.from` to `stay.to`. Earlier stays
- * lose the days the new one covers (a range is split when needed), so stays never overlap. The main
- * place is never stored: it is wherever no stay is. Touching ranges at one place are joined, and
- * ranges that ended before `today` are dropped.
+ * The stays after putting the user at `stay.placeId` from `stay.from` to `stay.to`, or from
+ * `stay.from` on when it has no `to`. Earlier stays lose the days the new one covers (a range is
+ * split when needed), so stays never overlap. An open-ended stay that a later range at another place
+ * starts inside ends the day before that range, rather than going on after it. The main place is
+ * never stored: it is wherever no stay is. Touching ranges at one place are joined, and ranges that
+ * ended before `today` are dropped.
  */
 export function withStay(stays: Stay[], stay: Stay, today: string): Stay[] {
+  const end = lastDay(stay);
   const kept = stays.flatMap((s) => {
-    if (s.to < stay.from || s.from > stay.to) return [s];
+    if (lastDay(s) < stay.from || s.from > end) return [s];
     const parts: Stay[] = [];
-    if (s.from < stay.from) parts.push({ ...s, to: addDays(stay.from, -1) });
-    if (s.to > stay.to) parts.push({ ...s, from: addDays(stay.to, 1) });
+    if (s.from < stay.from) parts.push(endingOn(s, addDays(stay.from, -1)));
+    const ended = s.to === undefined && s.from < stay.from && s.placeId !== stay.placeId;
+    if (lastDay(s) > end && !ended) parts.push({ ...s, from: addDays(end, 1) });
     return parts;
   });
   if (stay.placeId !== MAIN_PLACE_ID) kept.push(stay);
@@ -71,27 +92,43 @@ export function withStay(stays: Stay[], stay: Stay, today: string): Stay[] {
   const joined: Stay[] = [];
   for (const s of kept) {
     const last = joined.at(-1);
-    if (last && last.placeId === s.placeId && addDays(last.to, 1) >= s.from) {
-      if (s.to > last.to) last.to = s.to;
+    if (last && last.placeId === s.placeId && lastDay(last) >= addDays(s.from, -1)) {
+      joined[joined.length - 1] = endingOn(
+        last,
+        lastDay(s) > lastDay(last) ? lastDay(s) : lastDay(last),
+      );
     } else {
-      joined.push({ ...s });
+      joined.push(endingOn(s, lastDay(s)));
     }
   }
-  return joined.filter((s) => s.to >= today);
+  return currentStays(joined, today);
 }
 
-/** Checks the where-are-you form: one of the profile's places, from a date to a date. */
+/**
+ * Checks the where-are-you form: one of the profile's places, from a date to a date. With
+ * `open: true` and no `to`, the range has no end; with neither, it is the one day `from`.
+ */
 export function parseStay(input: unknown, profile: Profile, today: string): Stay {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new ValidationError(["Location dates must be an object"]);
   }
-  const r = new Reader(input as Record<string, unknown>);
+  const fields = input as Record<string, unknown>;
+  const r = new Reader(fields);
   const placeId = r.text("placeId", 64);
   if (!placeList(profile).some((place) => place.id === placeId)) {
     r.problems.push("Pick one of your locations");
   }
+  const open = fields.open ?? false;
+  if (typeof open !== "boolean") r.problems.push("open must be true or false");
   const from = r.text("from", 10);
-  const to = r.text("to", 10) || from;
+  const until = r.text("to", 10);
+  if (open === true) {
+    if (until) r.problems.push("Leave Until empty for a range with no end");
+    else if (!isCalendarDate(from)) r.problems.push("From must be a date (YYYY-MM-DD)");
+    if (r.problems.length) throw new ValidationError(r.problems);
+    return { placeId, from };
+  }
+  const to = until || from;
   if (!isCalendarDate(from)) r.problems.push("From must be a date (YYYY-MM-DD)");
   else if (!isCalendarDate(to)) r.problems.push("Until must be a date (YYYY-MM-DD)");
   else if (to < from) r.problems.push("Until must be on or after From");
