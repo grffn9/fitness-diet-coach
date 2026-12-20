@@ -254,7 +254,7 @@ function show(view) {
   document.querySelectorAll("nav [data-view]").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === view);
   });
-  window.scrollTo(0, 0);
+  window.scrollTo({ top: 0, behavior: "instant" });
 }
 
 // ---------- Auth ----------
@@ -574,7 +574,7 @@ async function saveProfile(event) {
         : error.message,
     );
     errors.hidden = false;
-    errors.scrollIntoView({ behavior: "smooth", block: "center" });
+    errors.scrollIntoView({ block: "center" });
   } finally {
     button.disabled = false;
   }
@@ -604,6 +604,7 @@ function renderDashboard() {
 
   renderPlanStatus();
   $("#build-plan").textContent = plan ? "Rebuild" : "Build plan";
+  $("#build-plan").className = plan ? "" : "primary";
   $("#build-plan").disabled = Boolean(state.planning?.includes(dayDate()));
 
   renderTravel();
@@ -750,9 +751,13 @@ function renderWorkout(plan) {
                     h("strong", {}, e.name),
                     e.notes ? h("div", { class: "muted small" }, e.notes) : null,
                   ),
-                  h("td", {}, `${e.sets} × ${e.reps}`),
-                  h("td", {}, e.intensity),
-                  h("td", {}, e.rest),
+                  h(
+                    "td",
+                    { class: String(e.reps).length <= 8 ? "load short" : "load" },
+                    `${e.sets} × ${e.reps}`,
+                  ),
+                  h("td", { class: "quiet" }, e.intensity),
+                  h("td", { class: "quiet" }, e.rest),
                 ),
               ),
             ),
@@ -779,7 +784,7 @@ function macroBar(name, value, target, unit) {
       "div",
       { class: "macro-top" },
       h("span", {}, name),
-      h("span", {}, `${value} / ${target} ${unit}`),
+      h("span", {}, h("strong", {}, value), ` / ${target} ${unit}`),
     ),
     h("div", { class: "bar" }, fill),
   );
@@ -1763,7 +1768,7 @@ function openDiningFromTravel(event) {
     box.dataset.userTouched = "1";
     syncDiningTripBanner();
   }
-  $("#dining-card").scrollIntoView({ behavior: "smooth", block: "start" });
+  $("#dining-card").scrollIntoView({ block: "start" });
   $("#dining-menu-text").focus();
 }
 

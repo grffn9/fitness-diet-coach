@@ -320,6 +320,7 @@ test("Capacitor config, native projects, and web bundle sync script are valid", 
     "icon.svg",
     "icon-192.png",
     "icon-512.png",
+    "fonts/archivo-latin.woff2",
   ]) {
     assert.ok(
       existsSync(path.join(ROOT, "android", "app", "src", "main", "assets", "public", asset)),

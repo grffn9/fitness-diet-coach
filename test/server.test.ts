@@ -47,6 +47,25 @@ test("serves the page with a strict CSP", async () => {
   assert.match(await res.text(), /Set up your profile/);
 });
 
+test("serves the page's font from the app itself, with its licence in the repo", async () => {
+  const page = await fetch(`${base}/`);
+  assert.match(page.headers.get("content-security-policy") ?? "", /font-src 'self'(;|$)/);
+  assert.equal(page.headers.get("cache-control"), "no-cache");
+  const css = await (await fetch(`${base}/styles.css`)).text();
+  const url = css.match(/url\("([^"]+\.woff2)"\)/)?.[1];
+  assert.ok(url, "styles.css names no font file");
+  assert.ok((await page.text()).includes(`href="${url}"`), "index.html preloads another font");
+  const font = await fetch(base + url);
+  assert.equal(font.status, 200);
+  assert.equal(font.headers.get("content-type"), "font/woff2");
+  assert.match(font.headers.get("cache-control") ?? "", /immutable/);
+  assert.equal(Buffer.from(await font.arrayBuffer()).toString("latin1", 0, 4), "wOF2");
+  assert.match(
+    readFileSync(path.join(ROOT, "public", "fonts", "OFL.txt"), "utf8"),
+    /SIL Open Font License/i,
+  );
+});
+
 test("profile, check-in and plan round trip", async () => {
   let state = await (await fetch(`${base}/api/state`)).json();
   assert.equal(state.profile, null);

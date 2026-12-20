@@ -46,6 +46,7 @@ const STATIC_FILES: Record<string, [string, string]> = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/app.js": ["app.js", "text/javascript; charset=utf-8"],
   "/styles.css": ["styles.css", "text/css; charset=utf-8"],
+  "/fonts/archivo-latin.woff2": ["fonts/archivo-latin.woff2", "font/woff2"],
   "/manifest.webmanifest": ["manifest.webmanifest", "application/manifest+json; charset=utf-8"],
   "/icon.svg": ["icon.svg", "image/svg+xml"],
   "/icon-192.png": ["icon-192.png", "image/png"],
@@ -53,7 +54,7 @@ const STATIC_FILES: Record<string, [string, string]> = {
 };
 const SECURITY_HEADERS = {
   "content-security-policy":
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; manifest-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
 };
@@ -576,7 +577,9 @@ export function createServer(deps: ServerDeps): http.Server {
         const body = await readFile(path.join(deps.publicDir, asset[0]));
         res.writeHead(200, {
           "content-type": asset[1],
-          "cache-control": "no-cache",
+          // The font never changes under its name, and it's the one large file.
+          "cache-control":
+            asset[1] === "font/woff2" ? "private, max-age=31536000, immutable" : "no-cache",
           ...SECURITY_HEADERS,
           ...cors,
         });
