@@ -20,6 +20,17 @@ export interface AiProfileSettings {
   page: string | null;
 }
 
+/**
+ * The owner's own Claude, ChatGPT and Antigravity plans, which the server's ai-plans service runs.
+ * The profile service hands it out only for the server's owner, as a token that works for a few
+ * hours, and the `plans` backend in config/connections.yaml uses it as its key.
+ */
+export const PLANS_PROVIDER = {
+  id: "plans",
+  env: "AI_PLANS_KEY",
+  pattern: /^plans\.[A-Za-z0-9_-]{10,700}\.[0-9a-f]{64}$/,
+} as const;
+
 /** One provider's API key, under the variable that backends name in apiKeyEnv. */
 export interface ProfileKey {
   env: string;
@@ -63,7 +74,9 @@ function parseKeys(reply: unknown): ProfileKey[] {
   const keys = new Map<string, ProfileKey>();
   for (const entry of entries as unknown[]) {
     const { provider, env, key } = (entry ?? {}) as Record<string, unknown>;
-    const known = PROVIDER_CATALOG.find((p) => p.id === provider && p.env === env);
+    const known =
+      PROVIDER_CATALOG.find((p) => p.id === provider && p.env === env) ??
+      (provider === PLANS_PROVIDER.id && env === PLANS_PROVIDER.env ? PLANS_PROVIDER : undefined);
     if (!known || typeof key !== "string" || !known.pattern.test(key)) continue;
     if (!keys.has(known.env)) keys.set(known.env, { env: known.env, key });
   }

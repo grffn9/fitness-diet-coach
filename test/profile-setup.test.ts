@@ -267,6 +267,53 @@ test("the page has the controls the paged profile needs", () => {
   assert.ok(LEGENDS.length >= 5, "the form should have a fieldset per section");
 });
 
+test("diet questions are split over three shorter pages", () => {
+  const pages = new Map(
+    [...formHtml.matchAll(/<fieldset>\s*<legend>([\s\S]*?)<\/legend>([\s\S]*?)<\/fieldset>/g)].map(
+      (m) => [
+        m[1]!.replace(/&amp;/g, "&").trim(),
+        [...m[2]!.matchAll(/\bname="([^"]+)"/g)].map((n) => n[1]),
+      ],
+    ),
+  );
+  assert.ok(!LEGENDS.includes("Diet, budget & drinking"), "the long page is gone");
+  const want: Record<string, string[]> = {
+    "Diet and meals": [
+      "dietStyle",
+      "mealsPerDayAuto",
+      "mealsPerDay",
+      "cookingMinutesAuto",
+      "cookingMinutes",
+      "eatingMinutesAuto",
+      "eatingMinutes",
+      "dietNotes",
+    ],
+    "Allergies and foods": ["allergies", "dislikes", "favoriteMeals"],
+    "Budget and drinking": [
+      "foodBudgetAmount",
+      "foodBudgetPeriod",
+      "foodBudgetNotes",
+      "drinkingLevel",
+      "drinksPerWeek",
+      "drinkingNotes",
+    ],
+  };
+  for (const [legend, names] of Object.entries(want)) {
+    assert.deepEqual(pages.get(legend), names, legend);
+  }
+  // The constraint chips are drawn into this page's #constraints box.
+  assert.match(
+    formHtml,
+    /<legend>Allergies and foods<\/legend>\s*<div class="field">\s*<span class="label">Constraints<\/span>\s*<div class="chips" id="constraints">/,
+  );
+  const order = Object.keys(want).map((legend) => LEGENDS.indexOf(legend));
+  assert.deepEqual(
+    order,
+    [order[0], order[0]! + 1, order[0]! + 2],
+    "the three pages follow each other",
+  );
+});
+
 test("setup asks one section per page, saves each page as a draft and finishes on the last", async () => {
   const store = new Store(mkdtempSync(path.join(dir, "setup-ui-")));
   const { base, close } = await startServer(store);

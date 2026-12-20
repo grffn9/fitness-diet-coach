@@ -5,11 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import vm from "node:vm";
-import { ROOT } from "../src/app.ts";
+import { mealGuidanceLines, ROOT } from "../src/app.ts";
 import { Planner } from "../src/planner.ts";
 import { createServer } from "../src/server.ts";
 import { Store } from "../src/store.ts";
-import type { Profile } from "../src/types.ts";
+import type { MealGuidance, Profile } from "../src/types.ts";
 import { profile, scriptedAsker, WORKOUT } from "./helpers.ts";
 
 // A small DOM for the profile controls, with defaults taken from the shipped HTML.
@@ -24,6 +24,7 @@ class Element {
   }
   checked = false;
   disabled = false;
+  className = "";
   textContent = "";
   hidden = false;
   style: { display?: string } = {};
@@ -515,4 +516,60 @@ test("each coach-decides box saves 'auto' and greys out its number", async () =>
     );
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("the dashboard's Budget & time panel marks only a real limit as over", () => {
+  const { context } = profileClient("");
+  const base: MealGuidance = {
+    dailyBudget: 12,
+    budgetNote: "84 weekly ÷ 7",
+    cookingMinutes: 45,
+    eatingMinutes: 20,
+    maxDrinks: 1,
+    drinkingNote: "Up to one on a rest day.",
+    estimatedCost: 11.5,
+    totalPrepMinutes: 40,
+    drinks: 0,
+  };
+  const text = (el: Element): string => el.textContent + el.childNodes.map(text).join("");
+  /** Renders the panel through the real public/app.js code. */
+  const panel = (g: MealGuidance) => {
+    const el = vm.runInContext(`mealGuidance(${JSON.stringify(g)})`, context) as Element;
+    const [eyebrow, items] = el.childNodes;
+    assert.equal(text(eyebrow!), "Budget & time");
+    const lines = items!.childNodes.map(text);
+    // Same wording as the text plan, which puts cooking and eating on one line.
+    assert.deepEqual(
+      lines,
+      mealGuidanceLines(g).flatMap((line) => line.split(" · ")),
+    );
+    return { over: el.className.split(" ").includes("over"), lines };
+  };
+
+  // Numeric limits: over only once the plan passes one of them.
+  const within = panel(base);
+  assert.equal(within.over, false);
+  assert.ok(within.lines.includes("Cooking: 40 of 45 min today"));
+  assert.ok(within.lines.includes("Eating: up to 20 min a meal"));
+  assert.equal(panel({ ...base, totalPrepMinutes: 45 }).over, false, "cooking at the limit");
+  assert.equal(panel({ ...base, totalPrepMinutes: 46 }).over, true, "cooking over the limit");
+  assert.equal(panel({ ...base, estimatedCost: 12.5 }).over, false, "budget within 5%");
+  assert.equal(panel({ ...base, estimatedCost: 12.7 }).over, true, "budget more than 5% over");
+  assert.equal(panel({ ...base, drinks: 2 }).over, true, "drinks over the limit");
+
+  // Cooking and eating left to the coach: no limit, so never over, however long the meals take.
+  const coach = { ...base, cookingMinutes: null, eatingMinutes: null, totalPrepMinutes: 240 };
+  const open = panel(coach);
+  assert.equal(open.over, false);
+  assert.ok(open.lines.includes("Cooking: 240 min today, left to the coach"));
+  assert.ok(open.lines.includes("Eating: left to the coach"));
+  // No budget set is no limit either.
+  assert.equal(
+    panel({ ...coach, dailyBudget: null, budgetNote: "", estimatedCost: 500 }).over,
+    false,
+    "no budget set",
+  );
+  // A null limit doesn't hide a real one that is exceeded.
+  assert.equal(panel({ ...coach, estimatedCost: 20 }).over, true, "budget still counts");
+  assert.equal(panel({ ...coach, drinks: 3 }).over, true, "drinks still count");
 });

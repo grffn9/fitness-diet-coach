@@ -200,6 +200,16 @@ export class Store {
     return null;
   }
 
+  /**
+   * The trip a plan for `date` uses, checked on `today`. The trip is ended or kept by `today`
+   * as in `activeTrip`, so building ahead never ends it early; a date after its last day is
+   * planned at home even while the trip is still on.
+   */
+  tripOn(date: string, today: string): Trip | null {
+    const trip = this.activeTrip(today);
+    return trip && !tripIsOver(trip, date) ? trip : null;
+  }
+
   /** Ended trips, oldest first. */
   get pastTrips(): Trip[] {
     return this.data.pastTrips;
