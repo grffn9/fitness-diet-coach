@@ -1159,7 +1159,8 @@ ol.recipe-steps li + li {
   font-stretch: var(--condensed);
   font-variant-numeric: tabular-nums;
 }
-.shopping .error {
+.shopping .error,
+.shopping .muted {
   display: block;
   padding-bottom: var(--space-2);
 }

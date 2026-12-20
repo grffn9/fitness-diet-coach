@@ -82,7 +82,10 @@ export const MAIN_PLACE_ID = "main";
 /** What the main place is called until the user names it. */
 export const MAIN_PLACE_LABEL = "Main location";
 
-/** Another place the user trains, such as their parents' house, with the equipment there. */
+/**
+ * Another place the user trains, such as their parents' house, with the equipment there and,
+ * optionally, its own kitchen and food.
+ */
 export interface TrainingPlace {
   id: string;
   name: string;
@@ -90,6 +93,10 @@ export interface TrainingPlace {
   equipment: Equipment;
   homeEquipment: string;
   gymEquipment: string;
+  /** The daily cooking limit there, in minutes. Absent: the main location's. */
+  cookingMinutes?: number;
+  /** Where most food comes from there, as in Travel mode. Absent: as at the main location. */
+  foodSource?: FoodSource;
 }
 
 /**
@@ -386,6 +393,8 @@ export interface ShoppingItem {
   /** Dietary rules this ingredient may break, from the app's own check. Empty when none. */
   flags: string[];
   checked: boolean;
+  /** The locations whose meals use it, set only when the list spans more than one location. */
+  places?: string[];
 }
 
 /** A user's aggregated shopping list for a run of days, with the ticks they have made. */
@@ -406,6 +415,13 @@ export interface ShoppingList {
   withinBudget: boolean | null;
   /** Budget and dietary problems found, from the app's check. */
   warnings: string[];
+  /** The location of each planned day, in order of first day. Absent on lists made before. */
+  places?: { name: string; dates: string[] }[];
+  /**
+   * Whether the list is split by location: it notes each item's locations when the days span
+   * more than one, or says it isn't split. Empty for someone with one location.
+   */
+  placeNote?: string;
 }
 
 /** Where most of a trip's food comes from. Sets how much cooking the meal plan may ask for. */

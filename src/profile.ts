@@ -8,6 +8,7 @@ import {
   DRINKING_LEVELS,
   EQUIPMENT,
   EXTERNAL_WORKOUT_INTENSITIES,
+  FOOD_SOURCES,
   GOALS,
   MAIN_PLACE_ID,
   MAIN_PLACE_LABEL,
@@ -421,6 +422,13 @@ function parseOtherPlaces(raw: unknown, mainName: string, problems: string[]): T
       homeEquipment: row.text("homeEquipment", 2000),
       gymEquipment: row.text("gymEquipment", 2000),
     };
+    // Food settings are optional: left out, the place eats as the main location does.
+    const cooking = row.optionalNumber("cookingMinutes", "Cooking time", 5, 240);
+    if (cooking !== null) place.cookingMinutes = cooking;
+    const food = (entry as Input).foodSource;
+    if (food !== undefined && food !== null && food !== "") {
+      place.foodSource = row.choice("foodSource", "Food source", FOOD_SOURCES);
+    }
     problems.push(...row.problems.map((problem) => `${name || label}: ${problem}`));
     return [place];
   });

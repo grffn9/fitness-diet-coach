@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Reader, ValidationError } from "./profile.ts";
 import { addDays } from "./training.ts";
 import {
+  type CoachDecides,
   EQUIPMENT,
   FOOD_SOURCES,
   type FoodSource,
@@ -96,6 +97,19 @@ export function parseTrip(input: unknown, today: string, now = new Date()): Trip
   return trip;
 }
 
+/**
+ * The daily cooking limit with a food source: the source's most, or the given limit when that is
+ * lower. A limit left to the coach ("auto") is still capped by what the source allows.
+ */
+export function cookingWithin(
+  cookingMinutes: number | CoachDecides,
+  source: FoodSource,
+): number | CoachDecides {
+  const most = FOOD_SOURCE_INFO[source].maxCookingMinutes;
+  if (most === null) return cookingMinutes;
+  return typeof cookingMinutes === "number" ? Math.min(cookingMinutes, most) : most;
+}
+
 /** True once `today` is after the trip's last day. */
 export const tripIsOver = (trip: Trip, today: string): boolean => today > trip.endDate;
 
@@ -106,7 +120,6 @@ export const tripIsOver = (trip: Trip, today: string): boolean => today > trip.e
  */
 export function travelProfile(profile: Profile, trip: Trip | null): Profile {
   if (!trip) return profile;
-  const maxCooking = FOOD_SOURCE_INFO[trip.primaryFoodSource].maxCookingMinutes;
   return {
     ...profile,
     // A full gym on the road is a gym; anything less is the hotel room or a park.
@@ -114,13 +127,7 @@ export function travelProfile(profile: Profile, trip: Trip | null): Profile {
     equipment: trip.equipment,
     homeEquipment: trip.equipmentNotes,
     gymEquipment: trip.equipmentNotes,
-    // Cooking time the user left to the coach is still capped by what the food source allows.
-    cookingMinutes:
-      maxCooking === null
-        ? profile.cookingMinutes
-        : typeof profile.cookingMinutes === "number"
-          ? Math.min(profile.cookingMinutes, maxCooking)
-          : maxCooking,
+    cookingMinutes: cookingWithin(profile.cookingMinutes, trip.primaryFoodSource),
   };
 }
 

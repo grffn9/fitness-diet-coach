@@ -1,5 +1,6 @@
 import { isCalendarDate, Reader, ValidationError } from "./profile.ts";
 import { addDays } from "./training.ts";
+import { cookingWithin, FOOD_SOURCE_INFO } from "./travel.ts";
 import {
   MAIN_PLACE_ID,
   MAIN_PLACE_LABEL,
@@ -53,19 +54,45 @@ export function placeIdOn(profile: Profile, stays: Stay[], date: string): string
 }
 
 /**
- * The profile the planner uses at a place: its location type and equipment in place of the main
- * ones. Every medical, injury, OT/PT, diet and schedule field is kept. A copy; the saved profile
+ * The profile the planner uses at a place: its location type, equipment and, when it sets one, its
+ * cooking limit in place of the main ones, capped by its food source as in Travel mode. Every
+ * medical, injury, OT/PT, allergy, diet rule and schedule field is kept. A copy; the saved profile
  * is never changed.
  */
 export function atPlace(profile: Profile, placeId: string): Profile {
   const place = profile.otherPlaces.find((p) => p.id === placeId);
   if (!place) return profile;
+  const cooking = place.cookingMinutes ?? profile.cookingMinutes;
   return {
     ...profile,
     trainingLocation: place.trainingLocation,
     equipment: place.equipment,
     homeEquipment: place.homeEquipment,
     gymEquipment: place.gymEquipment,
+    cookingMinutes: place.foodSource ? cookingWithin(cooking, place.foodSource) : cooking,
+  };
+}
+
+/**
+ * The diet agent's section on the day's place, when it is another place that sets its own food
+ * source or cooking limit. Undefined otherwise, so the brief stays as at the main location.
+ */
+export function dietPlacePrompt(profile: Profile, placeId: string) {
+  const place = profile.otherPlaces.find((p) => p.id === placeId);
+  if (!place || (place.foodSource === undefined && place.cookingMinutes === undefined)) {
+    return undefined;
+  }
+  const source = place.foodSource ? FOOD_SOURCE_INFO[place.foodSource] : null;
+  return {
+    name: place.name,
+    primaryFoodSource: place.foodSource ?? "as at the main location",
+    foodSourceLabel: source?.label ?? "As at the main location",
+    guidance: source?.guidance ?? "Food comes from where it does at the main location.",
+    cookingLimit:
+      place.cookingMinutes === undefined
+        ? "as at the main location"
+        : `${place.cookingMinutes} min a day here`,
+    rule: "The user is at this location today, with its own kitchen and food. Plan meals they can make or get here, keeping the day's prep inside limits.cookingMinutesPerDay. Every allergy, constraint, diet style and medical rule still applies.",
   };
 }
 
