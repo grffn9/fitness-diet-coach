@@ -29,6 +29,13 @@ import { dailyTargets, weightTrend } from "./nutrition.ts";
 import { currentStays, parseStay, placeIdOn, placeList } from "./places.ts";
 import { planDue, Planner, targetDate, trainingForDay } from "./planner.ts";
 import { parseCheckIn, parseProfile, ValidationError } from "./profile.ts";
+import {
+  acceptRebalance,
+  discardRebalance,
+  proposeRebalance,
+  RebalanceError,
+  rebalanceOffer,
+} from "./rebalance.ts";
 import { buildShoppingList, DEFAULT_SHOPPING_DAYS, MAX_SHOPPING_DAYS } from "./shopping.ts";
 import type { Store } from "./store.ts";
 import { EQUIPMENT_LABELS, FOOD_SOURCE_INFO, MAX_TRIP_DAYS, parseTrip } from "./travel.ts";
@@ -316,6 +323,8 @@ export function dashboardState(deps: DashboardDeps) {
       [today]: dayIntake(today, store.plan(today), store.mealLogs(today)),
       [tomorrow]: dayIntake(tomorrow, store.plan(tomorrow), store.mealLogs(tomorrow)),
     },
+    // Today's meals still to come, once a logged meal hasn't been rebalanced for yet.
+    rebalance: planner.isPlanning(today) ? null : rebalanceOffer(store, now),
     places: placeList(profile),
     stays,
     placeByDate: {
@@ -880,6 +889,32 @@ export function createServer(deps: ServerDeps): http.Server {
           const state = dashboardState({ store, planner, now: deps.now });
           return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
         }
+        case "POST /api/meals/rebalance": {
+          // A preview only: nothing changes until the person accepts it below.
+          const { store, planner } = requireUserContext(req);
+          if (!store.profile) throw new HttpError(409, "Fill in your profile first");
+          const now = (deps.now ?? (() => new Date()))();
+          if (planner.isPlanning(isoDate(now))) {
+            throw new HttpError(409, "Today's plan is still being written. Try again in a moment.");
+          }
+          const proposal = await proposeRebalance(planner.asker, store, now, {
+            progress: (m) => log(m),
+          });
+          return sendJson(res, 200, proposal, cors);
+        }
+        case "POST /api/meals/rebalance/accept": {
+          const { user, store, planner } = requireUserContext(req);
+          const body = (await readJson(req)) as { id?: unknown };
+          const id = typeof body?.id === "string" ? body.id : "";
+          acceptRebalance(store, id, (deps.now ?? (() => new Date()))());
+          const state = dashboardState({ store, planner, now: deps.now });
+          return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
+        }
+        case "DELETE /api/meals/rebalance": {
+          const { store } = requireUserContext(req);
+          const discarded = discardRebalance(store, url.searchParams.get("id") ?? "");
+          return sendJson(res, 200, { discarded }, cors);
+        }
         case "GET /api/models": {
           // The server's list names the owner's accounts, so only people who may use them see it.
           const ai = await aiFor(deps, requireUserContext(req).user);
@@ -938,6 +973,9 @@ export function createServer(deps: ServerDeps): http.Server {
       }
       if (error instanceof MealNotFoundError) {
         return sendJson(res, error.status, { error: error.message, code: "MEAL_NOT_FOUND" }, cors);
+      }
+      if (error instanceof RebalanceError) {
+        return sendJson(res, error.status, { error: error.message }, cors);
       }
       if (error instanceof TripRequiredError) {
         return sendJson(res, error.status, { error: error.message }, cors);
