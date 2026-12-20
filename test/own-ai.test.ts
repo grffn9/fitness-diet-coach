@@ -996,6 +996,10 @@ class El {
   append(child: El) {
     this.childNodes.push(child);
   }
+  /** No sections: the profile form saves as one page here. */
+  querySelectorAll() {
+    return [];
+  }
   replaceChildren(...nodes: El[]) {
     this.childNodes = nodes;
     this.textContent = "";

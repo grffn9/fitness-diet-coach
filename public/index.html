@@ -129,7 +129,23 @@
             each session. The diet agent uses your targets, constraints and favorite meals.
             Everything stays on this computer except what is sent to your own models.
           </p>
+          <p id="profile-setup-note" class="muted">
+            One section per page. Each page is saved when you continue, so you can stop and pick up
+            where you left off.
+          </p>
         </div>
+        <nav class="profile-steps" aria-label="Profile sections">
+          <p id="profile-step-count" class="eyebrow" tabindex="-1"></p>
+          <div
+            id="profile-progress"
+            class="progress"
+            role="progressbar"
+            aria-label="Profile setup progress"
+          >
+            <span id="profile-progress-bar"></span>
+          </div>
+          <ol id="profile-steps"></ol>
+        </nav>
         <form id="profile-form" novalidate>
           <fieldset>
             <legend>About you</legend>
@@ -500,7 +516,11 @@
 
           <p id="profile-errors" class="error" role="alert" hidden></p>
           <div class="actions">
-            <button type="submit" class="primary">Save and go to dashboard</button>
+            <button type="button" id="profile-back" hidden>Back</button>
+            <button type="submit" id="profile-done" hidden>Save and go to dashboard</button>
+            <button type="submit" id="profile-next" class="primary">
+              Save and go to dashboard
+            </button>
           </div>
         </form>
       </section>
