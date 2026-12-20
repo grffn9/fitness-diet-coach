@@ -38,6 +38,12 @@ accounts:
   deepseek-api:
     label: DeepSeek API
     kind: api
+  openai-api:
+    label: OpenAI API
+    kind: api
+  openrouter-api:
+    label: OpenRouter
+    kind: api
 
 backends:
   - id: copilot-gpt-6-luna
@@ -91,3 +97,23 @@ backends:
     model: deepseek-flash
     efforts: [low, high, max]
     price: { input: 0.3, output: 1.2 }
+  # Last on purpose: a host that has OPENAI_API_KEY set for something else only reaches these after
+  # every account above. GPT-6.2 Sol reads images and supports strict JSON schemas.
+  - id: openai-api-gpt-6.2-sol
+    label: OpenAI API · GPT-6.2 Sol
+    account: openai-api
+    adapter: openai
+    baseUrl: https://api.openai.com/v1
+    apiKeyEnv: OPENAI_API_KEY
+    model: gpt-6.2-sol
+    efforts: [low, medium, high]
+    price: { input: 2, output: 10 }
+  # The same model through OpenRouter, which lists it with image input and structured outputs.
+  - id: openrouter-gpt-6.2-sol
+    label: OpenRouter · GPT-6.2 Sol
+    account: openrouter-api
+    adapter: openai
+    baseUrl: https://openrouter.ai/api/v1
+    apiKeyEnv: OPENROUTER_API_KEY
+    model: openai/gpt-6.2-sol
+    price: { input: 2, output: 10 }
