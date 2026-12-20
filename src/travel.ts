@@ -114,8 +114,13 @@ export function travelProfile(profile: Profile, trip: Trip | null): Profile {
     equipment: trip.equipment,
     homeEquipment: trip.equipmentNotes,
     gymEquipment: trip.equipmentNotes,
+    // Cooking time the user left to the coach is still capped by what the food source allows.
     cookingMinutes:
-      maxCooking === null ? profile.cookingMinutes : Math.min(profile.cookingMinutes, maxCooking),
+      maxCooking === null
+        ? profile.cookingMinutes
+        : typeof profile.cookingMinutes === "number"
+          ? Math.min(profile.cookingMinutes, maxCooking)
+          : maxCooking,
   };
 }
 

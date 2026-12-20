@@ -363,6 +363,23 @@ label.check {
   font-size: var(--text-15);
   font-weight: 400;
 }
+/* A number the user can leave to the coach: caption, then the box to tick, then the number. */
+.coach-choice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.coach-choice label.check {
+  margin-top: 0;
+  min-height: var(--tap);
+  font-size: var(--text-13);
+}
+input:disabled {
+  border-color: var(--line);
+  background: var(--fill);
+  color: var(--muted);
+  cursor: not-allowed;
+}
 label.file input {
   padding: 5px;
   font-size: var(--text-13);

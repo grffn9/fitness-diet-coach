@@ -14,7 +14,8 @@ export interface Profile {
   experience: "beginner" | "intermediate" | "advanced";
   /** Weekdays to train, 0 = Sunday. */
   trainingDays: number[];
-  sessionMinutes: number;
+  /** "auto" lets the coach pick the length from experience (see sessionLength in training.ts). */
+  sessionMinutes: number | CoachDecides;
   trainingLocation: TrainingLocation;
   equipment: Equipment;
   homeEquipment: string;
@@ -35,9 +36,12 @@ export interface Profile {
   allergies: string;
   dislikes: string;
   favoriteMeals: string;
-  mealsPerDay: number;
-  cookingMinutes: number;
-  eatingMinutes: number;
+  /** "auto" lets the diet agent choose 2 to 6 meals and snacks. */
+  mealsPerDay: number | CoachDecides;
+  /** "auto" means no daily cooking limit: the user leaves it to the coach. */
+  cookingMinutes: number | CoachDecides;
+  /** "auto" means no per-meal eating limit: the user leaves it to the coach. */
+  eatingMinutes: number | CoachDecides;
   foodBudgetAmount: number | null;
   foodBudgetPeriod: BudgetPeriod;
   foodBudgetNotes: string;
@@ -51,6 +55,10 @@ export interface Profile {
   planTime: string;
   historyDays: number;
 }
+
+/** A profile value the user left for the coach to decide, like preferredSplit's "auto". */
+export const COACH_DECIDES = "auto";
+export type CoachDecides = typeof COACH_DECIDES;
 
 export const GOALS = [
   "lose_fat",
@@ -231,10 +239,10 @@ export interface MealLimits {
   dailyBudget: number | null;
   /** How the daily budget was worked out, such as "80 weekly ÷ 7". Empty when none is set. */
   budgetNote: string;
-  /** Total cooking and prep minutes for the day. */
-  cookingMinutes: number;
-  /** Most minutes any one meal should take to eat. */
-  eatingMinutes: number;
+  /** Total cooking and prep minutes for the day, or null when the user left it to the coach. */
+  cookingMinutes: number | null;
+  /** Most minutes any one meal should take to eat, or null when the user left it to the coach. */
+  eatingMinutes: number | null;
   /** Most standard alcoholic drinks allowed in today's plan. */
   maxDrinks: number;
   /** Plain words on the drinking limit and why. */

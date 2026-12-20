@@ -233,3 +233,53 @@ test("loading a legacy profile resets expanded controls to form defaults", () =>
   assert.equal(controls.foodBudgetPeriod!.value, "weekly");
   assert.equal(controls.eatingMinutes!.value, "30");
 });
+
+test("each coach-decides box saves 'auto' and greys out its number", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "coach-profile-ui-"));
+  const store = new Store(dir);
+  const { asker } = scriptedAsker(() => WORKOUT);
+  const server = createServer({
+    app: { status: async () => [] },
+    store,
+    planner: new Planner(asker, store),
+    publicDir: path.join(ROOT, "public"),
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const fields = ["mealsPerDay", "sessionMinutes", "cookingMinutes", "eatingMinutes"] as const;
+  try {
+    const { client, controls, context } = profileClient(base);
+    const initial = profile({ mealsPerDay: 4, sessionMinutes: 50 });
+    client.fillProfile(initial);
+    vm.runInContext(`state = { profile: ${JSON.stringify(initial)} };`, context);
+    for (const name of fields) {
+      assert.equal(controls[`${name}Auto`]!.checked, false, name);
+      assert.notEqual((controls[name] as unknown as { disabled?: boolean }).disabled, true, name);
+      controls[`${name}Auto`]!.checked = true;
+    }
+    const read = client.readProfile();
+    for (const name of fields) assert.equal(read[name], "auto", name);
+    await client.saveProfile({ preventDefault() {}, submitter: { disabled: false } });
+    const saved = new Store(dir).profile!;
+    for (const name of fields) assert.equal(saved[name], "auto", name);
+
+    const reload = profileClient(base);
+    reload.client.fillProfile(saved);
+    for (const name of fields) {
+      assert.equal(reload.controls[`${name}Auto`]!.checked, true, name);
+      const input = reload.controls[name] as unknown as { disabled?: boolean; value: string };
+      assert.equal(input.disabled, true, name);
+      assert.notEqual(input.value, "auto", `${name} keeps a number in the box`);
+    }
+    // A profile with numbers clears the boxes and turns the inputs back on.
+    reload.client.fillProfile(initial);
+    assert.equal(reload.controls.mealsPerDayAuto!.checked, false);
+    assert.equal((reload.controls.mealsPerDay as unknown as { disabled: boolean }).disabled, false);
+    assert.equal(reload.controls.mealsPerDay!.value, "4");
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

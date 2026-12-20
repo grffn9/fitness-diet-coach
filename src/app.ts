@@ -564,7 +564,15 @@ export function mealGuidanceLines(g: MealGuidance | undefined): string[] {
     g.dailyBudget === null
       ? `Budget: none set${cost ? `, about ${cost} today` : ""}`
       : `Budget: ${cost ? `about ${cost} of ` : ""}${money(g.dailyBudget)} a day${g.budgetNote ? ` (${g.budgetNote})` : ""}`,
-    `Cooking: ${g.totalPrepMinutes} of ${g.cookingMinutes} min today · Eating: up to ${g.eatingMinutes} min a meal`,
+    `${
+      g.cookingMinutes === null
+        ? `Cooking: ${g.totalPrepMinutes} min today, left to the coach`
+        : `Cooking: ${g.totalPrepMinutes} of ${g.cookingMinutes} min today`
+    } · ${
+      g.eatingMinutes === null
+        ? "Eating: left to the coach"
+        : `Eating: up to ${g.eatingMinutes} min a meal`
+    }`,
     `Drinks: ${g.drinks} of ${g.maxDrinks}. ${g.drinkingNote}`,
   ];
 }
