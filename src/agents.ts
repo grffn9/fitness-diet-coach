@@ -446,75 +446,76 @@ export const CONSTRAINT_TEXT: Record<string, string> = {
 };
 
 export function dietPrompt(profile: Profile, ctx: DietContext): string {
+  return JSON.stringify(dietPromptFields(profile, ctx), null, 2);
+}
+
+/** What the diet agent is told about the day, the user and their rules, before it is written out. */
+export function dietPromptFields(profile: Profile, ctx: DietContext) {
   const limits = ctx.limits ?? mealLimits(profile);
   const foodPlace = ctx.place ? dietPlacePrompt(profile, ctx.place.id) : undefined;
-  return JSON.stringify(
-    {
-      task:
-        profile.mealsPerDay === COACH_DECIDES
-          ? `Plan the meals and snacks for ${ctx.weekday} ${ctx.date}. The user left the number to you: you choose how many, from 2 to 6, to suit the targets and the day.`
-          : `Plan ${profile.mealsPerDay} meals and snacks for ${ctx.weekday} ${ctx.date}.`,
-      day: ctx.trainingDay ? `training day (${ctx.sessionType})` : "rest day",
-      targets: {
-        calories: ctx.targets.calories,
-        proteinG: ctx.targets.proteinG,
-        carbsG: ctx.targets.carbsG,
-        fatG: ctx.targets.fatG,
-      },
-      hardRules: {
-        dietStyle: profile.dietStyle,
-        constraints: profile.constraints.map((c) => CONSTRAINT_TEXT[c] ?? c),
-        allergies: profile.allergies,
-        medicalConditions: profile.conditions,
-        medications: profile.medications,
-      },
-      limits: {
-        foodBudgetPerDay: limits.dailyBudget,
-        foodBudget:
-          limits.dailyBudget === null
-            ? "no budget set"
-            : {
-                amount: profile.foodBudgetAmount,
-                period: profile.foodBudgetPeriod,
-                perDay: limits.budgetNote,
-                notes: profile.foodBudgetNotes,
-              },
-        cookingMinutesPerDay: limits.cookingMinutes,
-        eatingMinutesPerMeal: limits.eatingMinutes,
-        drinking: {
-          level: profile.drinkingLevel,
-          drinksPerWeek: profile.drinksPerWeek,
-          maxAlcoholicDrinksToday: limits.maxDrinks,
-          rule: limits.drinkingNote,
-          notes: profile.drinkingNotes,
-        },
-      },
-      preferences: {
-        favoriteMeals: profile.favoriteMeals,
-        dislikes: profile.dislikes,
-        notes: profile.dietNotes,
-      },
-      ...(ctx.trip ? { travel: dietTravelPrompt(ctx.trip) } : {}),
-      ...(foodPlace ? { foodPlace } : {}),
-      goal: profile.goal,
-      weightTrendKgPerWeek: ctx.weightKgPerWeek,
-      mealCooldown: {
-        days: MEAL_COOLDOWN_DAYS,
-        rule: "Do not repeat any of these main meals (anything but a snack) today.",
-        recentMainMeals: (ctx.history ?? []).map((d) => ({ date: d.date, meals: d.mainMeals })),
-      },
-      recentDays: ctx.recent.map(({ date, plan, checkIn, logs }) => ({
-        date,
-        planned: plan?.meals.meals.map((m) => m.title),
-        adherence: checkIn?.mealAdherence,
-        feedback: checkIn?.mealNotes,
-        energy: checkIn?.energy,
-        ...(logs?.length ? { ate: ateOn(date, plan, logs) } : {}),
-      })),
+  return {
+    task:
+      profile.mealsPerDay === COACH_DECIDES
+        ? `Plan the meals and snacks for ${ctx.weekday} ${ctx.date}. The user left the number to you: you choose how many, from 2 to 6, to suit the targets and the day.`
+        : `Plan ${profile.mealsPerDay} meals and snacks for ${ctx.weekday} ${ctx.date}.`,
+    day: ctx.trainingDay ? `training day (${ctx.sessionType})` : "rest day",
+    targets: {
+      calories: ctx.targets.calories,
+      proteinG: ctx.targets.proteinG,
+      carbsG: ctx.targets.carbsG,
+      fatG: ctx.targets.fatG,
     },
-    null,
-    2,
-  );
+    hardRules: {
+      dietStyle: profile.dietStyle,
+      constraints: profile.constraints.map((c) => CONSTRAINT_TEXT[c] ?? c),
+      allergies: profile.allergies,
+      medicalConditions: profile.conditions,
+      medications: profile.medications,
+    },
+    limits: {
+      foodBudgetPerDay: limits.dailyBudget,
+      foodBudget:
+        limits.dailyBudget === null
+          ? "no budget set"
+          : {
+              amount: profile.foodBudgetAmount,
+              period: profile.foodBudgetPeriod,
+              perDay: limits.budgetNote,
+              notes: profile.foodBudgetNotes,
+            },
+      cookingMinutesPerDay: limits.cookingMinutes,
+      eatingMinutesPerMeal: limits.eatingMinutes,
+      drinking: {
+        level: profile.drinkingLevel,
+        drinksPerWeek: profile.drinksPerWeek,
+        maxAlcoholicDrinksToday: limits.maxDrinks,
+        rule: limits.drinkingNote,
+        notes: profile.drinkingNotes,
+      },
+    },
+    preferences: {
+      favoriteMeals: profile.favoriteMeals,
+      dislikes: profile.dislikes,
+      notes: profile.dietNotes,
+    },
+    ...(ctx.trip ? { travel: dietTravelPrompt(ctx.trip) } : {}),
+    ...(foodPlace ? { foodPlace } : {}),
+    goal: profile.goal,
+    weightTrendKgPerWeek: ctx.weightKgPerWeek,
+    mealCooldown: {
+      days: MEAL_COOLDOWN_DAYS,
+      rule: "Do not repeat any of these main meals (anything but a snack) today.",
+      recentMainMeals: (ctx.history ?? []).map((d) => ({ date: d.date, meals: d.mainMeals })),
+    },
+    recentDays: ctx.recent.map(({ date, plan, checkIn, logs }) => ({
+      date,
+      planned: plan?.meals.meals.map((m) => m.title),
+      adherence: checkIn?.mealAdherence,
+      feedback: checkIn?.mealNotes,
+      energy: checkIn?.energy,
+      ...(logs?.length ? { ate: ateOn(date, plan, logs) } : {}),
+    })),
+  };
 }
 
 /** The meals a user logged on a day, and what the day added up to against its targets. */
@@ -610,7 +611,7 @@ export function checkMealPlan(
   targets: Targets,
   limits: MealLimits = mealLimits(profile),
   cooldown?: { date: string; history: HistoryDay[] },
-  options: { travel?: boolean } = {},
+  options: { travel?: boolean; count?: number } = {},
 ): Check<Omit<MealPlan, "warnings">> {
   const o = obj(raw);
   const meals: Meal[] = (Array.isArray(o.meals) ? o.meals : []).flatMap((m) => {
@@ -642,8 +643,15 @@ export function checkMealPlan(
   const at = (meal: Meal) => minutesOfDay(meal.suggestedTime) ?? Number.POSITIVE_INFINITY;
   meals.sort((a, b) => at(a) - at(b));
   const problems: string[] = [];
-  if (meals.length < 2) problems.push("meals needs at least two entries");
-  problems.push(...checkMealCount(profile, meals, options));
+  if (options.count !== undefined) {
+    // Replanning part of a day: exactly the meals asked for, however many the day has.
+    if (meals.length !== options.count) {
+      problems.push(`meals has ${meals.length} entries; plan exactly ${options.count}`);
+    }
+  } else {
+    if (meals.length < 2) problems.push("meals needs at least two entries");
+    problems.push(...checkMealCount(profile, meals, options));
+  }
   problems.push(
     ...checkMeals(profile, meals).map((p) => `breaks the user's rules: ${p}. Replace it.`),
   );

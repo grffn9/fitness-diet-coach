@@ -58,6 +58,24 @@ export function drinksBetween(store: Store, from: string, to: string): number {
   return drinks;
 }
 
+/**
+ * The profile a day is planned with. While a trip is active, plans for its days use its
+ * equipment and food source. The home profile keeps the split, and every medical, injury, OT/PT,
+ * allergy and diet rule; it is never saved over. A day after the trip's last day is planned at
+ * home, even when it is built ahead on the trip's last evening. Away from a trip, the place the
+ * user is at that day sets the equipment. A trip wins.
+ */
+export function dayProfile(store: Store, date: string, today: string) {
+  const homeProfile = store.profile;
+  if (!homeProfile) throw new Error("Fill in your profile first");
+  const trip = store.tripOn(date, today);
+  const placeId = trip ? null : placeIdOn(homeProfile, store.stays, date);
+  const place =
+    placeId && homeProfile.otherPlaces.length ? planPlace(homeProfile, placeId) : undefined;
+  const profile = travelProfile(placeId ? atPlace(homeProfile, placeId) : homeProfile, trip);
+  return { homeProfile, profile, trip, place };
+}
+
 /** Shared by plan builds and the dashboard's target previews. */
 export function trainingForDay(
   profile: Profile,
@@ -151,18 +169,7 @@ export class Planner {
   }
 
   private async build(date: string, progress: Progress): Promise<DayPlan> {
-    const homeProfile = this.store.profile;
-    if (!homeProfile) throw new Error("Fill in your profile first");
-    // While a trip is active, plans for its days use its equipment and food source. The home
-    // profile keeps the split, and every medical, injury, OT/PT, allergy and diet rule; it is
-    // never saved over. A day after the trip's last day is planned at home, even when it is
-    // built ahead on the trip's last evening.
-    const trip = this.store.tripOn(date, isoDate(this.now()));
-    // Away from a trip, the place the user is at that day sets the equipment. A trip wins.
-    const placeId = trip ? null : placeIdOn(homeProfile, this.store.stays, date);
-    const place =
-      placeId && homeProfile.otherPlaces.length ? planPlace(homeProfile, placeId) : undefined;
-    const profile = travelProfile(placeId ? atPlace(homeProfile, placeId) : homeProfile, trip);
+    const { homeProfile, profile, trip, place } = dayProfile(this.store, date, isoDate(this.now()));
     const from = addDays(date, -profile.historyDays);
     const yesterday = addDays(date, -1);
     const checkIns = this.store.checkIns(from, date);

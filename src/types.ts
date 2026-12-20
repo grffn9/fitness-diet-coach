@@ -337,6 +337,49 @@ export interface MealPlan {
   guidance?: MealGuidance;
   /** Budget, time, drinking, timing or recipe problems the model didn't fix, from the app's check. */
   issues?: string[];
+  /** Set once the person accepted a rebalance of the meals still to come after logging a meal. */
+  rebalanced?: MealRebalance;
+}
+
+/** What an accepted rebalance changed in a day's meals. The targets are never changed. */
+export interface MealRebalance {
+  at: string;
+  /** The model that wrote the rebalanced meals. */
+  model: string;
+  /** The logged meals it was made for, so it isn't offered again until another is logged. */
+  forLogs: string[];
+  /** Titles of the planned meals it replaced. */
+  replaced: string[];
+  /** Why the meals were aimed where they were, such as being held at the minimums. */
+  note: string;
+  rationale: string;
+}
+
+/** Calories and macros, without the day's reasons. */
+export type Macros = Pick<Targets, "calories" | "proteinG" | "carbsG" | "fatG">;
+
+/** Rebalanced meals waiting for the person to accept or discard them. Nothing is saved yet. */
+export interface RebalanceProposal {
+  id: string;
+  date: string;
+  createdAt: string;
+  model: string;
+  /** "HH:MM" when it was made: planned meals before this were kept as eaten. */
+  now: string;
+  /** The planned meals the rebalanced ones take the place of. */
+  replaces: { slot: string; title: string }[];
+  /** What's left of today's targets once the logged and eaten meals are counted. Can be negative. */
+  left: Macros;
+  /** What the rebalanced meals aim at: what's left, but never under the sensible minimums. */
+  aim: Macros;
+  /** Says when the minimums won over what's left, and what that does to the day. */
+  note: string;
+  meals: Meal[];
+  rationale: string;
+  /** Ingredients that may break a constraint, from the app's own check. */
+  warnings: string[];
+  /** Budget, time, drinking, timing or size problems the model didn't fix. */
+  issues: string[];
 }
 
 export interface UserAccount {
