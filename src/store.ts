@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { placeIdOn, placeList, withStay } from "./places.ts";
 import { withProfileDefaults } from "./profile.ts";
 import { addDays } from "./training.ts";
 import { MAX_PAST_TRIPS, tripIsOver } from "./travel.ts";
@@ -10,8 +11,10 @@ import type {
   HistoryDay,
   Profile,
   ShoppingList,
+  Stay,
   Trip,
 } from "./types.ts";
+import { MAIN_PLACE_ID } from "./types.ts";
 
 export const MAX_DINING_RECORDS = 50;
 
@@ -28,6 +31,8 @@ export interface CoachData {
   pastTrips: Trip[];
   /** Saved Going Out to Eat recommendations, oldest first. */
   diningRecords: DiningRecord[];
+  /** Days at the profile's other places, oldest first, never overlapping. */
+  stays: Stay[];
   /** First-run setup saved page by page, until the last page makes it the profile. */
   profileDraft: ProfileDraft | null;
 }
@@ -47,6 +52,7 @@ export const emptyCoachData = (): CoachData => ({
   trip: null,
   pastTrips: [],
   diningRecords: [],
+  stays: [],
   profileDraft: null,
 });
 
@@ -79,10 +85,17 @@ export class Store {
     return this.data.profile;
   }
 
-  saveProfile(profile: Profile): void {
+  /**
+   * Saves the profile. Stays at places it no longer lists are removed; with `today`, plans for
+   * later days made for a place the user is no longer at are dropped, to be rebuilt.
+   */
+  saveProfile(profile: Profile, today?: string): void {
     this.update((data) => {
       data.profile = profile;
       data.profileDraft = null;
+      const known = new Set(placeList(profile).map((place) => place.id));
+      data.stays = data.stays.filter((stay) => known.has(stay.placeId));
+      if (today) dropPlansForOtherPlaces(data, today);
     });
   }
 
@@ -94,6 +107,24 @@ export class Store {
     this.update((data) => {
       data.profileDraft = draft;
     });
+  }
+
+  /** Days at the profile's other places, oldest first. Any other day is at the main place. */
+  get stays(): Stay[] {
+    return this.data.stays;
+  }
+
+  /**
+   * Puts the user at a place for a range of days. Plans for days after `today` that were made for
+   * another place are dropped, so they are rebuilt; today's plan is kept, to rebuild by hand.
+   */
+  setStay(stay: Stay, today: string): Stay[] {
+    let stays: Stay[] = [];
+    this.update((data) => {
+      data.stays = stays = withStay(data.stays, stay, today);
+      dropPlansForOtherPlaces(data, today);
+    });
+    return stays;
   }
 
   plan(date: string): DayPlan | null {
@@ -249,6 +280,19 @@ function archive(data: CoachData, trip: Trip): Trip {
   return ended;
 }
 
+/** Drops plans after `today` made for a place other than the one the user is now at that day. */
+function dropPlansForOtherPlaces(data: CoachData, today: string): void {
+  const profile = data.profile;
+  if (!profile) return;
+  dropPlans(
+    data,
+    (plan) =>
+      plan.date > today &&
+      !plan.travel &&
+      (plan.place?.id ?? MAIN_PLACE_ID) !== placeIdOn(profile, data.stays, plan.date),
+  );
+}
+
 function dropPlans(data: CoachData, drop: (plan: DayPlan) => boolean): void {
   for (const [date, plan] of Object.entries(data.plans)) {
     if (drop(plan)) delete data.plans[date];
@@ -266,6 +310,7 @@ export function loadCoachData(file: string): CoachData {
     trip: raw.trip ?? null,
     pastTrips: raw.pastTrips ?? [],
     diningRecords: raw.diningRecords ?? [],
+    stays: raw.stays ?? [],
     profileDraft: raw.profileDraft
       ? { ...raw.profileDraft, profile: withProfileDefaults(raw.profileDraft.profile) }
       : null,

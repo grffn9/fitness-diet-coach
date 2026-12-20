@@ -148,6 +148,9 @@ function profileClient(base: string) {
     ["#add-therapy", new Element()],
     ["#therapy-row", therapyRow],
     ["#profile-errors", new Element()],
+    ["#other-places", new Element()],
+    ["#add-place", new Element()],
+    ["#coach-days-note", new Element()],
   ]);
   const form = {
     ...controls,
@@ -241,6 +244,8 @@ test("expanded profile controls round trip multiline edits through the API and d
     client.fillProfile(initial);
     vm.runInContext(`state = { profile: ${JSON.stringify(initial)} };`, context);
     const expanded = {
+      trainingDaysMode: "coach",
+      placeName: "WPI apartment",
       trainingLocation: "both",
       homeEquipment: "Dumbbells\nPull-up bar",
       gymEquipment: "Rack\nCable machine",
@@ -366,6 +371,72 @@ test("loading a legacy profile resets expanded controls to form defaults", () =>
   assert.equal(controls.drinkingLevel!.value, "none");
   assert.equal(controls.foodBudgetPeriod!.value, "weekly");
   assert.equal(controls.eatingMinutes!.value, "30");
+  assert.equal(controls.trainingDaysMode!.value, "fixed");
+});
+
+test("other locations are added, saved with an id, reloaded and removed on the profile page", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "coach-places-ui-"));
+  const store = new Store(dir);
+  const { asker } = scriptedAsker(() => WORKOUT);
+  const server = createServer({
+    app: { status: async () => [] },
+    store,
+    planner: new Planner(asker, store),
+    publicDir: path.join(ROOT, "public"),
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const { client, controls, elements, context } = profileClient(base);
+    client.fillProfile(profile());
+    vm.runInContext(`state = { profile: ${JSON.stringify(profile())} };`, context);
+    controls.placeName!.value = "WPI apartment";
+    vm.runInContext("addPlaceRow()", context);
+    assert.equal(elements.get("#other-places")!.childNodes.length, 1);
+    vm.runInContext(
+      `placeRows[0].name.value = "Parents' house";
+       placeRows[0].equipment.value = "dumbbells";
+       placeRows[0].homeEquipment.value = "adjustable dumbbells";`,
+      context,
+    );
+    const sent = client.readProfile();
+    assert.deepEqual(JSON.parse(JSON.stringify(sent.otherPlaces)), [
+      {
+        id: "",
+        name: "Parents' house",
+        trainingLocation: "home",
+        equipment: "dumbbells",
+        homeEquipment: "adjustable dumbbells",
+        gymEquipment: "",
+      },
+    ]);
+    await client.saveProfile({ preventDefault() {}, submitter: { disabled: false } });
+    const saved = new Store(dir).profile!;
+    assert.equal(saved.placeName, "WPI apartment");
+    assert.equal(saved.otherPlaces[0]?.name, "Parents' house");
+    assert.ok(saved.otherPlaces[0]?.id, "the server gives a new place its id");
+
+    // Opening the profile again shows the place with its id, so saving keeps the same place.
+    const reload = profileClient(base);
+    reload.client.fillProfile(saved);
+    assert.equal(reload.controls.placeName!.value, "WPI apartment");
+    assert.equal(reload.elements.get("#other-places")!.childNodes.length, 1);
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(reload.client.readProfile().otherPlaces)),
+      saved.otherPlaces,
+    );
+    vm.runInContext("removePlaceRow(placeRows[0])", reload.context);
+    assert.deepEqual(JSON.parse(JSON.stringify(reload.client.readProfile().otherPlaces)), []);
+
+    // A profile with no other places starts with none.
+    reload.client.fillProfile(profile());
+    assert.equal(reload.elements.get("#other-places")!.childNodes.length, 0);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the add button stops at 20 programs and a new profile starts with none", () => {

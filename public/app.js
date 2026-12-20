@@ -44,6 +44,15 @@ const FOOD_SOURCES = {
   kitchenette: "Kitchenette or microwave",
   full_kitchen: "Full kitchen",
 };
+const LOCATION_TYPES = { gym: "Gym", home: "Home", both: "Both gym and home" };
+const PROFILE_EQUIPMENT = {
+  full_gym: "Full gym",
+  home_barbell: "Home gym with barbell",
+  dumbbells: "Dumbbells",
+  bands: "Resistance bands",
+  bodyweight: "Bodyweight only",
+};
+const MAX_OTHER_PLACES = 6;
 const SERVER_URL_KEY = "fdc_server_url";
 // Switching servers reloads the bundle. Pending requests and their responses stay
 // bound to the server (and storage key) this document started with.
@@ -326,6 +335,14 @@ function resetUserState() {
   $("#shopping-status").textContent = "";
   $("#travel-form").reset();
   $("#travel-msg").textContent = "";
+  $("#stay-form").reset();
+  $("#stay-msg").textContent = "";
+  $("#place-msg").textContent = "";
+  fill($("#stay-list"));
+  $("#place-bar").hidden = true;
+  $("#place-stale").hidden = true;
+  placeRows = [];
+  $("#other-places").replaceChildren();
   fill($("#travel-summary"));
   fill($("#travel-banner"));
   $("#travel-banner").hidden = true;
@@ -408,6 +425,86 @@ function chips(container, name, options, selected) {
       ),
     ),
   );
+}
+
+// ---------- Other places to train ----------
+
+/** The rows for the profile's other places, each with its id and its controls. */
+let placeRows = [];
+
+function selectOf(options, value) {
+  const select = h(
+    "select",
+    {},
+    Object.entries(options).map(([key, text]) => h("option", { value: key }, text)),
+  );
+  select.value = value;
+  return select;
+}
+
+/** Adds a row for another place, filled from `place` or blank for a new one. */
+function addPlaceRow(place) {
+  const entry = {
+    id: place?.id ?? "",
+    legend: h("legend"),
+    // No name attributes: the form already has a "name" field for the person.
+    name: h("input", { maxlength: "60", placeholder: "e.g. Parents' house", required: true }),
+    trainingLocation: selectOf(LOCATION_TYPES, place?.trainingLocation ?? "home"),
+    equipment: selectOf(PROFILE_EQUIPMENT, place?.equipment ?? "bodyweight"),
+    homeEquipment: h("textarea", { rows: "2", placeholder: "e.g. dumbbells to 25 kg, bench" }),
+    gymEquipment: h("textarea", { rows: "2", placeholder: "e.g. hotel gym, cable machine" }),
+  };
+  entry.name.value = place?.name ?? "";
+  entry.homeEquipment.value = place?.homeEquipment ?? "";
+  entry.gymEquipment.value = place?.gymEquipment ?? "";
+  entry.row = h(
+    "fieldset",
+    { class: "place-row" },
+    entry.legend,
+    h(
+      "div",
+      { class: "grid" },
+      h("label", {}, "Name", entry.name),
+      h("label", {}, "Gym or home", entry.trainingLocation),
+      h("label", {}, "Primary equipment", entry.equipment),
+    ),
+    h(
+      "div",
+      { class: "grid" },
+      h("label", {}, "Home equipment", entry.homeEquipment),
+      h("label", {}, "Gym equipment", entry.gymEquipment),
+    ),
+    h("button", { type: "button", onclick: () => removePlaceRow(entry) }, "Remove location"),
+  );
+  placeRows.push(entry);
+  $("#other-places")?.append(entry.row);
+  syncPlaceRows();
+  if (!place) entry.name.focus();
+}
+
+function removePlaceRow(entry) {
+  placeRows = placeRows.filter((row) => row !== entry);
+  entry.row.remove();
+  syncPlaceRows();
+  $("#add-place")?.focus?.();
+}
+
+/** Numbers the rows after the main place, and stops at the most places a profile can have. */
+function syncPlaceRows() {
+  placeRows.forEach((row, i) => {
+    row.legend.textContent = `Location ${i + 2}`;
+  });
+  const add = $("#add-place");
+  if (add) add.disabled = placeRows.length >= MAX_OTHER_PLACES;
+}
+
+/** The weekday chips only matter when the user picks the days. */
+function syncTrainingDays() {
+  const coach = $("#profile-form").trainingDaysMode.value === "coach";
+  const chipsBox = $("#training-days");
+  const note = $("#coach-days-note");
+  if (chipsBox) chipsBox.hidden = coach;
+  if (note) note.hidden = !coach;
 }
 
 /** Profile numbers the user can leave to the coach; each has a "<name>Auto" checkbox. */
@@ -559,11 +656,16 @@ function fillProfile(p) {
   );
   chips($("#conditions"), "conditions", CONDITIONS, p?.conditions ?? []);
   chips($("#constraints"), "constraints", CONSTRAINTS, p?.constraints ?? []);
+  placeRows = [];
+  $("#other-places")?.replaceChildren();
+  for (const place of p?.otherPlaces ?? []) addPlaceRow(place);
+  syncPlaceRows();
   $("#profile-title").textContent = state?.profile ? "Your profile" : "Set up your profile";
   fillTherapies(p?.therapies ?? []);
   if (!p) {
     setUnitLabels();
     syncCoachChoices();
+    syncTrainingDays();
     return;
   }
   for (const key of [
@@ -574,6 +676,8 @@ function fillProfile(p) {
     "goal",
     "goalNotes",
     "experience",
+    "trainingDaysMode",
+    "placeName",
     "trainingLocation",
     "equipment",
     "homeEquipment",
@@ -614,6 +718,7 @@ function fillProfile(p) {
   f.foodBudgetAmount.value = p.foodBudgetAmount ?? "";
   f.drinksPerWeek.value = p.drinksPerWeek ?? "";
   f.doctorCleared.checked = p.doctorCleared;
+  syncTrainingDays();
   setUnitLabels();
 }
 
@@ -638,12 +743,22 @@ function readProfile() {
     targetWeightKg: target === "" ? "" : round1(imp ? target * KG_PER_LB : target),
     goalNotes: f.goalNotes.value,
     experience: f.experience.value,
+    trainingDaysMode: f.trainingDaysMode.value,
     trainingDays: checked("trainingDays").map(Number),
     sessionMinutes: coach("sessionMinutes"),
+    placeName: f.placeName.value,
     trainingLocation: f.trainingLocation.value,
     equipment: f.equipment.value,
     homeEquipment: f.homeEquipment.value,
     gymEquipment: f.gymEquipment.value,
+    otherPlaces: placeRows.map((row) => ({
+      id: row.id,
+      name: row.name.value,
+      trainingLocation: row.trainingLocation.value,
+      equipment: row.equipment.value,
+      homeEquipment: row.homeEquipment.value,
+      gymEquipment: row.gymEquipment.value,
+    })),
     preferredSplit: f.preferredSplit.value,
     activityLevel: f.activityLevel.value,
     conditions: checked("conditions"),
@@ -751,10 +866,11 @@ function renderDashboard() {
 
   renderPlanStatus();
   $("#build-plan").textContent = plan ? "Rebuild" : "Build plan";
-  $("#build-plan").className = plan ? "" : "primary";
+  $("#build-plan").className = plan && !planIsForOtherPlace() ? "" : "primary";
   $("#build-plan").disabled = Boolean(state.planning?.includes(dayDate()));
 
   renderTravel();
+  renderPlaces();
   renderWorkout(plan);
   renderMeals(plan);
   renderCheckIn();
@@ -867,6 +983,7 @@ function renderWorkout(plan) {
           `Trip-adapted for ${plan.travel.location}: ${TRAVEL_EQUIPMENT[plan.travel.equipment] ?? label(plan.travel.equipment)}`,
         )
       : null,
+    plan.place ? h("p", { class: "muted small" }, `Planned for ${plan.place.name}`) : null,
     w.warmup.length ? h("h3", {}, "Warm-up") : null,
     list(w.warmup, "plain"),
     w.exercises.length
@@ -1314,6 +1431,146 @@ function renderHistory() {
           ),
         ]),
   );
+}
+
+// ---------- Locations ----------
+
+/** "Dec 20" for one day, else "Dec 22 – Jan 12". */
+const dateRange = (from, to, joiner = "–") =>
+  from === to ? shortDate(from) : `${shortDate(from)} ${joiner} ${shortDate(to)}`;
+
+const placeNamed = (id) => state.places?.find((place) => place.id === id)?.name ?? "";
+const hasOtherPlaces = () => (state.places?.length ?? 0) > 1;
+
+/** True when the day's plan was made for a different place than the one the user is at. */
+function planIsForOtherPlace() {
+  const plan = currentPlan();
+  if (!plan || plan.travel || state.trip || !hasOtherPlaces()) return false;
+  return (plan.place?.id ?? "main") !== (state.placeByDate?.[dayDate()] ?? "main");
+}
+
+/** Replaces a select's places, keeping the chosen one when it is still there. */
+function fillPlaceOptions(select, places) {
+  const chosen = select.value;
+  select.replaceChildren(...places.map((place) => h("option", { value: place.id }, place.name)));
+  if (places.some((place) => place.id === chosen)) select.value = chosen;
+}
+
+function placeMessage(el, text, isError = false) {
+  fill(el, text);
+  el.className = isError ? "error small" : "muted small";
+}
+
+function renderPlaces() {
+  const places = state.places ?? [];
+  const multi = hasOtherPlaces();
+  const here = state.placeByDate?.[dayDate()] ?? "main";
+
+  $("#place-bar").hidden = !multi || Boolean(state.trip);
+  if (multi) {
+    const select = $("#place-select");
+    fillPlaceOptions(select, places);
+    select.value = here;
+    $("#place-day").textContent =
+      selectedDay === "today" ? "Where you are today" : "Where you'll be tomorrow";
+  }
+
+  const stale = planIsForOtherPlace();
+  $("#place-stale").hidden = !stale;
+  if (stale) {
+    const plan = currentPlan();
+    const madeFor = plan.place?.name ?? placeNamed("main");
+    fill(
+      $("#place-stale"),
+      `This plan was made for ${madeFor}, and you're at ${placeNamed(here)}. Rebuild it to plan with the equipment there.`,
+    );
+  }
+
+  $("#places-none").hidden = multi;
+  $("#places-active").hidden = !multi;
+  if (!multi) return;
+  $("#places-intro").textContent =
+    `Tell the coach which days you're at another location, such as a school break at home. Any day not listed is at ${placeNamed("main")}.`;
+  const stays = state.stays ?? [];
+  fill(
+    $("#stay-list"),
+    stays.length
+      ? stays.map((stay) =>
+          h(
+            "li",
+            {},
+            h("span", { class: "date" }, dateRange(stay.from, stay.to)),
+            h("span", {}, placeNamed(stay.placeId)),
+            h(
+              "button",
+              {
+                type: "button",
+                "aria-label": `Remove ${placeNamed(stay.placeId)}, ${dateRange(stay.from, stay.to, "to")}`,
+                onclick: () =>
+                  setPlace({ placeId: "main", from: stay.from, to: stay.to }, $("#stay-msg")),
+              },
+              "Remove",
+            ),
+          ),
+        )
+      : h("li", { class: "muted small" }, `Every day is at ${placeNamed("main")} for now.`),
+  );
+  const f = $("#stay-form");
+  fillPlaceOptions(f.stayPlace, places);
+  if (!f.stayFrom.value) f.stayFrom.value = state.today;
+  if (!f.stayTo.value) f.stayTo.value = state.today;
+  f.stayTo.min = state.today;
+}
+
+/** Puts the user at a place for a range of days and shows the result. */
+async function setPlace(body, msg) {
+  const epoch = sessionEpoch;
+  try {
+    const next = await api("PUT", "/api/place", body);
+    if (epoch !== sessionEpoch) return false;
+    state = next;
+  } catch (error) {
+    if (epoch !== sessionEpoch) return false;
+    placeMessage(
+      msg,
+      `Couldn't save that: ${(error.problems ?? [error.message]).join("; ")}`,
+      true,
+    );
+    renderPlaces();
+    return false;
+  }
+  placeMessage(msg, `Saved: ${placeNamed(body.placeId)}, ${dateRange(body.from, body.to, "to")}.`);
+  renderDashboard();
+  return true;
+}
+
+function changeDayPlace() {
+  const date = dayDate();
+  setPlace({ placeId: $("#place-select").value, from: date, to: date }, $("#place-msg"));
+}
+
+async function saveStay(event) {
+  event.preventDefault();
+  const f = event.target;
+  const saved = await setPlace(
+    { placeId: f.stayPlace.value, from: f.stayFrom.value, to: f.stayTo.value },
+    $("#stay-msg"),
+  );
+  if (saved) {
+    f.stayFrom.value = "";
+    f.stayTo.value = "";
+    renderPlaces();
+  }
+}
+
+/** Opens the profile at its locations, with a blank row when adding one. */
+function openPlacesOnProfile(add) {
+  openProfile();
+  show("profile");
+  const section = $("#other-places").closest("fieldset");
+  showProfilePage(profilePages.indexOf(section));
+  if (add) addPlaceRow();
+  section.scrollIntoView({ block: "start" });
 }
 
 // ---------- Travel mode ----------
@@ -2184,6 +2441,8 @@ async function start() {
   setupProfilePages();
   $("#profile-form").addEventListener("submit", (event) => saveProfile(event));
   $("#profile-back").addEventListener("click", profileBack);
+  $("#profile-form").trainingDaysMode.addEventListener("change", syncTrainingDays);
+  $("#add-place").addEventListener("click", () => addPlaceRow());
   $("#add-therapy").addEventListener("click", () => addTherapyRow());
   for (const key of COACH_FIELDS) {
     $("#profile-form")[`${key}Auto`].addEventListener("change", syncCoachChoices);
@@ -2222,6 +2481,10 @@ async function start() {
   });
   $("#build-plan").addEventListener("click", buildPlan);
   $("#build-shopping").addEventListener("click", buildShopping);
+  $("#place-select").addEventListener("change", changeDayPlace);
+  $("#stay-form").addEventListener("submit", saveStay);
+  $("#places-add").addEventListener("click", () => openPlacesOnProfile(true));
+  $("#places-edit").addEventListener("click", () => openPlacesOnProfile(false));
   $("#travel-form").addEventListener("submit", startTrip);
   $("#travel-end").addEventListener("click", endTrip);
   $("#travel-plan").addEventListener("click", buildTripPlan);

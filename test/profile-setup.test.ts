@@ -145,6 +145,9 @@ class FakeElement {
       (this.listeners.click ?? []).map((f) => f({ preventDefault() {}, target: this })),
     );
   }
+  closest(): FakeElement | null {
+    return null;
+  }
   focus() {}
   scrollIntoView() {}
   querySelector(selector: string) {
@@ -383,6 +386,14 @@ test("editing a set-up profile saves each page to the profile and opens any sect
 
     await ui.submit(ui.byId("#profile-done"));
     assert.equal(ui.views.at(-1), "dashboard");
+
+    // The dashboard's "manage locations" link opens the page that holds them.
+    const places = LEGENDS.indexOf("Where you train");
+    assert.ok(places > 0, "the form has a Where you train section");
+    ui.byId("#other-places").closest = () => ui.fieldsets[places]!;
+    ui.run("showProfilePage(0); openPlacesOnProfile(false)");
+    assert.equal(ui.page(), places);
+    assert.equal(ui.views.at(-1), "profile");
 
     ui.run("openProfile(); showProfilePage(profilePages.length - 1);");
     assert.equal(ui.next.textContent, "Save and go to dashboard");

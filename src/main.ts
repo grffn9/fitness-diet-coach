@@ -79,6 +79,7 @@ export function formatPlan(plan: DayPlan): string {
             FOOD_SOURCE_INFO[plan.travel.primaryFoodSource].label,
         ]
       : []),
+    ...(plan.place ? [`Location: ${plan.place.name}`] : []),
     "",
     `## Workout · ${w.sessionType} · ~${w.durationMinutes} min`,
     ...(w.warmup.length ? [`Warm-up: ${w.warmup.join("; ")}`] : []),

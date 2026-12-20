@@ -7,11 +7,16 @@ export const PROFILE_TOKEN = "coach.fake-service-token";
 /** Made-up keys in the shape the real ones have, built so that secret scanners ignore them. */
 export const anthropicKey = (who: string) => `sk-ant-${`${who}-fake-`.repeat(4)}`;
 export const geminiKey = (who: string) => `AIza${`${who}-fake-`.repeat(6)}`.slice(0, 60);
+export const openaiKey = (who: string) => `sk-${`${who}-fake-`.repeat(4)}`;
+export const openrouterKey = (who: string) => `sk-or-${`${who}-fake-`.repeat(4)}`;
+export const copilotToken = (who: string) => `gho_${`${who}_fake_`.repeat(4)}`;
 
 const PROVIDERS: Record<string, string> = {
   ANTHROPIC_API_KEY: "anthropic",
   GEMINI_API_KEY: "gemini",
   OPENAI_API_KEY: "openai",
+  OPENROUTER_API_KEY: "openrouter",
+  COPILOT_GITHUB_TOKEN: "copilot",
 };
 
 export interface SeenRequest {
