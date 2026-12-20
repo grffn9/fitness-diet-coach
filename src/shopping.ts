@@ -1,6 +1,13 @@
 import { checkMeals, dailyFoodBudget, dietRules } from "./nutrition.ts";
+import { planPlace } from "./places.ts";
 import { addDays } from "./training.ts";
-import type { DayPlan, Profile, ShoppingItem, ShoppingList } from "./types.ts";
+import {
+  type DayPlan,
+  MAIN_PLACE_ID,
+  type Profile,
+  type ShoppingItem,
+  type ShoppingList,
+} from "./types.ts";
 
 export const DEFAULT_SHOPPING_DAYS = 7;
 export const MAX_SHOPPING_DAYS = 14;
@@ -124,10 +131,17 @@ export function formatAmount(quantity: number | null, unit: string): string {
   return unit ? `${trim(quantity)} ${unit}` : trim(quantity);
 }
 
-/** Sums every ingredient across the plans' meals into one line per ingredient and unit. */
-export function aggregateIngredients(plans: DayPlan[]): ShoppingItem[] {
+/**
+ * Sums every ingredient across the plans' meals into one line per ingredient and unit. With
+ * `placeOf`, each line also lists the locations whose meals use it.
+ */
+export function aggregateIngredients(
+  plans: DayPlan[],
+  placeOf?: (plan: DayPlan) => string,
+): ShoppingItem[] {
   const items = new Map<string, ShoppingItem>();
   for (const plan of plans) {
+    const place = placeOf?.(plan);
     for (const meal of plan.meals.meals) {
       for (const raw of meal.ingredients) {
         const parsed = parseIngredient(raw);
@@ -150,6 +164,9 @@ export function aggregateIngredients(plans: DayPlan[]): ShoppingItem[] {
         }
         item.uses += 1;
         if (parsed.quantity !== null) item.quantity = (item.quantity ?? 0) + parsed.quantity;
+        if (place !== undefined && !item.places?.includes(place)) {
+          item.places = [...(item.places ?? []), place];
+        }
       }
     }
   }
@@ -168,6 +185,37 @@ function flagItems(profile: Profile, items: ShoppingItem[]): void {
       .map((rule) => rule.label);
     item.flags = [...new Set(labels)];
   }
+}
+
+/** "A", "A and B", or "A, B and C". */
+const inWords = (names: string[]) =>
+  names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+
+/** Where a plan's meals are eaten: the trip's location, the plan's place, or the main location. */
+function placeOf(profile: Profile, plan: DayPlan): string {
+  if (plan.travel) return plan.travel.location;
+  return plan.place?.name ?? planPlace(profile, MAIN_PLACE_ID).name;
+}
+
+/**
+ * The location of each planned day, and the note that says whether the list is split by location.
+ * Someone with one location and no trip gets no note.
+ */
+function placesOf(profile: Profile, plans: DayPlan[]) {
+  const byName = new Map<string, string[]>();
+  for (const plan of plans) {
+    const name = placeOf(profile, plan);
+    byName.set(name, [...(byName.get(name) ?? []), plan.date]);
+  }
+  const places = [...byName].map(([name, dates]) => ({ name, dates }));
+  const days = (n: number) => (n === 1 ? "1 day" : `${n} days`);
+  let placeNote = "";
+  if (places.length > 1) {
+    placeNote = `These days span ${inWords(places.map((p) => `${p.name} (${days(p.dates.length)})`))}. Each item says which location's meals use it, so you can buy it there.`;
+  } else if (places[0] && (profile.otherPlaces.length || plans.some((p) => p.travel))) {
+    placeNote = `Every planned day is at ${places[0].name}, so the list isn't split by location.`;
+  }
+  return { places, placeNote };
 }
 
 const BUDGET_PERIOD_DAYS = { daily: 1, weekly: 7, monthly: 365 / 12 };
@@ -191,7 +239,9 @@ export function buildShoppingList(
   const inRange = plans
     .filter((p) => p.date >= startDate && p.date <= endDate)
     .sort((a, b) => a.date.localeCompare(b.date));
-  const items = aggregateIngredients(inRange);
+  const { places, placeNote } = placesOf(profile, inRange);
+  const items = aggregateIngredients(inRange, (plan) => placeOf(profile, plan));
+  if (places.length < 2) for (const item of items) delete item.places;
   flagItems(profile, items);
   const ticked = new Set(previous?.items.filter((i) => i.checked).map((i) => i.key));
   for (const item of items) item.checked = ticked.has(item.key);
@@ -248,5 +298,7 @@ export function buildShoppingList(
     budgetNote: daily.note,
     withinBudget,
     warnings,
+    places,
+    placeNote,
   };
 }

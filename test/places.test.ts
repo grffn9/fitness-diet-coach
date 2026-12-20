@@ -20,6 +20,7 @@ import {
 import { Planner } from "../src/planner.ts";
 import { ValidationError, withProfileDefaults } from "../src/profile.ts";
 import { createServer } from "../src/server.ts";
+import { buildShoppingList } from "../src/shopping.ts";
 import { Store } from "../src/store.ts";
 import { parseTrip } from "../src/travel.ts";
 import type { DayPlan, Profile, Stay } from "../src/types.ts";
@@ -471,6 +472,50 @@ test("a day at another place plans meals with its cooking limit and food, and th
   await new Planner(parents.asker, store, () => NOW).plan("2026-12-04");
   assert.equal(promptOf(parents.calls, "diet").limits.cookingMinutesPerDay, 45);
   assert.equal(promptOf(parents.calls, "diet").foodPlace, undefined);
+});
+
+test("the shopping list notes each item's location when the days span two", () => {
+  const p = student({ otherPlaces: [PARENTS, DORM] });
+  const main = { id: "main", name: "WPI apartment" };
+  const dorm = { id: "dorm", name: "Summer dorm" };
+  const withLunch = (date: string, place: typeof main, lunch: string[]) =>
+    dayPlan(date, {
+      place,
+      meals: { ...dayPlan(date).meals, ...meals(2500, 150, lunch) },
+    } as Partial<DayPlan>);
+  const plans = [
+    withLunch("2026-12-07", main, ["200 g salmon"]),
+    withLunch("2026-12-08", main, ["200 g salmon"]),
+    withLunch("2026-12-09", dorm, ["1 cup instant oats"]),
+  ];
+  const list = buildShoppingList(p, plans, "2026-12-07", 3, null, NOW);
+  assert.deepEqual(list.places, [
+    { name: "WPI apartment", dates: ["2026-12-07", "2026-12-08"] },
+    { name: "Summer dorm", dates: ["2026-12-09"] },
+  ]);
+  assert.match(list.placeNote ?? "", /span WPI apartment \(2 days\) and Summer dorm \(1 day\)/);
+  const item = (name: string) => list.items.find((i) => i.name === name);
+  assert.deepEqual(item("salmon")?.places, ["WPI apartment"]);
+  assert.deepEqual(item("instant oat")?.places, ["Summer dorm"]);
+  assert.deepEqual(item("chicken breast")?.places, ["WPI apartment", "Summer dorm"]);
+
+  // A week at one place says plainly that the list isn't split.
+  const one = buildShoppingList(p, plans.slice(0, 2), "2026-12-07", 2, null, NOW);
+  assert.match(
+    one.placeNote ?? "",
+    /Every planned day is at WPI apartment, so the list isn't split/,
+  );
+  assert.equal(
+    one.items.some((i) => i.places),
+    false,
+  );
+  // Someone with one location gets no note, as before.
+  const plain = buildShoppingList(profile(), [dayPlan("2026-12-07")], "2026-12-07", 1, null, NOW);
+  assert.equal(plain.placeNote, "");
+  assert.equal(
+    plain.items.some((i) => i.places),
+    false,
+  );
 });
 
 test("a trip wins over the place for the day", async () => {
