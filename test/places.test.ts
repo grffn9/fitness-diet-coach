@@ -9,7 +9,14 @@ import { ROOT } from "../src/app.ts";
 import { AuthStore } from "../src/auth.ts";
 import { formatPlan } from "../src/main.ts";
 import { dailyTargets } from "../src/nutrition.ts";
-import { atPlace, parseStay, placeIdOn, placeList, withStay } from "../src/places.ts";
+import {
+  atPlace,
+  dietPlacePrompt,
+  parseStay,
+  placeIdOn,
+  placeList,
+  withStay,
+} from "../src/places.ts";
 import { Planner } from "../src/planner.ts";
 import { ValidationError, withProfileDefaults } from "../src/profile.ts";
 import { createServer } from "../src/server.ts";
@@ -347,6 +354,123 @@ test("plans at another place use its equipment and keep every medical and diet r
   assert.equal(plain.place, undefined);
   assert.equal(promptOf(one.calls, "exercise").athlete.trainingPlace, undefined);
   assert.doesNotMatch(formatPlan(plain), /Location:/);
+});
+
+/** A dorm with a kitchenette, where the student cooks far less than at the apartment. */
+const DORM = {
+  ...PARENTS,
+  id: "dorm",
+  name: "Summer dorm",
+  cookingMinutes: 10,
+  foodSource: "kitchenette",
+};
+
+test("a place can set its own cooking limit and food source, or keep the main location's", () => {
+  const p = student({
+    cookingMinutes: 45,
+    constraints: ["gluten_free"],
+    dietStyle: "vegetarian",
+    conditions: ["type2_diabetes"],
+    otherPlaces: [
+      PARENTS,
+      DORM,
+      { ...PARENTS, id: "cafe", name: "Cafe job", foodSource: "restaurants" },
+    ],
+  });
+  assert.equal(p.otherPlaces[1]?.cookingMinutes, 10);
+  assert.equal(p.otherPlaces[1]?.foodSource, "kitchenette");
+  assert.equal("cookingMinutes" in p.otherPlaces[0]!, false, "left out, it is the main one's");
+
+  // A place with no food settings eats as the main location does.
+  assert.equal(atPlace(p, "parents").cookingMinutes, 45);
+  const dorm = atPlace(p, "dorm");
+  assert.equal(dorm.cookingMinutes, 10);
+  // A food source caps the limit, as in Travel mode: restaurants allow 5 minutes.
+  assert.equal(atPlace(p, "cafe").cookingMinutes, 5);
+  assert.equal(
+    atPlace(student({ cookingMinutes: "auto", otherPlaces: [DORM] }), "dorm").cookingMinutes,
+    10,
+  );
+  // Allergies, diet rules and medical rules never change by place.
+  for (const id of ["parents", "dorm", "cafe"]) {
+    const at = atPlace(p, id);
+    assert.equal(at.allergies, "peanuts");
+    assert.deepEqual(at.constraints, ["gluten_free"]);
+    assert.equal(at.dietStyle, "vegetarian");
+    assert.deepEqual(at.conditions, ["type2_diabetes"]);
+    assert.equal(at.injuries, "avoid overhead press");
+  }
+  assert.equal(p.cookingMinutes, 45, "the saved profile is not changed");
+
+  assert.equal(dietPlacePrompt(p, "parents"), undefined);
+  assert.equal(dietPlacePrompt(p, "main"), undefined);
+  assert.equal(dietPlacePrompt(p, "dorm")?.foodSourceLabel, "Kitchenette or microwave");
+
+  const problems = (place: Record<string, unknown>) => {
+    try {
+      student({ otherPlaces: [{ ...PARENTS, ...place }] });
+      return "";
+    } catch (error) {
+      assert.ok(error instanceof ValidationError);
+      return error.problems.join();
+    }
+  };
+  assert.match(problems({ cookingMinutes: 1 }), /Cooking time must be a number from 5 to 240/);
+  assert.match(problems({ foodSource: "food truck" }), /Food source must be one of/);
+  assert.equal(problems({ cookingMinutes: "", foodSource: "" }), "");
+  assert.equal(problems({ cookingMinutes: null, foodSource: null }), "");
+});
+
+test("a day at another place plans meals with its cooking limit and food, and the same rules", async () => {
+  const store = new Store(":memory:");
+  const p = student({ cookingMinutes: 45, otherPlaces: [PARENTS, DORM] });
+  store.saveProfile(p);
+  store.setStay(stay("dorm", TODAY), TODAY);
+  const targets = dailyTargets(p, [], { trainingDay: true });
+  const dumbbells = {
+    ...WORKOUT,
+    exercises: [
+      { name: "Dumbbell row", sets: 3, reps: "10", rest: "90 s", intensity: "RPE 7", notes: "" },
+    ],
+  };
+  const { asker, calls } = scriptedAsker((agent, attempt) => {
+    if (agent === "exercise") return dumbbells;
+    // The first answer takes 45 minutes, fine at the apartment; the dorm's limit sends it back.
+    return attempt === 1
+      ? meals(targets.calories, targets.proteinG)
+      : meals(targets.calories, targets.proteinG, ["rice"], { prepMinutes: 3, recipe: [] });
+  });
+  const plan = await new Planner(asker, store, () => NOW).plan(TODAY);
+
+  const diet = promptOf(calls, "diet");
+  assert.equal(diet.limits.cookingMinutesPerDay, 10);
+  assert.equal(diet.foodPlace.name, "Summer dorm");
+  assert.equal(diet.foodPlace.primaryFoodSource, "kitchenette");
+  assert.match(diet.foodPlace.guidance, /microwave/);
+  assert.match(diet.foodPlace.rule, /allergy/);
+  assert.equal(diet.hardRules.allergies, "peanuts");
+  const retry = calls.filter((c) => c.agent === "diet")[1];
+  assert.match(retry?.messages.at(-1)?.content ?? "", /cooking limit is 10 min/);
+  assert.equal(plan.meals.meals[0]?.prepMinutes, 3);
+  assert.deepEqual(plan.place, { id: "dorm", name: "Summer dorm" });
+
+  // Back at the main location the next day, the brief is the main one's again.
+  const next = scriptedAsker((agent) =>
+    agent === "exercise" ? WORKOUT : meals(targets.calories, targets.proteinG),
+  );
+  await new Planner(next.asker, store, () => NOW).plan("2026-12-02");
+  const home = promptOf(next.calls, "diet");
+  assert.equal(home.limits.cookingMinutesPerDay, 45);
+  assert.equal(home.foodPlace, undefined);
+
+  // A place with no food settings of its own adds nothing to the brief.
+  store.setStay(stay("parents", "2026-12-04"), TODAY);
+  const parents = scriptedAsker((agent) =>
+    agent === "exercise" ? dumbbells : meals(targets.calories, targets.proteinG),
+  );
+  await new Planner(parents.asker, store, () => NOW).plan("2026-12-04");
+  assert.equal(promptOf(parents.calls, "diet").limits.cookingMinutesPerDay, 45);
+  assert.equal(promptOf(parents.calls, "diet").foodPlace, undefined);
 });
 
 test("a trip wins over the place for the day", async () => {

@@ -10,6 +10,7 @@ import {
   minutesOfDay,
 } from "./nutrition.ts";
 import { activeTherapies, THERAPY_NAMES } from "./profile.ts";
+import { dietPlacePrompt } from "./places.ts";
 import { dietTravelPrompt, exerciseTravelPrompt } from "./travel.ts";
 import {
   availableEquipment,
@@ -172,6 +173,7 @@ Respect the drinking limit: with maxAlcoholicDrinksToday at 0, use no alcohol an
 Give each meal a suggested eating time ("HH:MM", 24-hour) spread sensibly through the day, at least the eating time apart; on a training day put a carb-rich meal or snack 1-3 hours before training and a protein-rich meal soon after.
 Give a step-by-step recipe for every meal that takes more than 5 minutes to make: short, numbered-in-order steps with heat, times and amounts. A no-prep meal can have an empty recipe.
 When the prompt has a travel section, plan meals the user can actually get from its primary food source where they are (for example ordered restaurant dishes or convenience-store items when there is no kitchen), list each dish's main ingredients, and still obey every allergy, constraint and diet rule.
+When the prompt has a foodPlace section, the user is at that location today: plan with its food source and kitchen, and still obey every allergy, constraint and diet rule.
 Name ingredients plainly with amounts, such as "150 g chicken breast" or "1 cup cooked brown rice". Use the qualified name for a safe swap, such as "gluten-free pasta" or "oat milk".
 Reply with one JSON object only, no prose, in this shape:
 {"meals": [{"slot": string, "suggestedTime": "HH:MM", "title": string, "ingredients": [string], "instructions": string, "recipe": [string], "prepMinutes": number, "eatingMinutes": number, "estimatedCost": number, "drink": string, "alcoholDrinks": number, "calories": number, "proteinG": number, "carbsG": number, "fatG": number}],
@@ -419,6 +421,8 @@ export interface DietContext {
   history?: HistoryDay[];
   /** The active trip, when planning in Travel mode. */
   trip?: Trip;
+  /** The place the user is at that day, when the profile has more than one. */
+  place?: PlanPlace;
 }
 
 export const CONSTRAINT_TEXT: Record<string, string> = {
@@ -439,6 +443,7 @@ export const CONSTRAINT_TEXT: Record<string, string> = {
 
 export function dietPrompt(profile: Profile, ctx: DietContext): string {
   const limits = ctx.limits ?? mealLimits(profile);
+  const foodPlace = ctx.place ? dietPlacePrompt(profile, ctx.place.id) : undefined;
   return JSON.stringify(
     {
       task:
@@ -486,6 +491,7 @@ export function dietPrompt(profile: Profile, ctx: DietContext): string {
         notes: profile.dietNotes,
       },
       ...(ctx.trip ? { travel: dietTravelPrompt(ctx.trip) } : {}),
+      ...(foodPlace ? { foodPlace } : {}),
       goal: profile.goal,
       weightTrendKgPerWeek: ctx.weightKgPerWeek,
       mealCooldown: {

@@ -82,7 +82,10 @@ export const MAIN_PLACE_ID = "main";
 /** What the main place is called until the user names it. */
 export const MAIN_PLACE_LABEL = "Main location";
 
-/** Another place the user trains, such as their parents' house, with the equipment there. */
+/**
+ * Another place the user trains, such as their parents' house, with the equipment there and,
+ * optionally, its own kitchen and food.
+ */
 export interface TrainingPlace {
   id: string;
   name: string;
@@ -90,6 +93,10 @@ export interface TrainingPlace {
   equipment: Equipment;
   homeEquipment: string;
   gymEquipment: string;
+  /** The daily cooking limit there, in minutes. Absent: the main location's. */
+  cookingMinutes?: number;
+  /** Where most food comes from there, as in Travel mode. Absent: as at the main location. */
+  foodSource?: FoodSource;
 }
 
 /**

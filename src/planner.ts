@@ -241,6 +241,7 @@ export class Planner {
           limits,
           history,
           ...(trip ? { trip } : {}),
+          ...(place ? { place } : {}),
         },
         progress,
       ),
