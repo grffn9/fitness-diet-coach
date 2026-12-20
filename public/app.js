@@ -332,6 +332,14 @@ function resetUserState() {
   $("#shopping-status").textContent = "";
   $("#travel-form").reset();
   $("#travel-msg").textContent = "";
+  $("#stay-form").reset();
+  $("#stay-msg").textContent = "";
+  $("#place-msg").textContent = "";
+  fill($("#stay-list"));
+  $("#place-bar").hidden = true;
+  $("#place-stale").hidden = true;
+  placeRows = [];
+  $("#other-places").replaceChildren();
   fill($("#travel-summary"));
   fill($("#travel-banner"));
   $("#travel-banner").hidden = true;
@@ -711,10 +719,11 @@ function renderDashboard() {
 
   renderPlanStatus();
   $("#build-plan").textContent = plan ? "Rebuild" : "Build plan";
-  $("#build-plan").className = plan ? "" : "primary";
+  $("#build-plan").className = plan && !planIsForOtherPlace() ? "" : "primary";
   $("#build-plan").disabled = Boolean(state.planning?.includes(dayDate()));
 
   renderTravel();
+  renderPlaces();
   renderWorkout(plan);
   renderMeals(plan);
   renderCheckIn();
@@ -827,6 +836,7 @@ function renderWorkout(plan) {
           `Trip-adapted for ${plan.travel.location}: ${TRAVEL_EQUIPMENT[plan.travel.equipment] ?? label(plan.travel.equipment)}`,
         )
       : null,
+    plan.place ? h("p", { class: "muted small" }, `Planned for ${plan.place.name}`) : null,
     w.warmup.length ? h("h3", {}, "Warm-up") : null,
     list(w.warmup, "plain"),
     w.exercises.length
@@ -1270,6 +1280,144 @@ function renderHistory() {
           ),
         ]),
   );
+}
+
+// ---------- Locations ----------
+
+/** "Dec 20" for one day, else "Dec 22 – Jan 12". */
+const dateRange = (from, to, joiner = "–") =>
+  from === to ? shortDate(from) : `${shortDate(from)} ${joiner} ${shortDate(to)}`;
+
+const placeNamed = (id) => state.places?.find((place) => place.id === id)?.name ?? "";
+const hasOtherPlaces = () => (state.places?.length ?? 0) > 1;
+
+/** True when the day's plan was made for a different place than the one the user is at. */
+function planIsForOtherPlace() {
+  const plan = currentPlan();
+  if (!plan || plan.travel || state.trip || !hasOtherPlaces()) return false;
+  return (plan.place?.id ?? "main") !== (state.placeByDate?.[dayDate()] ?? "main");
+}
+
+/** Replaces a select's places, keeping the chosen one when it is still there. */
+function fillPlaceOptions(select, places) {
+  const chosen = select.value;
+  select.replaceChildren(...places.map((place) => h("option", { value: place.id }, place.name)));
+  if (places.some((place) => place.id === chosen)) select.value = chosen;
+}
+
+function placeMessage(el, text, isError = false) {
+  fill(el, text);
+  el.className = isError ? "error small" : "muted small";
+}
+
+function renderPlaces() {
+  const places = state.places ?? [];
+  const multi = hasOtherPlaces();
+  const here = state.placeByDate?.[dayDate()] ?? "main";
+
+  $("#place-bar").hidden = !multi || Boolean(state.trip);
+  if (multi) {
+    const select = $("#place-select");
+    fillPlaceOptions(select, places);
+    select.value = here;
+    $("#place-day").textContent =
+      selectedDay === "today" ? "Where you are today" : "Where you'll be tomorrow";
+  }
+
+  const stale = planIsForOtherPlace();
+  $("#place-stale").hidden = !stale;
+  if (stale) {
+    const plan = currentPlan();
+    const madeFor = plan.place?.name ?? placeNamed("main");
+    fill(
+      $("#place-stale"),
+      `This plan was made for ${madeFor}, and you're at ${placeNamed(here)}. Rebuild it to plan with the equipment there.`,
+    );
+  }
+
+  $("#places-none").hidden = multi;
+  $("#places-active").hidden = !multi;
+  if (!multi) return;
+  $("#places-intro").textContent =
+    `Tell the coach which days you're at another location, such as a school break at home. Any day not listed is at ${placeNamed("main")}.`;
+  const stays = state.stays ?? [];
+  fill(
+    $("#stay-list"),
+    stays.length
+      ? stays.map((stay) =>
+          h(
+            "li",
+            {},
+            h("span", { class: "date" }, dateRange(stay.from, stay.to)),
+            h("span", {}, placeNamed(stay.placeId)),
+            h(
+              "button",
+              {
+                type: "button",
+                "aria-label": `Remove ${placeNamed(stay.placeId)}, ${dateRange(stay.from, stay.to, "to")}`,
+                onclick: () =>
+                  setPlace({ placeId: "main", from: stay.from, to: stay.to }, $("#stay-msg")),
+              },
+              "Remove",
+            ),
+          ),
+        )
+      : h("li", { class: "muted small" }, `Every day is at ${placeNamed("main")} for now.`),
+  );
+  const f = $("#stay-form");
+  fillPlaceOptions(f.stayPlace, places);
+  if (!f.stayFrom.value) f.stayFrom.value = state.today;
+  if (!f.stayTo.value) f.stayTo.value = state.today;
+  f.stayTo.min = state.today;
+}
+
+/** Puts the user at a place for a range of days and shows the result. */
+async function setPlace(body, msg) {
+  const epoch = sessionEpoch;
+  try {
+    const next = await api("PUT", "/api/place", body);
+    if (epoch !== sessionEpoch) return false;
+    state = next;
+  } catch (error) {
+    if (epoch !== sessionEpoch) return false;
+    placeMessage(
+      msg,
+      `Couldn't save that: ${(error.problems ?? [error.message]).join("; ")}`,
+      true,
+    );
+    renderPlaces();
+    return false;
+  }
+  placeMessage(msg, `Saved: ${placeNamed(body.placeId)}, ${dateRange(body.from, body.to, "to")}.`);
+  renderDashboard();
+  return true;
+}
+
+function changeDayPlace() {
+  const date = dayDate();
+  setPlace({ placeId: $("#place-select").value, from: date, to: date }, $("#place-msg"));
+}
+
+async function saveStay(event) {
+  event.preventDefault();
+  const f = event.target;
+  const saved = await setPlace(
+    { placeId: f.stayPlace.value, from: f.stayFrom.value, to: f.stayTo.value },
+    $("#stay-msg"),
+  );
+  if (saved) {
+    f.stayFrom.value = "";
+    f.stayTo.value = "";
+    renderPlaces();
+  }
+}
+
+/** Opens the profile at its locations, with a blank row when adding one. */
+function openPlacesOnProfile(add) {
+  fillProfile(state?.profile ?? null);
+  show("profile");
+  if (add) addPlaceRow();
+  $("#other-places").closest("fieldset").scrollIntoView({ block: "start" });
 }
 
 // ---------- Travel mode ----------
@@ -2175,6 +2323,10 @@ async function start() {
   });
   $("#build-plan").addEventListener("click", buildPlan);
   $("#build-shopping").addEventListener("click", buildShopping);
+  $("#place-select").addEventListener("change", changeDayPlace);
+  $("#stay-form").addEventListener("submit", saveStay);
+  $("#places-add").addEventListener("click", () => openPlacesOnProfile(true));
+  $("#places-edit").addEventListener("click", () => openPlacesOnProfile(false));
   $("#travel-form").addEventListener("submit", startTrip);
   $("#travel-end").addEventListener("click", endTrip);
   $("#travel-plan").addEventListener("click", buildTripPlan);

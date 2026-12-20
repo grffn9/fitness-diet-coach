@@ -552,6 +552,15 @@
 
         <div id="travel-banner" class="banner travel" role="status" hidden></div>
 
+        <div id="place-bar" class="place-bar" hidden>
+          <label
+            ><span id="place-day">Where you are today</span>
+            <select id="place-select"></select>
+          </label>
+          <p id="place-msg" class="muted small" role="status"></p>
+        </div>
+        <div id="place-stale" class="banner warn" role="status" hidden></div>
+
         <div class="plan-bar">
           <span id="plan-status" class="muted"></span>
           <button type="button" id="build-plan" class="primary">Build plan</button>
@@ -562,6 +571,7 @@
           <a href="#meals-card">Meals</a>
           <a href="#checkin-card">Check in</a>
           <a href="#shopping-card">Shopping</a>
+          <a href="#places-card">Locations</a>
           <a href="#travel-card">Travel</a>
           <a href="#dining-card">Eating out</a>
         </nav>
@@ -713,6 +723,49 @@
           </div>
           <div class="band-body">
             <ul id="shopping-items" class="shopping"></ul>
+          </div>
+        </article>
+
+        <article class="card band" id="places-card">
+          <div class="band-head">
+            <h2>Locations</h2>
+            <p id="places-intro" class="muted small">
+              Tell the coach which days you're at another location, such as a school break at home,
+              and it plans with the equipment there.
+            </p>
+          </div>
+          <div class="band-body">
+            <div id="places-none">
+              <p class="small">
+                You train in one place. Add another, such as your parents' house, and the coach uses
+                the equipment there on the days you're at it.
+              </p>
+              <button type="button" id="places-add">Add a location</button>
+            </div>
+            <div id="places-active" hidden>
+              <ul id="stay-list" class="history stays"></ul>
+              <form id="stay-form" novalidate>
+                <div class="grid">
+                  <label
+                    >Location
+                    <select name="stayPlace"></select>
+                  </label>
+                  <label
+                    >From
+                    <input name="stayFrom" type="date" required />
+                  </label>
+                  <label
+                    >Until
+                    <input name="stayTo" type="date" required />
+                  </label>
+                </div>
+                <p id="stay-msg" class="muted small" role="status"></p>
+                <div class="actions">
+                  <button type="button" id="places-edit">Edit locations</button>
+                  <button type="submit" class="primary">Save dates</button>
+                </div>
+              </form>
+            </div>
           </div>
         </article>
 

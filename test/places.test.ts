@@ -397,3 +397,29 @@ test("the place API needs a session, checks the range and keeps each user's plac
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test("the page has location controls built without innerHTML or style attributes", () => {
+  const html = readFileSync(path.join(ROOT, "public", "index.html"), "utf8");
+  const js = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
+  for (const name of ["placeName", "trainingDaysMode", "stayPlace", "stayFrom", "stayTo"]) {
+    assert.ok(html.includes(`name="${name}"`), `index.html missing ${name}`);
+  }
+  for (const id of [
+    "other-places",
+    "add-place",
+    "place-select",
+    "place-stale",
+    "stay-form",
+    "stay-list",
+    "places-add",
+    "places-edit",
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `index.html missing #${id}`);
+    assert.ok(js.includes(`#${id}`), `app.js doesn't use #${id}`);
+  }
+  assert.match(html, /id="places-card"/);
+  assert.match(html, /href="#places-card"/);
+  assert.match(js, /"\/api\/place"/);
+  assert.doesNotMatch(js, /innerHTML/);
+  assert.equal(/\sstyle=/.test(html), false);
+});
