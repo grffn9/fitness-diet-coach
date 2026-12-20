@@ -380,7 +380,7 @@
           </fieldset>
 
           <fieldset>
-            <legend>Diet, budget &amp; drinking</legend>
+            <legend>Diet and meals</legend>
             <div class="grid">
               <label
                 >Diet style
@@ -441,6 +441,46 @@
                   value="30"
                 />
               </div>
+            </div>
+            <label
+              >Other diet notes
+              <textarea
+                name="dietNotes"
+                rows="2"
+                placeholder="e.g. no breakfast on weekdays, meal-prep friendly"
+              ></textarea>
+            </label>
+          </fieldset>
+
+          <fieldset>
+            <legend>Allergies and foods</legend>
+            <div class="field">
+              <span class="label">Constraints</span>
+              <div class="chips" id="constraints"></div>
+            </div>
+            <div class="grid">
+              <label
+                >Allergies (comma-separated)
+                <input name="allergies" placeholder="e.g. sesame, kiwi" />
+              </label>
+              <label
+                >Foods you dislike
+                <input name="dislikes" placeholder="e.g. olives, tuna" />
+              </label>
+            </div>
+            <label
+              >Meals and cuisines you like right now
+              <textarea
+                name="favoriteMeals"
+                rows="2"
+                placeholder="e.g. Greek yogurt bowls, chicken burrito bowls, Thai curries"
+              ></textarea>
+            </label>
+          </fieldset>
+
+          <fieldset>
+            <legend>Budget and drinking</legend>
+            <div class="grid">
               <label
                 >Food budget (optional)
                 <input
@@ -467,28 +507,6 @@
                 name="foodBudgetNotes"
                 rows="2"
                 placeholder="e.g. store brands, bulk staples, avoid expensive specialty items"
-              ></textarea>
-            </label>
-            <div class="field">
-              <span class="label">Constraints</span>
-              <div class="chips" id="constraints"></div>
-            </div>
-            <div class="grid">
-              <label
-                >Allergies (comma-separated)
-                <input name="allergies" placeholder="e.g. sesame, kiwi" />
-              </label>
-              <label
-                >Foods you dislike
-                <input name="dislikes" placeholder="e.g. olives, tuna" />
-              </label>
-            </div>
-            <label
-              >Meals and cuisines you like right now
-              <textarea
-                name="favoriteMeals"
-                rows="2"
-                placeholder="e.g. Greek yogurt bowls, chicken burrito bowls, Thai curries"
               ></textarea>
             </label>
             <div class="grid">
@@ -519,14 +537,6 @@
                 name="drinkingNotes"
                 rows="2"
                 placeholder="e.g. black coffee, sparkling water, green tea; avoid sugary sodas"
-              ></textarea>
-            </label>
-            <label
-              >Other diet notes
-              <textarea
-                name="dietNotes"
-                rows="2"
-                placeholder="e.g. no breakfast on weekdays, meal-prep friendly"
               ></textarea>
             </label>
           </fieldset>
