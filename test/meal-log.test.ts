@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
-import type { ChatMessage, RunEvent } from "model-backends";
-import type { Asker } from "../src/agents.ts";
-import { ImageBackendUnavailableError, type AskOptions } from "../src/app.ts";
+import { ImageBackendUnavailableError } from "../src/app.ts";
 import {
   checkMealEstimate,
   dayIntake,
@@ -14,66 +15,17 @@ import {
 } from "../src/meal-log.ts";
 import { ValidationError } from "../src/profile.ts";
 import { emptyCoachData, loadCoachData, Store } from "../src/store.ts";
-import type { DayPlan, LoggedMeal } from "../src/types.ts";
-import { meals, profile, WORKOUT } from "./helpers.ts";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
-
-const TODAY = "2026-12-20";
-const TINY_PNG_BASE64 =
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-const PHOTO = { name: "lunch.png", mime: "image/png", data: TINY_PNG_BASE64 };
-
-/** What a vision model might say about a photo of a burrito bowl. */
-export function burritoEstimate(overrides: Record<string, unknown> = {}) {
-  return {
-    title: "Chicken burrito bowl",
-    items: [
-      { name: "grilled chicken", portion: "150 g", calories: 250 },
-      { name: "white rice", portion: "1 cup", calories: 205 },
-      { name: "black beans", portion: "1/2 cup", calories: 115 },
-      { name: "guacamole", portion: "2 tbsp", calories: 50 },
-    ],
-    calories: 620,
-    proteinG: 50,
-    carbsG: 70,
-    fatG: 14,
-    fiberG: 11,
-    sugarG: 3,
-    sodiumMg: 900,
-    alcoholDrinks: 0,
-    confidence: "medium",
-    notes: "Portions judged against the bowl's size.",
-    ...overrides,
-  };
-}
-
-/** A stand-in model that answers every call with `answer(attempt)` and records each call. */
-export function estimateAsker(answer: (attempt: number) => unknown) {
-  const calls: { messages: ChatMessage[]; options: AskOptions }[] = [];
-  const asker: Asker = {
-    async *ask(prompt: string | ChatMessage[], options: AskOptions = {}): AsyncGenerator<RunEvent> {
-      const messages =
-        typeof prompt === "string" ? [{ role: "user" as const, content: prompt }] : prompt;
-      calls.push({ messages: [...messages], options });
-      const value = answer(calls.length);
-      if (value instanceof Error) throw value;
-      yield { type: "attempt", backend: "fake", label: "Vision model" };
-      yield { type: "text", text: "```json\n" + JSON.stringify(value) + "\n```" };
-      yield {
-        type: "done",
-        backend: "fake",
-        label: "Vision model",
-        inputTokens: 1,
-        outputTokens: 1,
-        usd: 0,
-        latencyMs: 1,
-      };
-    },
-  };
-  return { asker, calls };
-}
+import {
+  burritoEstimate,
+  estimateAsker,
+  logged,
+  NOW,
+  PHOTO,
+  planFor,
+  TINY_PNG_BASE64,
+  TODAY,
+} from "./meal-fixtures.ts";
+import { profile } from "./helpers.ts";
 
 function problemsOf(fn: () => unknown): string[] {
   try {
@@ -103,11 +55,14 @@ test("an estimate request takes a photo or a description, for today or an earlie
   assert.equal(described.date, "2026-12-19");
   assert.equal(described.replaces, null);
 
-  assert.deepEqual(problemsOf(() => parseMealEstimateRequest({}, TODAY)), [
-    "Take a photo of the meal or describe it",
-  ]);
+  assert.deepEqual(
+    problemsOf(() => parseMealEstimateRequest({}, TODAY)),
+    ["Take a photo of the meal or describe it"],
+  );
   assert.match(
-    problemsOf(() => parseMealEstimateRequest({ description: "soup", date: "2026-12-21" }, TODAY))[0]!,
+    problemsOf(() =>
+      parseMealEstimateRequest({ description: "soup", date: "2026-12-21" }, TODAY),
+    )[0]!,
     /future/,
   );
   assert.match(
@@ -117,7 +72,9 @@ test("an estimate request takes a photo or a description, for today or an earlie
     /Meal photo must be JPEG, PNG, GIF, or WebP/,
   );
   assert.match(
-    problemsOf(() => parseMealEstimateRequest({ description: "soup", replaces: "Lunch" }, TODAY))[0]!,
+    problemsOf(() =>
+      parseMealEstimateRequest({ description: "soup", replaces: "Lunch" }, TODAY),
+    )[0]!,
     /replaces/,
   );
 });
@@ -232,45 +189,6 @@ test("estimateMeal says so when the model finds no food after a retry", async ()
   assert.equal(calls.length, 2, "asks once more with the problem listed");
 });
 
-const NOW = new Date(`${TODAY}T13:00:00Z`);
-
-/** A plan whose three meals are 700 kcal, 50 g protein each, from the shared test helper. */
-export function planFor(date: string, overrides: (i: number) => Record<string, unknown> = () => ({})): DayPlan {
-  const m = meals(2100, 150, ["rice"], overrides);
-  return {
-    date,
-    createdAt: `${date}T06:00:00Z`,
-    split: { id: "full_body", label: "Full body", rotation: ["full_body"], why: "" },
-    flags: [],
-    workout: WORKOUT,
-    meals: {
-      ...m,
-      targets: { calories: 2100, proteinG: 150, carbsG: 230, fatG: 65, why: [] },
-      warnings: [],
-    },
-    models: { exercise: "Fake", diet: "Fake" },
-  };
-}
-
-/** An approved log, as parseLoggedMeal makes it. */
-export function logged(overrides: Record<string, unknown> = {}): LoggedMeal {
-  return parseLoggedMeal(
-    {
-      date: TODAY,
-      title: "Chicken burrito bowl",
-      calories: 620,
-      proteinG: 50,
-      carbsG: 70,
-      fatG: 14,
-      source: "photo",
-      model: "Vision model",
-      ...overrides,
-    },
-    TODAY,
-    NOW,
-  );
-}
-
 test("an approved meal keeps the user's numbers, edited or not, and drops anything unknown", () => {
   const meal = parseLoggedMeal(
     {
@@ -301,7 +219,9 @@ test("an approved meal keeps the user's numbers, edited or not, and drops anythi
     /title.*calories/is,
   );
   assert.match(
-    problemsOf(() => parseLoggedMeal({ title: "Toast", calories: 100, source: "camera" }, TODAY, NOW))[0]!,
+    problemsOf(() =>
+      parseLoggedMeal({ title: "Toast", calories: 100, source: "camera" }, TODAY, NOW),
+    )[0]!,
     /source/,
   );
 });
@@ -309,7 +229,10 @@ test("an approved meal keeps the user's numbers, edited or not, and drops anythi
 test("the store keeps each day's logged meals, removes one by id and caps a day", () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "fdc-meal-log-"));
   try {
-    writeFileSync(path.join(dir, "coach.json"), JSON.stringify({ ...emptyCoachData(), mealLogs: undefined }));
+    writeFileSync(
+      path.join(dir, "coach.json"),
+      JSON.stringify({ ...emptyCoachData(), mealLogs: undefined }),
+    );
     assert.deepEqual(loadCoachData(path.join(dir, "coach.json")).mealLogs, {}, "older files load");
     const store = new Store(dir);
     const first = store.saveMealLog(logged());
@@ -325,9 +248,13 @@ test("the store keeps each day's logged meals, removes one by id and caps a day"
     );
     assert.equal(store.deleteMealLog(TODAY, first.id), true);
     assert.equal(store.deleteMealLog(TODAY, first.id), false);
-    assert.deepEqual(store.mealLogs(TODAY).map((m) => m.id), [second.id]);
+    assert.deepEqual(
+      store.mealLogs(TODAY).map((m) => m.id),
+      [second.id],
+    );
 
-    for (let i = 1; i < MAX_MEAL_LOGS_PER_DAY; i++) store.saveMealLog(logged({ title: `Snack ${i}` }));
+    for (let i = 1; i < MAX_MEAL_LOGS_PER_DAY; i++)
+      store.saveMealLog(logged({ title: `Snack ${i}` }));
     assert.throws(() => store.saveMealLog(logged({ title: "One too many" })), /at most/);
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -157,10 +157,7 @@ type EstimateValue = Omit<MealEstimate, "date" | "replaces" | "source" | "model"
 const amount = (v: unknown) => Math.max(0, Math.round(num(v)));
 
 /** Reads and checks the model's estimate. Rule breaks become warnings: the meal is already eaten. */
-export function checkMealEstimate(
-  raw: unknown,
-  profile: Profile,
-): Check<EstimateValue> {
+export function checkMealEstimate(raw: unknown, profile: Profile): Check<EstimateValue> {
   const o = obj(raw);
   const items: MealItem[] = (Array.isArray(o.items) ? o.items : []).flatMap((entry) => {
     const x = obj(entry);
@@ -168,9 +165,15 @@ export function checkMealEstimate(
     return name ? [{ name, portion: str(x.portion), calories: amount(x.calories) }] : [];
   });
   const itemCalories = items.reduce((sum, item) => sum + item.calories, 0);
-  const calories = o.calories === undefined || o.calories === null ? itemCalories : amount(o.calories);
+  const calories =
+    o.calories === undefined || o.calories === null ? itemCalories : amount(o.calories);
   const value = {
-    title: str(o.title) || items.map((item) => item.name).join(", ").slice(0, 200),
+    title:
+      str(o.title) ||
+      items
+        .map((item) => item.name)
+        .join(", ")
+        .slice(0, 200),
     items,
     calories,
     proteinG: amount(o.proteinG),
@@ -289,7 +292,13 @@ export function parseLoggedMeal(input: unknown, today: string, now: Date): Logge
       const x = obj(entry);
       const name = str(x.name).slice(0, 120);
       return name
-        ? [{ name, portion: str(x.portion).slice(0, 60), calories: Math.min(10_000, amount(x.calories)) }]
+        ? [
+            {
+              name,
+              portion: str(x.portion).slice(0, 60),
+              calories: Math.min(10_000, amount(x.calories)),
+            },
+          ]
         : [];
     });
   if (r.problems.length) throw new ValidationError(r.problems);
