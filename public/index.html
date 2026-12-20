@@ -220,10 +220,21 @@
                   <option value="bodyweight">Bodyweight only</option>
                 </select>
               </label>
-              <label
-                >Workout time limit (minutes)
-                <input name="sessionMinutes" type="number" min="15" max="180" value="60" />
-              </label>
+              <div class="coach-choice">
+                <label for="sessionMinutes">Workout time limit (minutes)</label>
+                <label class="check">
+                  <input type="checkbox" name="sessionMinutesAuto" />
+                  Let the coach decide
+                </label>
+                <input
+                  id="sessionMinutes"
+                  name="sessionMinutes"
+                  type="number"
+                  min="15"
+                  max="180"
+                  value="60"
+                />
+              </div>
               <label
                 >Activity outside training
                 <select name="activityLevel">
@@ -340,13 +351,29 @@
                   <option value="paleo">Paleo</option>
                 </select>
               </label>
-              <label
-                >Meals and snacks per day
-                <input name="mealsPerDay" type="number" min="2" max="6" value="3" />
-              </label>
-              <label
-                >Cooking time per day (minutes)
+              <div class="coach-choice">
+                <label for="mealsPerDay">Meals and snacks per day</label>
+                <label class="check">
+                  <input type="checkbox" name="mealsPerDayAuto" />
+                  Let the coach decide
+                </label>
                 <input
+                  id="mealsPerDay"
+                  name="mealsPerDay"
+                  type="number"
+                  min="2"
+                  max="6"
+                  value="3"
+                />
+              </div>
+              <div class="coach-choice">
+                <label for="cookingMinutes">Cooking time per day (minutes)</label>
+                <label class="check">
+                  <input type="checkbox" name="cookingMinutesAuto" />
+                  Let the coach decide
+                </label>
+                <input
+                  id="cookingMinutes"
                   name="cookingMinutes"
                   type="number"
                   min="5"
@@ -354,11 +381,23 @@
                   step="any"
                   value="45"
                 />
-              </label>
-              <label
-                >Eating time per meal (minutes)
-                <input name="eatingMinutes" type="number" min="5" max="240" step="any" value="30" />
-              </label>
+              </div>
+              <div class="coach-choice">
+                <label for="eatingMinutes">Eating time per meal (minutes)</label>
+                <label class="check">
+                  <input type="checkbox" name="eatingMinutesAuto" />
+                  Let the coach decide
+                </label>
+                <input
+                  id="eatingMinutes"
+                  name="eatingMinutes"
+                  type="number"
+                  min="5"
+                  max="240"
+                  step="any"
+                  value="30"
+                />
+              </div>
               <label
                 >Food budget (optional)
                 <input

@@ -17,10 +17,12 @@ import {
   checkWorkoutSafety,
   FLAG_RULES,
   needsClearance,
+  sessionLength,
   workoutGuardrails,
   type EquipmentContext,
   type WorkoutGuardrails,
 } from "./training.ts";
+import { COACH_DECIDES } from "./types.ts";
 import type {
   CheckIn,
   DayPlan,
@@ -153,7 +155,7 @@ export const DIET_INSTRUCTIONS = `You are a registered-dietitian-level meal plan
 ${SAFETY}
 Every constraint, allergy and diet style is a hard rule: never include an ingredient that breaks one, including hidden sources (soy sauce has wheat, pesto has nuts, many broths have gluten). Avoid the dislikes.
 Hit the calorie and protein targets within about 5%, and carbs and fat within about 10%. Lean on the favorite meals and cuisines, but never repeat an identical main meal (anything but a snack) from the last 3 days.
-The limits are hard rules too: keep the day's total prep time inside cookingMinutesPerDay (batch-cook or use no-cook meals when time is short), make each meal quick enough to eat within eatingMinutesPerMeal, and keep the day's ingredient cost inside foodBudgetPerDay when one is given, choosing cheaper staples (oats, rice, beans, lentils, eggs, frozen vegetables, seasonal produce) when the budget is tight.
+The limits are hard rules too: keep the day's total prep time inside cookingMinutesPerDay (batch-cook or use no-cook meals when time is short), make each meal quick enough to eat within eatingMinutesPerMeal (when either is null the user left it to you, so choose what suits an ordinary day), and keep the day's ingredient cost inside foodBudgetPerDay when one is given, choosing cheaper staples (oats, rice, beans, lentils, eggs, frozen vegetables, seasonal produce) when the budget is tight.
 Respect the drinking limit: with maxAlcoholicDrinksToday at 0, use no alcohol anywhere, including cooking wine, beer batter or mirin; otherwise include at most that many standard drinks, only if they fit the day, and count their calories in that meal.
 Give each meal a suggested eating time ("HH:MM", 24-hour) spread sensibly through the day, at least the eating time apart; on a training day put a carb-rich meal or snack 1-3 hours before training and a protein-rich meal soon after.
 Give a step-by-step recipe for every meal that takes more than 5 minutes to make: short, numbered-in-order steps with heat, times and amounts. A no-prep meal can have an empty recipe.
@@ -186,6 +188,7 @@ export interface ExerciseContext {
 /** The profile fields and history the exercise agent needs, as a prompt. */
 export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
   const equip = ctx.equipment ?? availableEquipment(profile);
+  const session = sessionLength(profile);
   const guardrails =
     ctx.guardrails ?? workoutGuardrails(profile, ctx.flags, ctx.recent, ctx.recovery);
   const rules = ctx.flags.flatMap((flag) => {
@@ -240,7 +243,12 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
           notes: equip.notes,
           unavailable: [...equip.disallowed],
         },
-        sessionMinutes: profile.sessionMinutes,
+        sessionMinutes: session.minutes,
+        ...(session.chosenBy === "coach"
+          ? {
+              sessionLength: `The user left workout time to the coach; ${session.minutes} minutes is the coach's pick for a ${profile.experience} lifter. Shorter is fine when the session needs less.`,
+            }
+          : {}),
         trainingDaysPerWeek: profile.trainingDays.length,
       },
       medical: {
@@ -407,7 +415,10 @@ export function dietPrompt(profile: Profile, ctx: DietContext): string {
   const limits = ctx.limits ?? mealLimits(profile);
   return JSON.stringify(
     {
-      task: `Plan ${profile.mealsPerDay} meals and snacks for ${ctx.weekday} ${ctx.date}.`,
+      task:
+        profile.mealsPerDay === COACH_DECIDES
+          ? `Plan the meals and snacks for ${ctx.weekday} ${ctx.date}. The user left the number to you: you choose how many, from 2 to 6, to suit the targets and the day.`
+          : `Plan ${profile.mealsPerDay} meals and snacks for ${ctx.weekday} ${ctx.date}.`,
       day: ctx.trainingDay ? `training day (${ctx.sessionType})` : "rest day",
       targets: {
         calories: ctx.targets.calories,
@@ -524,7 +535,7 @@ export function checkMealPlan(
         instructions,
         recipe: recipeSteps(x.recipe ?? x.steps, instructions),
         prepMinutes: Math.round(num(x.prepMinutes)),
-        eatingMinutes: Math.round(num(x.eatingMinutes, limits.eatingMinutes)),
+        eatingMinutes: Math.round(num(x.eatingMinutes, limits.eatingMinutes ?? 0)),
         estimatedCost: cost(x.estimatedCost ?? x.cost),
         drink: str(x.drink ?? x.beverage),
         alcoholDrinks: Math.max(0, num(x.alcoholDrinks)),
@@ -540,6 +551,9 @@ export function checkMealPlan(
   meals.sort((a, b) => at(a) - at(b));
   const problems: string[] = [];
   if (meals.length < 2) problems.push("meals needs at least two entries");
+  if (profile.mealsPerDay === COACH_DECIDES && meals.length > 6) {
+    problems.push(`meals has ${meals.length} entries; plan 2 to 6 meals and snacks`);
+  }
   problems.push(
     ...checkMeals(profile, meals).map((p) => `breaks the user's rules: ${p}. Replace it.`),
   );
