@@ -10,6 +10,9 @@ export const geminiKey = (who: string) => `AIza${`${who}-fake-`.repeat(6)}`.slic
 export const openaiKey = (who: string) => `sk-${`${who}-fake-`.repeat(4)}`;
 export const openrouterKey = (who: string) => `sk-or-${`${who}-fake-`.repeat(4)}`;
 export const copilotToken = (who: string) => `gho_${`${who}_fake_`.repeat(4)}`;
+/** A token for the owner's plans, as ai-profiles makes one: plans.<base64url>.<64 hex>. */
+export const plansToken = (who: string) =>
+  `plans.${Buffer.from(`{"e":"${who}@example.com"}`).toString("base64url")}.${"ab".repeat(32)}`;
 
 const PROVIDERS: Record<string, string> = {
   ANTHROPIC_API_KEY: "anthropic",
@@ -17,6 +20,7 @@ const PROVIDERS: Record<string, string> = {
   OPENAI_API_KEY: "openai",
   OPENROUTER_API_KEY: "openrouter",
   COPILOT_GITHUB_TOKEN: "copilot",
+  AI_PLANS_KEY: "plans",
 };
 
 export interface SeenRequest {

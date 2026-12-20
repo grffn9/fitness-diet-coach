@@ -577,12 +577,34 @@ const cost = (v: unknown): number | null => {
   return typeof n === "number" && Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null;
 };
 
+/**
+ * The number of meals against the profile: 2 to 6 when it is left to the coach, else exactly the
+ * number the user chose. Travel days keep only the coach's range, since meal counts on the road
+ * are not checked yet.
+ */
+export function checkMealCount(
+  profile: Profile,
+  meals: Meal[],
+  options: { travel?: boolean } = {},
+): string[] {
+  const n = meals.length;
+  if (profile.mealsPerDay === COACH_DECIDES || options.travel) {
+    return profile.mealsPerDay === COACH_DECIDES && n > 6
+      ? [`meals has ${n} entries; plan 2 to 6 meals and snacks`]
+      : [];
+  }
+  return n === profile.mealsPerDay
+    ? []
+    : [`meals has ${n} entries; plan ${profile.mealsPerDay} meals and snacks`];
+}
+
 export function checkMealPlan(
   raw: unknown,
   profile: Profile,
   targets: Targets,
   limits: MealLimits = mealLimits(profile),
   cooldown?: { date: string; history: HistoryDay[] },
+  options: { travel?: boolean } = {},
 ): Check<Omit<MealPlan, "warnings">> {
   const o = obj(raw);
   const meals: Meal[] = (Array.isArray(o.meals) ? o.meals : []).flatMap((m) => {
@@ -615,9 +637,7 @@ export function checkMealPlan(
   meals.sort((a, b) => at(a) - at(b));
   const problems: string[] = [];
   if (meals.length < 2) problems.push("meals needs at least two entries");
-  if (profile.mealsPerDay === COACH_DECIDES && meals.length > 6) {
-    problems.push(`meals has ${meals.length} entries; plan 2 to 6 meals and snacks`);
-  }
+  problems.push(...checkMealCount(profile, meals, options));
   problems.push(
     ...checkMeals(profile, meals).map((p) => `breaks the user's rules: ${p}. Replace it.`),
   );
@@ -648,15 +668,20 @@ export async function runDietAgent(
     dietPrompt(profile, { ...ctx, limits }),
     { instructions: DIET_INSTRUCTIONS, task: "diet-plan" },
     (raw) =>
-      checkMealPlan(raw, profile, ctx.targets, limits, {
-        date: ctx.date,
-        history: ctx.history ?? [],
-      }),
+      checkMealPlan(
+        raw,
+        profile,
+        ctx.targets,
+        limits,
+        { date: ctx.date, history: ctx.history ?? [] },
+        { travel: Boolean(ctx.trip) },
+      ),
     (m) => progress(`diet agent: ${m}`),
   );
-  // Rule breaks and budget, time, drinking, timing or recipe misses the model didn't fix stay
-  // visible on the plan. Macro misses are shown by the totals, so they aren't repeated as issues.
+  // Rule breaks and meal count, budget, time, drinking, timing or recipe misses the model didn't
+  // fix stay visible on the plan. Macro misses are shown by the totals, so they aren't repeated.
   const issues = [
+    ...checkMealCount(profile, value.meals, { travel: Boolean(ctx.trip) }),
     ...checkMealLimits(profile, value.meals, ctx.targets, limits),
     ...checkMealCooldown(value.meals, ctx.history ?? [], ctx.date),
   ].filter((p) => !/^meals (add up to \d+ kcal|have \d+ g )/.test(p));

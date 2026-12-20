@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import vm from "node:vm";
 import { ROOT } from "../src/app.ts";
 import { AuthStore } from "../src/auth.ts";
 import { formatPlan } from "../src/main.ts";
@@ -153,6 +154,80 @@ test("a new date range replaces what it overlaps, and the main place clears a ra
     withStay([stay("parents", "2026-11-01", "2026-11-29")], stay("main", TODAY), TODAY),
     [],
   );
+});
+
+test("an open range runs until a later range at another place ends it", () => {
+  const p = student();
+  const semester: Stay = { placeId: "parents", from: "2027-01-12" };
+  assert.equal(placeIdOn(p, [semester], "2027-01-11"), "main");
+  assert.equal(placeIdOn(p, [semester], "2027-01-12"), "parents");
+  assert.equal(placeIdOn(p, [semester], "2028-06-01"), "parents", "no end, and no 366-day cap");
+
+  const open = withStay([], semester, TODAY);
+  assert.deepEqual(open, [semester]);
+  assert.equal("to" in open[0]!, false, "an open range is saved with no end date");
+  // A later range at another place ends the open one the day before; days after it are at main.
+  assert.deepEqual(withStay(open, stay("grandma", "2027-03-01", "2027-03-05"), TODAY), [
+    stay("parents", "2027-01-12", "2027-02-28"),
+    stay("grandma", "2027-03-01", "2027-03-05"),
+  ]);
+  // So does a range back at the main place.
+  assert.deepEqual(withStay(open, stay("main", "2027-05-01", "2027-05-31"), TODAY), [
+    stay("parents", "2027-01-12", "2027-04-30"),
+  ]);
+  // A later open range at another place takes over from its first day.
+  assert.deepEqual(withStay(open, { placeId: "grandma", from: "2027-05-01" }, TODAY), [
+    stay("parents", "2027-01-12", "2027-04-30"),
+    { placeId: "grandma", from: "2027-05-01" },
+  ]);
+  // The main place with no end clears it from that day on.
+  assert.deepEqual(withStay(open, { placeId: "main", from: "2027-05-01" }, TODAY), [
+    stay("parents", "2027-01-12", "2027-04-30"),
+  ]);
+  // A range at the same place is already part of it.
+  assert.deepEqual(withStay(open, stay("parents", "2027-02-01", "2027-02-03"), TODAY), open);
+  // A range that starts before the open one only takes the days it covers.
+  assert.deepEqual(withStay(open, stay("grandma", "2027-01-10", "2027-01-14"), TODAY), [
+    stay("grandma", "2027-01-10", "2027-01-14"),
+    { placeId: "parents", from: "2027-01-15" },
+  ]);
+  // An open range replaces the bounded ranges after its start, and keeps going.
+  const winter = [stay("grandma", "2026-12-14", "2027-01-12")];
+  assert.deepEqual(withStay(winter, { placeId: "parents", from: "2026-12-20" }, TODAY), [
+    stay("grandma", "2026-12-14", "2026-12-19"),
+    { placeId: "parents", from: "2026-12-20" },
+  ]);
+  // An open range that started long ago is never dropped as past.
+  assert.deepEqual(
+    withStay([{ placeId: "parents", from: "2026-01-01" }], stay("main", "2027-12-31"), TODAY),
+    [stay("parents", "2026-01-01", "2027-12-30")],
+  );
+
+  // The form asks for no end with an explicit flag; a missing `to` alone is still one day.
+  assert.deepEqual(
+    parseStay({ placeId: "parents", from: "2027-01-12", open: true }, p, TODAY),
+    semester,
+  );
+  assert.deepEqual(
+    parseStay({ placeId: "parents", from: "2026-01-01", open: true }, p, TODAY),
+    { placeId: "parents", from: "2026-01-01" },
+    "an open range that began in the past still covers today",
+  );
+  assert.deepEqual(
+    parseStay({ placeId: "parents", from: TODAY, open: false }, p, TODAY),
+    stay("parents", TODAY),
+  );
+  for (const [input, message] of [
+    [{ placeId: "parents", from: TODAY, to: "2026-12-05", open: true }, /Leave Until empty/],
+    [{ placeId: "parents", from: "soon", open: true }, /From must be a date/],
+    [{ placeId: "parents", from: TODAY, open: "yes" }, /true or false/],
+    [{ placeId: "mars", from: TODAY, open: true }, /one of your locations/],
+  ] as const) {
+    assert.throws(
+      () => parseStay(input, p, TODAY),
+      (e: unknown) => e instanceof ValidationError && message.test(e.message),
+    );
+  }
 });
 
 test("a date range is checked against the profile's places and today", () => {
@@ -390,6 +465,26 @@ test("the place API needs a session, checks the range and keeps each user's plac
     const state = await alice("GET", "/api/state");
     assert.deepEqual(state.data.stays, moved.data.stays);
 
+    // A range with no end at the same place joins the dated one and runs on until it changes.
+    const open = await alice("PUT", "/api/place", {
+      placeId: parentsId,
+      from: "2026-12-03",
+      open: true,
+    });
+    assert.equal(open.status, 200);
+    assert.deepEqual(open.data.stays, [{ placeId: parentsId, from: "2026-12-01" }]);
+    const later = await alice("PUT", "/api/place", {
+      placeId: "main",
+      from: "2027-02-01",
+      to: "2027-02-07",
+    });
+    assert.deepEqual(later.data.stays, [stay(parentsId, "2026-12-01", "2027-01-31")]);
+    assert.equal(
+      (await alice("PUT", "/api/place", { placeId: parentsId, from: TODAY, to: TODAY, open: true }))
+        .status,
+      400,
+    );
+
     // Bob has no other places, and can't use Alice's.
     assert.equal((await bob("GET", "/api/state")).data.stays.length, 0);
     assert.equal((await bob("PUT", "/api/place", { placeId: parentsId, from: TODAY })).status, 400);
@@ -401,7 +496,14 @@ test("the place API needs a session, checks the range and keeps each user's plac
 test("the page has location controls built without innerHTML or style attributes", () => {
   const html = readFileSync(path.join(ROOT, "public", "index.html"), "utf8");
   const js = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
-  for (const name of ["placeName", "trainingDaysMode", "stayPlace", "stayFrom", "stayTo"]) {
+  for (const name of [
+    "placeName",
+    "trainingDaysMode",
+    "stayPlace",
+    "stayFrom",
+    "stayTo",
+    "stayOpen",
+  ]) {
     assert.ok(html.includes(`name="${name}"`), `index.html missing ${name}`);
   }
   for (const id of [
@@ -422,4 +524,37 @@ test("the page has location controls built without innerHTML or style attributes
   assert.match(js, /"\/api\/place"/);
   assert.doesNotMatch(js, /innerHTML/);
   assert.equal(/\sstyle=/.test(html), false);
+});
+
+test("the Locations card shows an open range as From a date and saves it with no end", () => {
+  const js = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
+  const between = (start: string, end: string) => js.slice(js.indexOf(start), js.indexOf(end));
+  const context = vm.createContext({});
+  vm.runInContext(
+    [
+      between("const shortDate =", "/** Days from one"),
+      between("const dateRange =", "const placeNamed ="),
+      "globalThis.f = { dateRange, stayInWords, stayBody };",
+    ].join("\n"),
+    context,
+  );
+  const f = (context as { f: Record<string, (...args: unknown[]) => unknown> }).f;
+  const jan12 = new Date("2027-01-12T12:00:00").toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+  });
+  assert.equal(f.dateRange!("2027-01-12", undefined), `From ${jan12}`);
+  assert.equal(f.dateRange!("2027-01-12", "2027-01-12"), jan12);
+  assert.match(String(f.stayInWords!("2027-01-12", undefined)), /^from .+ until you change it$/);
+  assert.deepEqual(
+    { ...(f.stayBody!("parents", "2027-01-12", "") as object) },
+    { placeId: "parents", from: "2027-01-12", open: true },
+  );
+  assert.deepEqual(
+    { ...(f.stayBody!("parents", "2027-01-12", "2027-01-20") as object) },
+    { placeId: "parents", from: "2027-01-12", to: "2027-01-20" },
+  );
+  // Ticking "Until I change it" turns the Until date off.
+  assert.match(js, /f\.stayTo\.disabled = f\.stayOpen\.checked/);
+  assert.match(js, /stayOpen\.addEventListener\("change", syncStayOpen\)/);
 });

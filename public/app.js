@@ -1905,9 +1905,21 @@ function renderHistory() {
 
 // ---------- Locations ----------
 
-/** "Dec 20" for one day, else "Dec 22 – Jan 12". */
+/** "Dec 20" for one day, "Dec 22 – Jan 12" for a range, "From Jan 12" with no end. */
 const dateRange = (from, to, joiner = "–") =>
-  from === to ? shortDate(from) : `${shortDate(from)} ${joiner} ${shortDate(to)}`;
+  !to
+    ? `From ${shortDate(from)}`
+    : from === to
+      ? shortDate(from)
+      : `${shortDate(from)} ${joiner} ${shortDate(to)}`;
+
+/** The dates in a sentence: "Dec 22 to Jan 12", or "from Jan 12 until you change it". */
+const stayInWords = (from, to) =>
+  to ? dateRange(from, to, "to") : `from ${shortDate(from)} until you change it`;
+
+/** The body that puts the user at a place from `from` to `to`, or from `from` on with no `to`. */
+const stayBody = (placeId, from, to) =>
+  to ? { placeId, from, to } : { placeId, from, open: true };
 
 const placeNamed = (id) => state.places?.find((place) => place.id === id)?.name ?? "";
 const hasOtherPlaces = () => (state.places?.length ?? 0) > 1;
@@ -1975,9 +1987,8 @@ function renderPlaces() {
               "button",
               {
                 type: "button",
-                "aria-label": `Remove ${placeNamed(stay.placeId)}, ${dateRange(stay.from, stay.to, "to")}`,
-                onclick: () =>
-                  setPlace({ placeId: "main", from: stay.from, to: stay.to }, $("#stay-msg")),
+                "aria-label": `Remove ${placeNamed(stay.placeId)}, ${stayInWords(stay.from, stay.to)}`,
+                onclick: () => setPlace(stayBody("main", stay.from, stay.to), $("#stay-msg")),
               },
               "Remove",
             ),
@@ -1990,6 +2001,13 @@ function renderPlaces() {
   if (!f.stayFrom.value) f.stayFrom.value = state.today;
   if (!f.stayTo.value) f.stayTo.value = state.today;
   f.stayTo.min = state.today;
+  syncStayOpen();
+}
+
+/** "Until I change it" leaves the range with no end, so the Until date is off. */
+function syncStayOpen() {
+  const f = $("#stay-form");
+  f.stayTo.disabled = f.stayOpen.checked;
 }
 
 /** Puts the user at a place for a range of days and shows the result. */
@@ -2009,7 +2027,7 @@ async function setPlace(body, msg) {
     renderPlaces();
     return false;
   }
-  placeMessage(msg, `Saved: ${placeNamed(body.placeId)}, ${dateRange(body.from, body.to, "to")}.`);
+  placeMessage(msg, `Saved: ${placeNamed(body.placeId)}, ${stayInWords(body.from, body.to)}.`);
   renderDashboard();
   return true;
 }
@@ -2022,13 +2040,12 @@ function changeDayPlace() {
 async function saveStay(event) {
   event.preventDefault();
   const f = event.target;
-  const saved = await setPlace(
-    { placeId: f.stayPlace.value, from: f.stayFrom.value, to: f.stayTo.value },
-    $("#stay-msg"),
-  );
+  const to = f.stayOpen.checked ? "" : f.stayTo.value;
+  const saved = await setPlace(stayBody(f.stayPlace.value, f.stayFrom.value, to), $("#stay-msg"));
   if (saved) {
     f.stayFrom.value = "";
     f.stayTo.value = "";
+    f.stayOpen.checked = false;
     renderPlaces();
   }
 }
@@ -2964,6 +2981,7 @@ async function start() {
   $("#build-shopping").addEventListener("click", buildShopping);
   $("#place-select").addEventListener("change", changeDayPlace);
   $("#stay-form").addEventListener("submit", saveStay);
+  $("#stay-form").stayOpen.addEventListener("change", syncStayOpen);
   $("#places-add").addEventListener("click", () => openPlacesOnProfile(true));
   $("#places-edit").addEventListener("click", () => openPlacesOnProfile(false));
   $("#travel-form").addEventListener("submit", startTrip);

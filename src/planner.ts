@@ -153,9 +153,11 @@ export class Planner {
   private async build(date: string, progress: Progress): Promise<DayPlan> {
     const homeProfile = this.store.profile;
     if (!homeProfile) throw new Error("Fill in your profile first");
-    // While a trip is active, plans use its equipment and food source. The home profile keeps
-    // the split, and every medical, injury, OT/PT, allergy and diet rule; it is never saved over.
-    const trip = this.store.activeTrip(isoDate(this.now()));
+    // While a trip is active, plans for its days use its equipment and food source. The home
+    // profile keeps the split, and every medical, injury, OT/PT, allergy and diet rule; it is
+    // never saved over. A day after the trip's last day is planned at home, even when it is
+    // built ahead on the trip's last evening.
+    const trip = this.store.tripOn(date, isoDate(this.now()));
     // Away from a trip, the place the user is at that day sets the equipment. A trip wins.
     const placeId = trip ? null : placeIdOn(homeProfile, this.store.stays, date);
     const place =

@@ -92,11 +92,14 @@ export interface TrainingPlace {
   gymEquipment: string;
 }
 
-/** Days, "YYYY-MM-DD" from and to inclusive, at one place. Days no stay covers are at the main place. */
+/**
+ * Days, "YYYY-MM-DD" from and to inclusive, at one place. Days no stay covers are at the main place.
+ * A stay with no `to` is open-ended: it runs until the user changes it.
+ */
 export interface Stay {
   placeId: string;
   from: string;
-  to: string;
+  to?: string;
 }
 
 /** The place a plan was made for, kept so a later change of place can be spotted. */

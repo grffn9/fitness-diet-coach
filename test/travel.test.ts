@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { ROOT } from "../src/app.ts";
 import { AuthStore } from "../src/auth.ts";
 import { dailyTargets } from "../src/nutrition.ts";
-import { Planner } from "../src/planner.ts";
+import { planDue, Planner } from "../src/planner.ts";
 import { ValidationError } from "../src/profile.ts";
 import { createServer } from "../src/server.ts";
 import { Store } from "../src/store.ts";
@@ -210,6 +210,20 @@ test("a trip ends on its own after its last day", () => {
   assert.equal(store.plan("2026-12-02"), null);
 });
 
+test("tripOn checks the trip against the plan's date without ending it early", () => {
+  const store = new Store(":memory:");
+  store.saveProfile(profile());
+  const t = store.startTrip(trip({ durationDays: 2 }), TODAY);
+  // On the last day, that day is in the trip and the next day is not.
+  assert.equal(store.tripOn("2026-12-01", "2026-12-01")?.id, t.id);
+  assert.equal(store.tripOn("2026-12-02", "2026-12-01"), null);
+  assert.equal(store.activeTrip("2026-12-01")?.id, t.id);
+  assert.equal(store.pastTrips.length, 0);
+  // Once the trip is over, no date uses it.
+  assert.equal(store.tripOn("2026-12-01", "2026-12-02"), null);
+  assert.equal(store.pastTrips[0]?.id, t.id);
+});
+
 test("plans during a trip use travel equipment and food source and keep medical rules", async () => {
   const store = new Store(":memory:");
   const home = profile({
@@ -324,6 +338,47 @@ test("after the trip ends, plans use the home settings again", async () => {
   assert.equal(diet.hardRules.allergies, "peanuts");
   assert.equal(plan.travel, undefined);
   assert.equal(plan.workout.exercises[0]?.name, "Bench press");
+});
+
+test("in evening mode, the plan for the first day home is built at home and kept", async () => {
+  const store = new Store(":memory:");
+  const home = profile({ equipment: "full_gym", planMode: "evening", planTime: "20:00" });
+  store.saveProfile(home);
+  // A two-day trip: 2026-11-30 and 2026-12-01.
+  const t = store.startTrip(trip({ durationDays: 2 }), TODAY);
+  assert.equal(t.endDate, "2026-12-01");
+  const targets = dailyTargets(home, [], { trainingDay: true });
+  const { asker, calls } = scriptedAsker((agent) =>
+    agent === "exercise" ? BAND_WORKOUT : noCookMeals(targets.calories, targets.proteinG),
+  );
+  let now = new Date("2026-12-01T20:00:00");
+  const planner = new Planner(asker, store, () => now);
+
+  // A day within the trip, built on its last day, still uses the trip.
+  const lastDay = await planner.plan("2026-12-01");
+  assert.equal(lastDay.travel?.tripId, t.id);
+  calls.length = 0;
+
+  // 20:00 on the trip's last day: the scheduled run targets tomorrow, the first day home.
+  const due = planDue(home, store, now);
+  assert.equal(due, "2026-12-02");
+  const firstDayHome = await planner.plan(due);
+  const exercise = promptOf(calls, "exercise");
+  const diet = promptOf(calls, "diet");
+  assert.equal(exercise.travel, undefined);
+  assert.equal(exercise.athlete.equipment, "full_gym");
+  assert.equal(diet.travel, undefined);
+  assert.equal(diet.limits.cookingMinutesPerDay, home.cookingMinutes);
+  assert.equal(firstDayHome.travel, undefined);
+  // Building ahead did not end the trip early.
+  assert.equal(store.activeTrip("2026-12-01")?.id, t.id);
+
+  // The next morning the trip ends on its own, and the first day home keeps its plan.
+  now = new Date("2026-12-02T06:30:00");
+  assert.equal(store.activeTrip("2026-12-02"), null);
+  assert.equal(store.pastTrips.at(-1)?.id, t.id);
+  assert.equal(store.plan("2026-12-02")?.createdAt, firstDayHome.createdAt);
+  assert.ok(store.plan("2026-12-01")?.travel);
 });
 
 test("travel endpoints need a session and keep each user's trip apart", async () => {
