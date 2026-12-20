@@ -1587,6 +1587,8 @@ const macroLine = (n) => `${n.calories} kcal · ${n.proteinG}P ${n.carbsG}C ${n.
 /** Today's logged meals and the form to log another. */
 function mealLogSection(intake) {
   const logs = intake?.logged ?? [];
+  // A meal removed elsewhere, or a day that has rolled over, closes its edit.
+  if (mealLog?.edit && !logs.some((log) => log.id === mealLog.edit.id)) mealLog = null;
   // A log replaces a planned meal only when the day counted it in that meal's place.
   const replaced = new Map(
     (intake?.planned ?? []).filter((m) => m.replacedBy).map((m) => [m.replacedBy, m.title]),
