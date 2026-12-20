@@ -23,9 +23,12 @@ import { Store } from "../src/store.ts";
 import { isoDate } from "../src/training.ts";
 import {
   anthropicKey,
+  copilotToken,
   failing,
   fakeProfileService,
   geminiKey,
+  openaiKey,
+  openrouterKey,
   PROFILE_TOKEN,
 } from "./fake-profiles.ts";
 import { meals, profile, WORKOUT } from "./helpers.ts";
@@ -35,7 +38,7 @@ const ALICE = "alice@example.com";
 const BOB = "bob@example.com";
 const OWNER_KEY = anthropicKey("owner");
 const PAGE = "https://portal.example.com/profile";
-const NO_AI = /Connect Anthropic or Google Gemini there/;
+const NO_AI = /Connect Anthropic, OpenRouter, OpenAI, or Google Gemini there/;
 const OUTAGE = /AI profile can't be reached right now/;
 const MINUTE = 60_000;
 const IMAGE = { name: "menu.png", mime: "image/png", data: "iVBORw0KGgo=" };
@@ -273,10 +276,49 @@ test("with no AI in their profile, only people the owner lists get the server's"
 
 test("a key for a provider the coach has no model for is the same as no AI", async () => {
   const { plan } = await start();
-  const key = `sk-${"bob-fake-".repeat(4)}`;
-  service.people.set(BOB, [{ env: "OPENAI_API_KEY", key }]);
+  // Copilot is reached through its CLI sign-in, so the coach has no backend that takes its token.
+  service.people.set(BOB, [{ env: "COPILOT_GITHUB_TOKEN", key: copilotToken("bob") }]);
   assert.match((await plan(BOB)).json.error, NO_AI);
   assert.equal(calls.length, 0);
+});
+
+test("someone with only an OpenAI or only an OpenRouter key builds plans on it", async () => {
+  const { as, plan } = await start();
+  for (const [env, key, backend, label] of [
+    ["OPENAI_API_KEY", openaiKey("bob"), "openai-api-gpt-6.2-sol", "OpenAI"],
+    ["OPENROUTER_API_KEY", openrouterKey("bob"), "openrouter-gpt-6.2-sol", "OpenRouter"],
+  ] as const) {
+    service.people.set(BOB, [{ env, key }]);
+    clock += 2 * MINUTE; // Past the copy of the profile kept from the last turn.
+    calls = [];
+    const planned = await plan(BOB);
+    assert.equal(planned.status, 200, planned.text);
+    assert.ok(calls.length >= 2);
+    assert.ok(
+      calls.every((c) => c.backend === backend && c.key === key),
+      `${label}: ${inspect(calls)}`,
+    );
+    assert.deepEqual((await as(BOB, "GET", "/api/models")).json, [
+      { label, linked: true, reason: null, own: true },
+    ]);
+    assert.equal((await as(BOB, "GET", "/api/dining")).json.imageCapable, true);
+  }
+});
+
+test("a host's Anthropic or Gemini key is used before its OpenAI or OpenRouter key", async () => {
+  const both = { OPENAI_API_KEY: openaiKey("owner"), OPENROUTER_API_KEY: openrouterKey("owner") };
+  for (const [env, backend] of [
+    [{ ANTHROPIC_API_KEY: OWNER_KEY, ...both }, "claude-api-sonnet-5-5"],
+    [{ GEMINI_API_KEY: geminiKey("owner"), ...both }, "gemini-api-3.8-flash"],
+    [both, "openai-api-gpt-6.2-sol"],
+    [{ OPENROUTER_API_KEY: openrouterKey("owner") }, "openrouter-gpt-6.2-sol"],
+  ] as const) {
+    const { plan } = await start({ env });
+    calls = [];
+    const planned = await plan(ALICE);
+    assert.equal(planned.status, 200, planned.text);
+    assert.deepEqual([...new Set(calls.map((c) => c.backend))], [backend]);
+  }
 });
 
 test("an outage is an error on every route that needs AI, even for someone on the list", async () => {
