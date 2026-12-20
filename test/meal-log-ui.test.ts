@@ -288,3 +288,127 @@ test("a logged meal says what it replaced only when it was counted in that meal'
   assert.match(lines[1]!, /· extra/, "the lunch was already replaced, so this one is extra");
   assert.doesNotMatch(lines[1]!, /instead of/);
 });
+
+/** What the server previews for a rebalance of today's dinner after a pizza lunch. */
+function proposalFor(id = "rb-1") {
+  return {
+    id,
+    date: TODAY,
+    createdAt: `${TODAY}T13:00:00Z`,
+    model: "Diet model",
+    now: "13:00",
+    replaces: [{ slot: "Dinner", title: "Dinner bowl" }],
+    left: { calories: 300, proteinG: 55, carbsG: 34, fatG: -2 },
+    aim: { calories: 300, proteinG: 37, carbsG: 20, fatG: 8 },
+    note: "",
+    meals: [
+      {
+        slot: "Dinner",
+        suggestedTime: "19:00",
+        title: "Turkey lettuce cups",
+        ingredients: ["150 g turkey mince", "lettuce"],
+        instructions: "",
+        recipe: ["Brown the turkey.", "Spoon it into the lettuce."],
+        prepMinutes: 12,
+        eatingMinutes: 15,
+        estimatedCost: 3,
+        drink: "Water",
+        alcoholDrinks: 0,
+        calories: 300,
+        proteinG: 37,
+        carbsG: 20,
+        fatG: 8,
+      },
+    ],
+    rationale: "A lighter dinner after the pizza.",
+    warnings: [],
+    issues: [],
+  };
+}
+
+test("after a logged meal the meals card offers a rebalance, shows it, and changes nothing until accepted", async () => {
+  const plan = planFor(TODAY);
+  const pizza = logged({
+    title: "Pizza",
+    calories: 1100,
+    replaces: { slot: "Lunch", title: "Lunch bowl" },
+  });
+  const offered = {
+    ...stateWith(plan, [pizza]),
+    rebalance: { mealsToCome: [{ slot: "Dinner", title: "Dinner bowl" }] },
+  };
+  const proposal = proposalFor();
+  const rebalanced = planFor(TODAY);
+  rebalanced.meals.meals[2] = { ...rebalanced.meals.meals[2]!, ...proposal.meals[0]! };
+  const ui = harness((url) => {
+    if (url === "/api/meals/rebalance") return { body: proposal };
+    if (url === "/api/meals/rebalance/accept") {
+      return { body: { ...stateWith(rebalanced, [pizza]), rebalance: null } };
+    }
+    return { body: {} };
+  });
+
+  ui.setState(stateWith(plan));
+  ui.render();
+  assert.doesNotMatch(
+    text(ui.card()),
+    /rebalance/i,
+    "nothing to rebalance before a meal is logged",
+  );
+
+  ui.setState(offered);
+  ui.render();
+  assert.match(text(ui.card()), /Dinner bowl was planned before that/);
+  await ui.button(/rebalance the rest of today/i).fire("click");
+  assert.equal(ui.requests.filter((r) => r.url === "/api/meals/rebalance").length, 1);
+  const shown = text(ui.card());
+  assert.match(shown, /Check the rebalanced meals/);
+  assert.match(shown, /Turkey lettuce cups/);
+  assert.match(shown, /In place of Dinner bowl/);
+  assert.match(shown, /300 kcal/);
+  assert.equal(
+    ui.requests.some((r) => r.url === "/api/meals/rebalance/accept"),
+    false,
+    "nothing is saved before it's accepted",
+  );
+
+  ui.render(); // A refresh while reviewing keeps the preview.
+  assert.match(text(ui.card()), /Check the rebalanced meals/);
+
+  await ui.button(/use these meals/i).fire("click");
+  const accept = ui.requests.find((r) => r.url === "/api/meals/rebalance/accept");
+  assert.deepEqual(accept?.body, { id: "rb-1" });
+  const after = text(ui.card());
+  assert.doesNotMatch(after, /Check the rebalanced meals/);
+  assert.match(after, /Turkey lettuce cups/, "the day now shows the rebalanced dinner");
+  assert.doesNotMatch(after, /rebalance the rest of today/i, "and doesn't offer it again");
+});
+
+test("rebalanced meals can be discarded, and a refused rebalance says why", async () => {
+  const plan = planFor(TODAY);
+  const pizza = logged({ title: "Pizza", calories: 1100 });
+  const offered = {
+    ...stateWith(plan, [pizza]),
+    rebalance: { mealsToCome: [{ slot: "Dinner", title: "Dinner bowl" }] },
+  };
+  let refuse = false;
+  const ui = harness((url) => {
+    if (url === "/api/meals/rebalance" && refuse) {
+      return { status: 409, body: { error: "There are no meals left to rebalance today." } };
+    }
+    if (url === "/api/meals/rebalance") return { body: proposalFor("rb-2") };
+    return { body: { discarded: true } };
+  });
+  ui.setState(offered);
+  ui.render();
+  await ui.button(/rebalance the rest of today/i).fire("click");
+  await ui.button(/keep today's plan/i).fire("click");
+  const discard = ui.requests.find((r) => r.method === "DELETE");
+  assert.equal(discard?.url, "/api/meals/rebalance?id=rb-2");
+  assert.doesNotMatch(text(ui.card()), /Turkey lettuce cups/);
+  assert.match(text(ui.card()), /Dinner bowl/, "the planned dinner is unchanged");
+
+  refuse = true;
+  await ui.button(/rebalance the rest of today/i).fire("click");
+  assert.match(text(ui.card()), /no meals left to rebalance/);
+});
