@@ -13,14 +13,9 @@ import {
   type Progress,
 } from "./agents.ts";
 import { ImageBackendUnavailableError, isInvalidImageError, isTextOnlyRejection } from "./app.ts";
-import {
-  dailyTargets,
-  dietRules,
-  drinkingAllowance,
-  mealDrinks,
-  mentionsAlcohol,
-} from "./nutrition.ts";
-import { trainingForDay } from "./planner.ts";
+import { dailyTargets, dietRules, drinkingAllowance, mentionsAlcohol } from "./nutrition.ts";
+import { dayIntake } from "./intake.ts";
+import { drinksBetween, trainingForDay } from "./planner.ts";
 import { Reader, ValidationError } from "./profile.ts";
 import type { Store } from "./store.ts";
 import { addDays, chooseSplit, isoDate, medicalFlags } from "./training.ts";
@@ -111,46 +106,55 @@ function parseMacroMap(
   return out;
 }
 
-function parseMenuImage(raw: unknown, problems: string[]): Attachment | null {
+/**
+ * Reads an uploaded photo: a base64 data URL or { mime, data, name }. Problems are worded with
+ * `label`, such as "Menu image" or "Meal photo"; `fallbackName` names a photo sent without one.
+ */
+export function parseImage(
+  raw: unknown,
+  label: string,
+  fallbackName: string,
+  problems: string[],
+): Attachment | null {
   if (raw === undefined || raw === null) return null;
   if (typeof raw === "string") {
     const match = /^data:([^;]+);base64,(.+)$/is.exec(raw.trim());
     if (!match) {
-      problems.push("Menu image must be a base64 data URL or { mime, data } object");
+      problems.push(`${label} must be a base64 data URL or { mime, data } object`);
       return null;
     }
-    return parseMenuImage({ mime: match[1], data: match[2] }, problems);
+    return parseImage({ mime: match[1], data: match[2] }, label, fallbackName, problems);
   }
   if (typeof raw !== "object" || Array.isArray(raw)) {
-    problems.push("Menu image must be an object");
+    problems.push(`${label} must be an object`);
     return null;
   }
   const img = raw as Record<string, unknown>;
   const rawMime = typeof img.mime === "string" ? img.mime.trim().toLowerCase() : "";
   const mime = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
   if (!ALLOWED_IMAGE_MIMES.has(mime)) {
-    problems.push("Menu image must be JPEG, PNG, GIF, or WebP");
+    problems.push(`${label} must be JPEG, PNG, GIF, or WebP`);
     return null;
   }
   const rawData = typeof img.data === "string" ? img.data.trim() : "";
   const stripped = rawData.replace(/^data:[^;]+;base64,/i, "").replace(/\s+/g, "");
   if (!stripped || stripped.length % 4 !== 0 || !BASE64_RE.test(stripped)) {
-    problems.push("Menu image data must be valid base64");
+    problems.push(`${label} data must be valid base64`);
     return null;
   }
   const decoded = Buffer.from(stripped, "base64");
   if (!decoded.length) {
-    problems.push("Menu image is empty");
+    problems.push(`${label} is empty`);
     return null;
   }
   if (decoded.length > MAX_MENU_IMAGE_BYTES) {
     problems.push(
-      `Menu image is too large (max ${Math.round(MAX_MENU_IMAGE_BYTES / (1024 * 1024))} MB)`,
+      `${label} is too large (max ${Math.round(MAX_MENU_IMAGE_BYTES / (1024 * 1024))} MB)`,
     );
     return null;
   }
   const rawName = typeof img.name === "string" ? img.name.trim().slice(0, 120) : "";
-  return { name: rawName || "menu-photo", mime, data: stripped };
+  return { name: rawName || fallbackName, mime, data: stripped };
 }
 
 /** Validates and normalizes a Going Out to Eat menu recommendation request. */
@@ -164,7 +168,7 @@ export function parseDiningRequest(input: unknown, today: string): DiningRequest
   const date = r.text("date", 20) || today;
   if (!DATE_RE.test(date)) r.problems.push("date must be YYYY-MM-DD");
   const menuText = r.text("menuText", MAX_MENU_TEXT_CHARS);
-  const menuImage = parseMenuImage(raw.menuImage, r.problems);
+  const menuImage = parseImage(raw.menuImage, "Menu image", "menu-photo", r.problems);
   if (!menuText && !menuImage && !r.problems.length) {
     r.problems.push("Paste menu text or upload a menu photo");
   }
@@ -251,20 +255,23 @@ export function computeDiningContext(
     fatG: baseTargets.fatG,
   };
 
-  let slotCalories = 0;
-  let slotProtein = 0;
-  let slotCarbs = 0;
-  let slotFat = 0;
-  let slotDrinks = 0;
-  if (plan && req.consumedSlots.length) {
+  // Logged meals were eaten; a planned meal one of them replaced no longer counts as eaten.
+  const intake = dayIntake(req.date, plan, store.mealLogs(req.date));
+  let slotCalories = intake.loggedTotals.calories;
+  let slotProtein = intake.loggedTotals.proteinG;
+  let slotCarbs = intake.loggedTotals.carbsG;
+  let slotFat = intake.loggedTotals.fatG;
+  let slotDrinks = intake.loggedTotals.alcoholDrinks;
+  if (req.consumedSlots.length) {
     const wanted = new Set(req.consumedSlots.map((s) => s.toLowerCase()));
-    for (const meal of plan.meals.meals) {
+    for (const meal of intake.planned) {
+      if (meal.replacedBy) continue;
       if (wanted.has(meal.slot.toLowerCase()) || wanted.has(meal.title.toLowerCase())) {
         slotCalories += meal.calories;
         slotProtein += meal.proteinG;
         slotCarbs += meal.carbsG;
         slotFat += meal.fatG;
-        slotDrinks += mealDrinks(meal);
+        slotDrinks += meal.alcoholDrinks;
       }
     }
   }
@@ -296,10 +303,7 @@ export function computeDiningContext(
   };
 
   const drinksUsedToday = Math.max(0, slotDrinks + (req.eaten.drinks ?? 0));
-  const recentPlans = store.plans(addDays(req.date, -6), addDays(req.date, -1));
-  const recentPlanDrinks = recentPlans
-    .flatMap((p) => p.meals.meals)
-    .reduce((sum, meal) => sum + mealDrinks(meal), 0);
+  const recentPlanDrinks = drinksBetween(store, addDays(req.date, -6), addDays(req.date, -1));
   const allowance = drinkingAllowance(profile, {
     pregnancy,
     recentDrinks: recentPlanDrinks + drinksUsedToday,
@@ -670,12 +674,12 @@ function excludeHardViolations(
   };
 }
 
-function errorMessage(error: unknown): string {
+export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : typeof error === "string" ? error : "";
 }
 
 /** True when the error means no backend could take the photo, so the user should paste text. */
-function isImageUnavailableError(error: unknown): boolean {
+export function isImageUnavailableError(error: unknown): boolean {
   if (error instanceof ImageBackendUnavailableError) return true;
   if (error instanceof BackendError) {
     if (error.kind === "bad_request" || error.kind === "unavailable" || error.kind === "refused") {

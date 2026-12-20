@@ -1,0 +1,188 @@
+import assert from "node:assert/strict";
+import type { AddressInfo } from "node:net";
+import path from "node:path";
+import { test } from "node:test";
+import type { RunEvent } from "model-backends";
+import type { Asker } from "../src/agents.ts";
+import { ImageBackendUnavailableError, ROOT, type AskOptions } from "../src/app.ts";
+import { AuthStore } from "../src/auth.ts";
+import { Planner } from "../src/planner.ts";
+import { createServer, type ServerDeps } from "../src/server.ts";
+import { Store } from "../src/store.ts";
+import type { DayIntake, LoggedMeal, MealEstimate } from "../src/types.ts";
+import { meals, profile, WORKOUT } from "./helpers.ts";
+import { burritoEstimate, NOW, PHOTO, planFor, TODAY } from "./meal-fixtures.ts";
+
+/** Answers each agent by its task; `photos` false makes photo requests fail as on CLI-only setups. */
+function taskAsker(options: { photos?: boolean } = {}) {
+  const tasks: string[] = [];
+  const asker: Asker = {
+    async *ask(_prompt, opts: AskOptions = {}): AsyncGenerator<RunEvent> {
+      tasks.push(opts.task ?? "");
+      if (opts.attachments?.length && options.photos === false) {
+        throw new ImageBackendUnavailableError();
+      }
+      const value =
+        opts.task === "meal-estimate"
+          ? burritoEstimate()
+          : opts.task === "diet-plan"
+            ? meals(2100, 150)
+            : WORKOUT;
+      yield { type: "text", text: JSON.stringify(value) };
+      yield {
+        type: "done",
+        backend: "fake",
+        label: "Vision model",
+        inputTokens: 1,
+        outputTokens: 1,
+        usd: 0,
+        latencyMs: 1,
+      };
+    },
+  };
+  return { asker, tasks };
+}
+
+async function serve(deps: Omit<ServerDeps, "publicDir" | "app">) {
+  const server = createServer({
+    app: { status: async () => [] },
+    publicDir: path.join(ROOT, "public"),
+    now: () => NOW,
+    log: () => {},
+    ...deps,
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const call = async (method: string, url: string, body?: unknown, token?: string) => {
+    const res = await fetch(base + url, {
+      method,
+      headers: {
+        "content-type": "application/json",
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  };
+  return { call, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+}
+
+test("a photo is estimated, approved with an edit, counted in the day, and can be undone", async () => {
+  const store = new Store(":memory:");
+  store.saveProfile(profile());
+  store.savePlan(planFor(TODAY));
+  const { asker, tasks } = taskAsker();
+  const { call, close } = await serve({ store, planner: new Planner(asker, store, () => NOW) });
+  try {
+    const estimated = await call("POST", "/api/meal-log/estimate", {
+      photo: PHOTO,
+      replaces: { slot: "Lunch", title: "Lunch bowl" },
+    });
+    assert.equal(estimated.status, 200);
+    const estimate = estimated.body as unknown as MealEstimate;
+    assert.equal(estimate.title, "Chicken burrito bowl");
+    assert.equal(estimate.calories, 620);
+    assert.deepEqual(tasks, ["meal-estimate"]);
+    assert.deepEqual(store.mealLogs(TODAY), [], "an estimate is not logged until approved");
+
+    const approved = await call("POST", "/api/meal-log", {
+      ...estimate,
+      calories: 680,
+      edited: true,
+    });
+    assert.equal(approved.status, 200);
+    const log = approved.body.logged as LoggedMeal;
+    assert.equal(log.calories, 680);
+    const intake = (approved.body.intake as Record<string, DayIntake>)[TODAY]!;
+    assert.equal(intake.totals.calories, 700 + 700 + 680, "the lunch bowl no longer counts");
+    assert.equal(intake.planned[1]!.replacedBy, log.id);
+
+    const state = (await call("GET", "/api/state")).body;
+    assert.equal((state.intake as Record<string, DayIntake>)[TODAY]!.logged.length, 1);
+    const day = (state.history as { date: string; eaten: { calories: number } | null }[]).find(
+      (d) => d.date === TODAY,
+    );
+    assert.equal(day?.eaten?.calories, 2080, "history shows what the day really added up to");
+
+    const dining = (await call("GET", "/api/dining")).body;
+    assert.deepEqual(
+      (dining.todayPlanMeals as { slot: string }[]).map((m) => m.slot),
+      ["Breakfast", "Dinner"],
+      "the replaced lunch isn't offered as eaten",
+    );
+    assert.equal((dining.loggedToday as { calories: number }).calories, 680);
+
+    const removed = await call("DELETE", `/api/meal-log?date=${TODAY}&id=${log.id}`);
+    assert.equal(removed.status, 200);
+    assert.equal((removed.body.intake as Record<string, DayIntake>)[TODAY]!.totals.calories, 2100);
+    assert.equal((await call("DELETE", `/api/meal-log?date=${TODAY}&id=${log.id}`)).status, 404);
+  } finally {
+    await close();
+  }
+});
+
+test("meal log requests are checked, and a photo with no reader asks for words", async () => {
+  const store = new Store(":memory:");
+  const { asker } = taskAsker({ photos: false });
+  const { call, close } = await serve({ store, planner: new Planner(asker, store, () => NOW) });
+  try {
+    assert.equal((await call("POST", "/api/meal-log/estimate", { photo: PHOTO })).status, 409);
+    store.saveProfile(profile());
+
+    const textOnly = await call("POST", "/api/meal-log/estimate", { photo: PHOTO });
+    assert.equal(textOnly.status, 422);
+    assert.equal(textOnly.body.code, "MEAL_TEXT_REQUIRED");
+    assert.equal(textOnly.body.requiresDescription, true);
+
+    const described = await call("POST", "/api/meal-log/estimate", {
+      description: "Chicken burrito bowl, no cheese",
+    });
+    assert.equal(described.status, 200);
+    assert.equal(described.body.source, "description");
+
+    const future = await call("POST", "/api/meal-log", {
+      date: "2026-12-21",
+      title: "Toast",
+      calories: 100,
+    });
+    assert.equal(future.status, 400);
+    assert.ok((future.body.problems as string[]).some((p) => /future/.test(p)));
+    assert.equal((await call("DELETE", "/api/meal-log?date=bad&id=x")).status, 400);
+  } finally {
+    await close();
+  }
+});
+
+test("each signed-in person sees only their own logged meals", async () => {
+  const auth = new AuthStore(":memory:");
+  const { asker } = taskAsker();
+  const { call, close } = await serve({ auth, asker, host: "127.0.0.1" });
+  try {
+    const tokens: string[] = [];
+    for (const username of ["alex", "blair"]) {
+      const reg = await call("POST", "/api/auth/register", {
+        username,
+        password: `${username}-password-123`,
+      });
+      const token = reg.body.token as string;
+      tokens.push(token);
+      await call("PUT", "/api/profile", profile(), token);
+    }
+    const [alex, blair] = tokens as [string, string];
+    const saved = await call("POST", "/api/meal-log", { title: "Ramen", calories: 900 }, alex);
+    assert.equal(saved.status, 200);
+
+    const mine = (await call("GET", "/api/state", undefined, alex)).body;
+    const theirs = (await call("GET", "/api/state", undefined, blair)).body;
+    assert.equal((mine.intake as Record<string, DayIntake>)[TODAY]!.logged.length, 1);
+    assert.equal((theirs.intake as Record<string, DayIntake>)[TODAY]!.logged.length, 0);
+    const id = (saved.body.logged as LoggedMeal).id;
+    assert.equal(
+      (await call("DELETE", `/api/meal-log?date=${TODAY}&id=${id}`, undefined, blair)).status,
+      404,
+    );
+    assert.equal((await call("POST", "/api/meal-log", { title: "Ramen" })).status, 401);
+  } finally {
+    await close();
+  }
+});

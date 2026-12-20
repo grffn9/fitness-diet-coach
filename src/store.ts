@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { placeIdOn, placeList, withStay } from "./places.ts";
-import { withProfileDefaults } from "./profile.ts";
+import { ValidationError, withProfileDefaults } from "./profile.ts";
 import { addDays } from "./training.ts";
 import { MAX_PAST_TRIPS, tripIsOver } from "./travel.ts";
 import type {
@@ -9,6 +9,7 @@ import type {
   DayPlan,
   DiningRecord,
   HistoryDay,
+  LoggedMeal,
   Profile,
   ShoppingList,
   Stay,
@@ -17,6 +18,8 @@ import type {
 import { MAIN_PLACE_ID } from "./types.ts";
 
 export const MAX_DINING_RECORDS = 50;
+/** The most meals one day can hold, so a stuck button can't fill the data file. */
+export const MAX_MEAL_LOGS_PER_DAY = 12;
 
 export interface CoachData {
   version: 1;
@@ -33,6 +36,8 @@ export interface CoachData {
   diningRecords: DiningRecord[];
   /** Days at the profile's other places, oldest first, never overlapping. */
   stays: Stay[];
+  /** Meals the user ate and approved, by date, in the order they were logged. */
+  mealLogs: Record<string, LoggedMeal[]>;
   /** First-run setup saved page by page, until the last page makes it the profile. */
   profileDraft: ProfileDraft | null;
 }
@@ -53,6 +58,7 @@ export const emptyCoachData = (): CoachData => ({
   pastTrips: [],
   diningRecords: [],
   stays: [],
+  mealLogs: {},
   profileDraft: null,
 });
 
@@ -268,6 +274,44 @@ export class Store {
       .sort((a, b) => a.date.localeCompare(b.date));
   }
 
+  /** The meals logged on `date`, in the order they were logged. */
+  mealLogs(date: string): LoggedMeal[] {
+    return [...(this.data.mealLogs[date] ?? [])];
+  }
+
+  /** Meals logged from `from` to `to`, inclusive, oldest day first. */
+  mealLogsBetween(from: string, to: string): LoggedMeal[] {
+    return Object.entries(this.data.mealLogs)
+      .filter(([date]) => date >= from && date <= to)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .flatMap(([, logs]) => logs);
+  }
+
+  /** Logs an approved meal on its date. A day holds at most MAX_MEAL_LOGS_PER_DAY. */
+  saveMealLog(meal: LoggedMeal): LoggedMeal {
+    this.update((data) => {
+      const day = data.mealLogs[meal.date] ?? [];
+      if (day.length >= MAX_MEAL_LOGS_PER_DAY) {
+        throw new ValidationError([`A day can hold at most ${MAX_MEAL_LOGS_PER_DAY} logged meals`]);
+      }
+      data.mealLogs[meal.date] = [...day, meal];
+    });
+    return meal;
+  }
+
+  /** Removes one logged meal. Returns false when there was no such meal. */
+  deleteMealLog(date: string, id: string): boolean {
+    let found = false;
+    this.update((data) => {
+      const day = data.mealLogs[date] ?? [];
+      const kept = day.filter((meal) => meal.id !== id);
+      found = kept.length < day.length;
+      if (kept.length) data.mealLogs[date] = kept;
+      else delete data.mealLogs[date];
+    });
+    return found;
+  }
+
   /** Saved Going Out to Eat recommendations, oldest first. */
   get diningRecords(): DiningRecord[] {
     return [...this.data.diningRecords];
@@ -321,6 +365,7 @@ export function loadCoachData(file: string): CoachData {
     pastTrips: raw.pastTrips ?? [],
     diningRecords: raw.diningRecords ?? [],
     stays: raw.stays ?? [],
+    mealLogs: raw.mealLogs ?? {},
     profileDraft: raw.profileDraft
       ? { ...raw.profileDraft, profile: withProfileDefaults(raw.profileDraft.profile) }
       : null,

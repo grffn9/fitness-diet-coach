@@ -16,7 +16,16 @@ import {
   recommendDining,
   TripRequiredError,
 } from "./dining.ts";
-import { dailyTargets, mealDrinks, weightTrend } from "./nutrition.ts";
+import {
+  dayIntake,
+  estimateMeal,
+  InvalidMealPhotoError,
+  MealNotFoundError,
+  MealTextRequiredError,
+  parseLoggedMeal,
+  parseMealEstimateRequest,
+} from "./meal-log.ts";
+import { dailyTargets, weightTrend } from "./nutrition.ts";
 import { currentStays, parseStay, placeIdOn, placeList } from "./places.ts";
 import { planDue, Planner, targetDate, trainingForDay } from "./planner.ts";
 import { parseCheckIn, parseProfile, ValidationError } from "./profile.ts";
@@ -27,7 +36,8 @@ import { EQUIPMENT, FOOD_SOURCES, type CheckIn, type Profile, type PublicUser } 
 import { addDays, chooseSplit, isoDate, medicalFlags, needsClearance } from "./training.ts";
 
 const MAX_BODY_BYTES = 256 * 1024;
-const MAX_DINING_BODY_BYTES = 8 * 1024 * 1024;
+/** Room for a 4 MB photo sent as base64, for menu and meal photos. */
+const MAX_IMAGE_BODY_BYTES = 8 * 1024 * 1024;
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const SESSION_COOKIE = "fdc_session";
 export const DEFAULT_MOBILE_ORIGINS = [
@@ -302,6 +312,10 @@ export function dashboardState(deps: DashboardDeps) {
     targets: next === today ? todayTargets : tomorrowTargets,
     targetsByDate: { [today]: todayTargets, [tomorrow]: tomorrowTargets },
     trend: weightTrend(profile, checkIns),
+    intake: {
+      [today]: dayIntake(today, store.plan(today), store.mealLogs(today)),
+      [tomorrow]: dayIntake(tomorrow, store.plan(tomorrow), store.mealLogs(tomorrow)),
+    },
     places: placeList(profile),
     stays,
     placeByDate: {
@@ -309,13 +323,18 @@ export function dashboardState(deps: DashboardDeps) {
       [tomorrow]: placeIdOn(profile, stays, tomorrow),
     },
     checkIns,
-    history: plans.map((p) => ({
-      date: p.date,
-      title: p.workout.title,
-      sessionType: p.workout.sessionType,
-      meals: p.meals.meals.map((m) => m.title),
-      status: store.checkIn(p.date)?.workout ?? null,
-    })),
+    history: plans.map((p) => {
+      const logs = store.mealLogs(p.date);
+      return {
+        date: p.date,
+        title: p.workout.title,
+        sessionType: p.workout.sessionType,
+        meals: p.meals.meals.map((m) => m.title),
+        status: store.checkIn(p.date)?.workout ?? null,
+        // What the day added up to with logged meals in place of the planned ones they replaced.
+        eaten: logs.length ? dayIntake(p.date, p, logs).totals : null,
+      };
+    }),
   };
 }
 
@@ -379,6 +398,7 @@ export function diningState(
       maxDrinksToday: 0,
       drinkingNote: "",
       todayPlanMeals: [],
+      loggedToday: null,
     };
   }
   const ctx = computeDiningContext(profile, store, {
@@ -387,7 +407,7 @@ export function diningState(
     remainingMacros: null,
     consumedSlots: [],
   });
-  const plan = store.plan(today);
+  const intake = dayIntake(today, store.plan(today), store.mealLogs(today));
   return {
     records: store.diningRecords.slice().reverse(),
     trip,
@@ -395,16 +415,19 @@ export function diningState(
     targets: ctx.targets,
     maxDrinksToday: ctx.maxDrinksToday,
     drinkingNote: ctx.drinkingNote,
-    todayPlanMeals:
-      plan?.meals.meals.map((m) => ({
+    // A planned meal a logged meal replaced isn't offered as eaten: the logged one counts instead.
+    todayPlanMeals: intake.planned
+      .filter((m) => !m.replacedBy)
+      .map((m) => ({
         slot: m.slot,
         title: m.title,
         calories: m.calories,
         proteinG: m.proteinG,
         carbsG: m.carbsG,
         fatG: m.fatG,
-        alcoholDrinks: mealDrinks(m),
-      })) ?? [],
+        alcoholDrinks: m.alcoholDrinks,
+      })),
+    loggedToday: intake.logged.length ? intake.loggedTotals : null,
   };
 }
 
@@ -817,12 +840,45 @@ export function createServer(deps: ServerDeps): http.Server {
           if (!store.profile) throw new HttpError(409, "Fill in your profile first");
           const now = (deps.now ?? (() => new Date()))();
           const today = isoDate(now);
-          const parsed = parseDiningRequest(await readJson(req, MAX_DINING_BODY_BYTES), today);
+          const parsed = parseDiningRequest(await readJson(req, MAX_IMAGE_BODY_BYTES), today);
           const record = await recommendDining(planner.asker, store, parsed, {
             now: () => now,
             progress: (m) => log(m),
           });
           return sendJson(res, 200, record, cors);
+        }
+        case "POST /api/meal-log/estimate": {
+          // Estimates only: nothing is saved until the person approves it below.
+          const { store, planner } = requireUserContext(req);
+          if (!store.profile) throw new HttpError(409, "Fill in your profile first");
+          const today = isoDate((deps.now ?? (() => new Date()))());
+          const parsed = parseMealEstimateRequest(await readJson(req, MAX_IMAGE_BODY_BYTES), today);
+          const estimate = await estimateMeal(planner.asker, store, parsed, {
+            progress: (m) => log(m),
+          });
+          return sendJson(res, 200, estimate, cors);
+        }
+        case "POST /api/meal-log": {
+          const { user, store, planner } = requireUserContext(req);
+          if (!store.profile) throw new HttpError(409, "Fill in your profile first");
+          const now = (deps.now ?? (() => new Date()))();
+          const logged = store.saveMealLog(parseLoggedMeal(await readJson(req), isoDate(now), now));
+          const state = dashboardState({ store, planner, now: deps.now });
+          return sendJson(
+            res,
+            200,
+            { ...state, ...(user ? { authenticated: true, user } : {}), logged },
+            cors,
+          );
+        }
+        case "DELETE /api/meal-log": {
+          const { user, store, planner } = requireUserContext(req);
+          const date = url.searchParams.get("date") ?? "";
+          const id = url.searchParams.get("id") ?? "";
+          if (!DATE.test(date)) throw new HttpError(400, "date must be YYYY-MM-DD");
+          if (!store.deleteMealLog(date, id)) throw new HttpError(404, "No such logged meal");
+          const state = dashboardState({ store, planner, now: deps.now });
+          return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
         }
         case "GET /api/models": {
           // The server's list names the owner's accounts, so only people who may use them see it.
@@ -863,6 +919,25 @@ export function createServer(deps: ServerDeps): http.Server {
           { error: error.message, code: "MENU_IMAGE_INVALID" },
           cors,
         );
+      }
+      if (error instanceof MealTextRequiredError) {
+        return sendJson(
+          res,
+          error.status,
+          { error: error.message, code: "MEAL_TEXT_REQUIRED", requiresDescription: true },
+          cors,
+        );
+      }
+      if (error instanceof InvalidMealPhotoError) {
+        return sendJson(
+          res,
+          error.status,
+          { error: error.message, code: "MEAL_PHOTO_INVALID" },
+          cors,
+        );
+      }
+      if (error instanceof MealNotFoundError) {
+        return sendJson(res, error.status, { error: error.message, code: "MEAL_NOT_FOUND" }, cors);
       }
       if (error instanceof TripRequiredError) {
         return sendJson(res, error.status, { error: error.message }, cors);

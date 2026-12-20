@@ -223,6 +223,12 @@ If you train in more than one place, such as an apartment near campus during the
 
 The "Going out to eat" card (also linked from Travel mode) takes a pasted menu or a photo of one and ranks what to order and drink against your allergies, diet rules, drinking preferences and what's left of the day's calories and macros. Photos need an image-capable backend such as an API key; CLI backends are skipped for photos, and with no image-capable backend the card asks you to paste the menu text instead.
 
+### Logging what you actually ate
+
+When you eat something other than the plan, tap **Ate something else** under that meal (or **Log a meal** for something extra), take or pick a photo, and add anything the photo can't show, such as "cooked in butter". The model estimates the calories, protein, carbs, fat, fiber, sugar, sodium and alcohol, lists the foods it saw, and flags anything that may break your allergies or diet rules. Nothing is saved until you check the numbers, correct any that look wrong and tap **Log this meal**.
+
+A logged meal takes the place of the planned meal it replaced in the day's totals, the history, the drinks counted against your weekly allowance and what Going out to eat says is left today. When the diet agent plans the next days it sees what you really ate, so it can plan closer to it. It doesn't cut a day below its targets to make up for a big one; the weight trend already moves the targets. Photos are scaled down in the browser, sent to the model and not kept: only the approved numbers are saved. With no image-capable backend, describe the meal in words instead.
+
 ### Your data
 
 Everything lives in `data/` (gitignored), or in the folder `APP_DATA_DIR` names: accounts in `auth.json`, and each account's profile, medical notes, plans, check-ins, shopping lists, trips and meals out in `users/<id>/coach.json`. No account can read another's. Nothing leaves your machine except the prompts sent to your own model accounts, or to a person's own when they [bring their AI](#ai-profiles). The server answers only on 127.0.0.1 unless you set `HOST` (LAN or Docker), and every API request needs a signed-in session, or a verified Cloudflare Access token, either way. The history window (2–6 weeks, 3 by default) sets how far back the agents look.

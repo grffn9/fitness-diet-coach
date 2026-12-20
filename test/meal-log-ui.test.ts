@@ -1,0 +1,290 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import vm from "node:vm";
+import { ROOT } from "../src/app.ts";
+import { dayIntake } from "../src/meal-log.ts";
+import type { DayPlan, LoggedMeal } from "../src/types.ts";
+import { profile } from "./helpers.ts";
+import { burritoEstimate, logged, planFor, TODAY } from "./meal-fixtures.ts";
+
+// A small DOM: enough for h(), fill() and the meals card, with listeners that tests can fire.
+class Node {
+  tagName = "";
+  className = "";
+  textContent = "";
+  hidden = false;
+  disabled = false;
+  checked = false;
+  value = "";
+  attrs: Record<string, string> = {};
+  dataset: Record<string, string> = {};
+  style: Record<string, string> = {};
+  childNodes: Node[] = [];
+  listeners: Record<string, ((event: unknown) => unknown)[]> = {};
+  files?: { name: string; type: string; size: number }[];
+  setAttribute(key: string, value: string) {
+    this.attrs[key] = value;
+    if (key === "value") this.value = value;
+    if (key === "checked") this.checked = true;
+    if (key === "disabled") this.disabled = true;
+  }
+  append(...children: Node[]) {
+    this.childNodes.push(...children);
+  }
+  replaceChildren(...children: Node[]) {
+    this.childNodes = children;
+  }
+  addEventListener(type: string, listener: (event: unknown) => unknown) {
+    (this.listeners[type] ??= []).push(listener);
+  }
+  async fire(type: string, event: Record<string, unknown> = {}) {
+    for (const listener of this.listeners[type] ?? []) {
+      await listener({ target: this, preventDefault() {}, ...event });
+    }
+  }
+  focus() {}
+  scrollIntoView() {}
+  querySelectorAll() {
+    return [];
+  }
+  classList = { toggle() {} };
+}
+
+const text = (node: Node): string =>
+  [node.textContent, ...node.childNodes.map(text)].filter(Boolean).join(" ");
+
+function all(node: Node, match: (n: Node) => boolean): Node[] {
+  return [...(match(node) ? [node] : []), ...node.childNodes.flatMap((c) => all(c, match))];
+}
+
+function harness(fetcher: (url: string, body: Record<string, unknown>, method: string) => unknown) {
+  const source = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
+  const elements = new Map<string, Node>();
+  const requests: { url: string; method: string; body: Record<string, unknown> }[] = [];
+  class FileReader {
+    result = "";
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    readAsDataURL(file: { type: string; name: string }) {
+      this.result = `data:${file.type};base64,${Buffer.from(file.name).toString("base64")}`;
+      this.onload?.();
+    }
+  }
+  const context = vm.createContext({
+    URL,
+    Node,
+    FileReader,
+    window: { location: { protocol: "http:" }, scrollTo() {} },
+    document: {
+      querySelector(selector: string) {
+        if (!elements.has(selector)) elements.set(selector, new Node());
+        return elements.get(selector);
+      },
+      querySelectorAll: () => [],
+      createElement: (tag: string) => Object.assign(new Node(), { tagName: tag.toUpperCase() }),
+      createTextNode: (value: string) => Object.assign(new Node(), { textContent: value }),
+    },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    setInterval: () => 1,
+    clearInterval() {},
+    fetch: async (url: string, options: RequestInit = {}) => {
+      const body = options.body
+        ? (JSON.parse(String(options.body)) as Record<string, unknown>)
+        : {};
+      const method = options.method ?? "GET";
+      requests.push({ url, method, body });
+      const answer = (await fetcher(url, body, method)) as { status?: number; body: unknown };
+      return new Response(JSON.stringify(answer.body), { status: answer.status ?? 200 });
+    },
+  });
+  vm.runInContext(source.slice(0, source.lastIndexOf("start().catch")), context);
+  const card = () => context.document.querySelector("#meals-card") as Node;
+  return {
+    context: context as unknown as Record<string, unknown> & {
+      renderMeals: (plan: DayPlan | null) => void;
+      readMealPhoto: (event: unknown) => Promise<void>;
+    },
+    requests,
+    card,
+    setState(value: unknown) {
+      vm.runInContext(`state = ${JSON.stringify(value)}; selectedDay = "today";`, context);
+    },
+    render() {
+      vm.runInContext("renderMeals(currentPlan())", context);
+    },
+    button(label: RegExp, within: Node = card()) {
+      const found = all(within, (n) => n.tagName === "BUTTON" && label.test(text(n)));
+      assert.ok(found.length, `no button matching ${label} in: ${text(within)}`);
+      return found[0]!;
+    },
+    field(name: string) {
+      const found = all(card(), (n) => n.attrs.name === name);
+      assert.ok(found.length, `no field named ${name}`);
+      return found[0]!;
+    },
+  };
+}
+
+function stateWith(plan: DayPlan, logs: LoggedMeal[] = []) {
+  return {
+    profile: profile(),
+    today: TODAY,
+    tomorrow: "2026-12-21",
+    next: TODAY,
+    plans: { [TODAY]: plan },
+    planning: [],
+    targets: plan.meals.targets,
+    targetsByDate: { [TODAY]: plan.meals.targets },
+    intake: { [TODAY]: dayIntake(TODAY, plan, logs) },
+    checkIns: [],
+    history: [],
+  };
+}
+
+test("a photographed meal is estimated, edited, approved and shown in place of the planned one", async () => {
+  const plan = planFor(TODAY);
+  let saved: LoggedMeal | null = null;
+  const ui = harness((url, body, method) => {
+    if (url === "/api/meal-log/estimate") {
+      return {
+        body: {
+          ...burritoEstimate(),
+          date: TODAY,
+          replaces: body.replaces,
+          warnings: ["This meal: 'guacamole' (dislike: avocado)"],
+          source: "photo",
+          model: "Vision model",
+        },
+      };
+    }
+    if (url === "/api/meal-log" && method === "POST") {
+      saved = logged({ ...body });
+      return { body: { ...stateWith(plan, [saved]), logged: saved } };
+    }
+    return { body: {} };
+  });
+  ui.setState(stateWith(plan));
+  ui.render();
+
+  // Each planned meal offers to log what was eaten instead.
+  const lunch = all(ui.card(), (n) => n.className.split(" ").includes("meal"))[1]!;
+  await ui.button(/ate something else/i, lunch).fire("click");
+  assert.equal(ui.field("mealReplaces").value, "1", "the lunch is chosen as the meal replaced");
+
+  await ui.context.readMealPhoto({
+    target: { files: [{ name: "IMG_0042.jpg", type: "image/jpeg", size: 300_000 }] },
+  });
+  ui.field("mealNote").value = "no sour cream";
+  await ui.field("mealNote").fire("input");
+  await ui.button(/^estimate/i).fire("click");
+
+  const estimateCall = ui.requests.find((r) => r.url === "/api/meal-log/estimate");
+  assert.ok(estimateCall);
+  assert.equal((estimateCall.body.photo as { mime: string }).mime, "image/jpeg");
+  assert.equal(estimateCall.body.description, "no sour cream");
+  assert.deepEqual(estimateCall.body.replaces, { slot: "Lunch", title: "Lunch bowl" });
+  assert.equal(
+    ui.requests.some((r) => r.url === "/api/meal-log" && r.method === "POST"),
+    false,
+    "nothing is logged before approval",
+  );
+  assert.equal(ui.field("title").value, "Chicken burrito bowl", "the estimate is open for review");
+  assert.match(text(ui.card()), /guacamole, 2 tbsp/, "the foods the model saw are listed");
+  assert.match(text(ui.card()), /avocado/, "rule warnings are shown for review");
+
+  // The person corrects the calories, then approves.
+  const calories = ui.field("calories");
+  calories.value = "680";
+  await calories.fire("input");
+  ui.render(); // A refresh while reviewing keeps the edit.
+  assert.equal(ui.field("calories").value, "680");
+  await ui.button(/log this meal/i).fire("click");
+
+  const approve = ui.requests.find((r) => r.url === "/api/meal-log" && r.method === "POST");
+  assert.ok(approve);
+  assert.equal(approve.body.calories, 680);
+  assert.equal(approve.body.edited, true);
+  assert.deepEqual(approve.body.replaces, { slot: "Lunch", title: "Lunch bowl" });
+  assert.equal(approve.body.photo, undefined, "the photo is not sent again to be stored");
+
+  const shown = text(ui.card());
+  assert.match(shown, /Replaced by Chicken burrito bowl/);
+  assert.match(shown, /2080/, "the calorie bar counts the logged meal, not the lunch bowl");
+});
+
+test("with no model that reads photos the user is asked to describe the meal", async () => {
+  const plan = planFor(TODAY);
+  const ui = harness((url) =>
+    url === "/api/meal-log/estimate"
+      ? {
+          status: 422,
+          body: {
+            error:
+              "No model that can read photos is available. Describe the meal in words instead.",
+            code: "MEAL_TEXT_REQUIRED",
+            requiresDescription: true,
+          },
+        }
+      : { body: {} },
+  );
+  ui.setState(stateWith(plan));
+  ui.render();
+  await ui.button(/log a meal/i).fire("click");
+  await ui.context.readMealPhoto({
+    target: { files: [{ name: "IMG_0042.jpg", type: "image/jpeg", size: 300_000 }] },
+  });
+  await ui.button(/^estimate/i).fire("click");
+  assert.match(text(ui.card()), /describe the meal/i);
+  assert.doesNotMatch(text(ui.card()), /IMG_0042/, "the photo no model can read is dropped");
+});
+
+test("a logged meal can be removed, and tomorrow's plan can't be logged against", async () => {
+  const plan = planFor(TODAY);
+  const meal = logged({ title: "Latte", calories: 190 });
+  const ui = harness((url, _body, method) =>
+    method === "DELETE" ? { body: stateWith(plan) } : { body: {} },
+  );
+  ui.setState(stateWith(plan, [meal]));
+  ui.render();
+  assert.match(text(ui.card()), /Latte/);
+  await ui.button(/remove/i).fire("click");
+  const removal = ui.requests.find((r) => r.method === "DELETE");
+  assert.equal(removal?.url, `/api/meal-log?date=${TODAY}&id=${meal.id}`);
+  assert.doesNotMatch(text(ui.card()), /Latte/);
+
+  ui.setState({ ...stateWith(plan), plans: { "2026-12-21": plan } });
+  vm.runInContext('selectedDay = "tomorrow"', ui.context as vm.Context);
+  ui.render();
+  assert.equal(
+    all(ui.card(), (n) => n.tagName === "BUTTON" && /ate something else|log a meal/i.test(text(n)))
+      .length,
+    0,
+  );
+});
+
+test("the meal log UI sets text safely and has no inline styles", () => {
+  const js = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
+  assert.doesNotMatch(js, /innerHTML/);
+  assert.match(js, /"\/api\/meal-log\/estimate"/);
+  assert.match(js, /requiresDescription/);
+  const html = readFileSync(path.join(ROOT, "public", "index.html"), "utf8");
+  assert.equal(/\sstyle=/.test(html), false);
+});
+
+test("a logged meal says what it replaced only when it was counted in that meal's place", () => {
+  const plan = planFor(TODAY);
+  const first = logged({ title: "Burrito", replaces: { slot: "Lunch", title: "Lunch bowl" } });
+  const second = logged({
+    title: "Second burrito",
+    replaces: { slot: "Lunch", title: "Lunch bowl" },
+  });
+  const ui = harness(() => ({ body: {} }));
+  ui.setState(stateWith(plan, [first, second]));
+  ui.render();
+  const lines = all(ui.card(), (n) => n.className === "logged-meal").map(text);
+  assert.match(lines[0]!, /instead of Lunch bowl/);
+  assert.match(lines[1]!, /· extra/, "the lunch was already replaced, so this one is extra");
+  assert.doesNotMatch(lines[1]!, /instead of/);
+});
