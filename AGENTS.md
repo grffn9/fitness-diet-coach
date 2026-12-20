@@ -47,6 +47,7 @@ A local exercise and diet coach: an exercise agent and a diet agent plan each da
 ## Learned conventions
 
 - Model text reaches the page only through `textContent` (the `h()` / `fill()` helpers in `public/app.js`), never `innerHTML`.
+- UI changes follow `DESIGN.md`: use the tokens in `public/styles.css`, and pen blue only for what a person taps or fills in.
 - The CSP blocks inline styles: set dynamic styles through `el.style`, not a `style` attribute.
 - Profile, medical notes and check-ins stay in `data/` (gitignored); never log them or put them in test fixtures from a real person.
 
