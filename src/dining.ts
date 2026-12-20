@@ -111,46 +111,55 @@ function parseMacroMap(
   return out;
 }
 
-function parseMenuImage(raw: unknown, problems: string[]): Attachment | null {
+/**
+ * Reads an uploaded photo: a base64 data URL or { mime, data, name }. Problems are worded with
+ * `label`, such as "Menu image" or "Meal photo"; `fallbackName` names a photo sent without one.
+ */
+export function parseImage(
+  raw: unknown,
+  label: string,
+  fallbackName: string,
+  problems: string[],
+): Attachment | null {
   if (raw === undefined || raw === null) return null;
   if (typeof raw === "string") {
     const match = /^data:([^;]+);base64,(.+)$/is.exec(raw.trim());
     if (!match) {
-      problems.push("Menu image must be a base64 data URL or { mime, data } object");
+      problems.push(`${label} must be a base64 data URL or { mime, data } object`);
       return null;
     }
-    return parseMenuImage({ mime: match[1], data: match[2] }, problems);
+    return parseImage({ mime: match[1], data: match[2] }, label, fallbackName, problems);
   }
   if (typeof raw !== "object" || Array.isArray(raw)) {
-    problems.push("Menu image must be an object");
+    problems.push(`${label} must be an object`);
     return null;
   }
   const img = raw as Record<string, unknown>;
   const rawMime = typeof img.mime === "string" ? img.mime.trim().toLowerCase() : "";
   const mime = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
   if (!ALLOWED_IMAGE_MIMES.has(mime)) {
-    problems.push("Menu image must be JPEG, PNG, GIF, or WebP");
+    problems.push(`${label} must be JPEG, PNG, GIF, or WebP`);
     return null;
   }
   const rawData = typeof img.data === "string" ? img.data.trim() : "";
   const stripped = rawData.replace(/^data:[^;]+;base64,/i, "").replace(/\s+/g, "");
   if (!stripped || stripped.length % 4 !== 0 || !BASE64_RE.test(stripped)) {
-    problems.push("Menu image data must be valid base64");
+    problems.push(`${label} data must be valid base64`);
     return null;
   }
   const decoded = Buffer.from(stripped, "base64");
   if (!decoded.length) {
-    problems.push("Menu image is empty");
+    problems.push(`${label} is empty`);
     return null;
   }
   if (decoded.length > MAX_MENU_IMAGE_BYTES) {
     problems.push(
-      `Menu image is too large (max ${Math.round(MAX_MENU_IMAGE_BYTES / (1024 * 1024))} MB)`,
+      `${label} is too large (max ${Math.round(MAX_MENU_IMAGE_BYTES / (1024 * 1024))} MB)`,
     );
     return null;
   }
   const rawName = typeof img.name === "string" ? img.name.trim().slice(0, 120) : "";
-  return { name: rawName || "menu-photo", mime, data: stripped };
+  return { name: rawName || fallbackName, mime, data: stripped };
 }
 
 /** Validates and normalizes a Going Out to Eat menu recommendation request. */
@@ -164,7 +173,7 @@ export function parseDiningRequest(input: unknown, today: string): DiningRequest
   const date = r.text("date", 20) || today;
   if (!DATE_RE.test(date)) r.problems.push("date must be YYYY-MM-DD");
   const menuText = r.text("menuText", MAX_MENU_TEXT_CHARS);
-  const menuImage = parseMenuImage(raw.menuImage, r.problems);
+  const menuImage = parseImage(raw.menuImage, "Menu image", "menu-photo", r.problems);
   if (!menuText && !menuImage && !r.problems.length) {
     r.problems.push("Paste menu text or upload a menu photo");
   }
@@ -670,12 +679,12 @@ function excludeHardViolations(
   };
 }
 
-function errorMessage(error: unknown): string {
+export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : typeof error === "string" ? error : "";
 }
 
 /** True when the error means no backend could take the photo, so the user should paste text. */
-function isImageUnavailableError(error: unknown): boolean {
+export function isImageUnavailableError(error: unknown): boolean {
   if (error instanceof ImageBackendUnavailableError) return true;
   if (error instanceof BackendError) {
     if (error.kind === "bad_request" || error.kind === "unavailable" || error.kind === "refused") {

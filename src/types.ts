@@ -488,6 +488,85 @@ export interface DiningRecommendation {
   notes: string;
 }
 
+/** The calories and nutrients of one eaten food or meal, as estimated or entered. */
+export interface Nutrition {
+  calories: number;
+  proteinG: number;
+  carbsG: number;
+  fatG: number;
+  fiberG: number;
+  sugarG: number;
+  sodiumMg: number;
+  /** Standard alcoholic drinks, counted toward the drinking allowance. */
+  alcoholDrinks: number;
+}
+
+/** The planned meal a logged meal was eaten instead of. */
+export interface ReplacedMeal {
+  slot: string;
+  title: string;
+}
+
+/** One food the model saw in a meal photo, with its estimated portion. */
+export interface MealItem {
+  name: string;
+  portion: string;
+  calories: number;
+}
+
+/** The model's estimate of a photographed or described meal, before the user approves it. */
+export interface MealEstimate extends Nutrition {
+  date: string;
+  replaces: ReplacedMeal | null;
+  title: string;
+  items: MealItem[];
+  confidence: "low" | "medium" | "high";
+  notes: string;
+  /** Foods that may break the user's allergies, constraints or diet, from the app's own check. */
+  warnings: string[];
+  source: "photo" | "description";
+  model: string;
+}
+
+/** A meal the user ate and approved, kept in their history. The photo itself is never kept. */
+export interface LoggedMeal extends Nutrition {
+  id: string;
+  date: string;
+  createdAt: string;
+  replaces: ReplacedMeal | null;
+  title: string;
+  items: MealItem[];
+  source: "photo" | "description";
+  /** The model that made the estimate the user approved. */
+  model: string;
+  /** True when the user changed any of the model's numbers before approving. */
+  edited: boolean;
+}
+
+/** A planned meal on a day with logged meals, and the logged meal that replaced it, if any. */
+export interface PlannedMealStatus {
+  slot: string;
+  title: string;
+  calories: number;
+  proteinG: number;
+  carbsG: number;
+  fatG: number;
+  alcoholDrinks: number;
+  /** The id of the logged meal eaten instead, or null when the planned meal still counts. */
+  replacedBy: string | null;
+}
+
+/** What a day adds up to once logged meals stand in for the planned ones they replaced. */
+export interface DayIntake {
+  date: string;
+  planned: PlannedMealStatus[];
+  logged: LoggedMeal[];
+  /** Planned meals not replaced, plus every logged meal. Plans have no fiber, sugar or sodium. */
+  totals: Pick<Nutrition, "calories" | "proteinG" | "carbsG" | "fatG" | "alcoholDrinks">;
+  /** Logged meals alone. */
+  loggedTotals: Nutrition;
+}
+
 /** One saved Going Out to Eat recommendation session, persisted per user. */
 export interface DiningRecord {
   id: string;
