@@ -25,7 +25,7 @@ import {
   parseLoggedMeal,
   parseMealEstimateRequest,
 } from "./meal-log.ts";
-import { dailyTargets, mealDrinks, weightTrend } from "./nutrition.ts";
+import { dailyTargets, weightTrend } from "./nutrition.ts";
 import { parseStay, placeIdOn, placeList } from "./places.ts";
 import { planDue, Planner, targetDate, trainingForDay } from "./planner.ts";
 import { parseCheckIn, parseProfile, ValidationError } from "./profile.ts";
@@ -398,6 +398,7 @@ export function diningState(
       maxDrinksToday: 0,
       drinkingNote: "",
       todayPlanMeals: [],
+      loggedToday: null,
     };
   }
   const ctx = computeDiningContext(profile, store, {
@@ -406,7 +407,7 @@ export function diningState(
     remainingMacros: null,
     consumedSlots: [],
   });
-  const plan = store.plan(today);
+  const intake = dayIntake(today, store.plan(today), store.mealLogs(today));
   return {
     records: store.diningRecords.slice().reverse(),
     trip,
@@ -414,16 +415,19 @@ export function diningState(
     targets: ctx.targets,
     maxDrinksToday: ctx.maxDrinksToday,
     drinkingNote: ctx.drinkingNote,
-    todayPlanMeals:
-      plan?.meals.meals.map((m) => ({
+    // A planned meal a logged meal replaced isn't offered as eaten: the logged one counts instead.
+    todayPlanMeals: intake.planned
+      .filter((m) => !m.replacedBy)
+      .map((m) => ({
         slot: m.slot,
         title: m.title,
         calories: m.calories,
         proteinG: m.proteinG,
         carbsG: m.carbsG,
         fatG: m.fatG,
-        alcoholDrinks: mealDrinks(m),
-      })) ?? [],
+        alcoholDrinks: m.alcoholDrinks,
+      })),
+    loggedToday: intake.logged.length ? intake.loggedTotals : null,
   };
 }
 

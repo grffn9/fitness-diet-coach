@@ -104,6 +104,14 @@ test("a photo is estimated, approved with an edit, counted in the day, and can b
     );
     assert.equal(day?.eaten?.calories, 2080, "history shows what the day really added up to");
 
+    const dining = (await call("GET", "/api/dining")).body;
+    assert.deepEqual(
+      (dining.todayPlanMeals as { slot: string }[]).map((m) => m.slot),
+      ["Breakfast", "Dinner"],
+      "the replaced lunch isn't offered as eaten",
+    );
+    assert.equal((dining.loggedToday as { calories: number }).calories, 680);
+
     const removed = await call("DELETE", `/api/meal-log?date=${TODAY}&id=${log.id}`);
     assert.equal(removed.status, 200);
     assert.equal((removed.body.intake as Record<string, DayIntake>)[TODAY]!.totals.calories, 2100);

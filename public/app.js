@@ -224,6 +224,7 @@ async function api(method, url, body) {
     error.status = res.status;
     error.code = data.code;
     error.requiresMenuText = Boolean(data.requiresMenuText);
+    error.requiresDescription = Boolean(data.requiresDescription);
     error.inProfile = Boolean(data.inProfile);
     throw error;
   }
@@ -326,6 +327,8 @@ function resetUserState() {
   $("#models-line").textContent = "";
   fill($("#workout-card"));
   fill($("#meals-card"));
+  mealLog = null;
+  mealLogReadId += 1;
   fill($("#weight-chart"));
   fill($("#history"));
   shopping = null;
@@ -1056,6 +1059,9 @@ function macroBar(name, value, target, unit) {
 
 function renderMeals(plan) {
   const card = $("#meals-card");
+  const intake = state.intake?.[dayDate()] ?? null;
+  // Meals are logged on the day they were eaten, so only today's can be (the API also takes earlier days).
+  const canLog = dayDate() === state.today;
   if (!plan) {
     const t = state.targetsByDate?.[dayDate()] ?? state.targets;
     fill(
@@ -1066,12 +1072,19 @@ function renderMeals(plan) {
         { class: "muted" },
         `Daily target: ${t.calories} kcal · ${t.proteinG} g protein · ${t.carbsG} g carbs · ${t.fatG} g fat`,
       ),
+      intake?.logged.length
+        ? h("p", { class: "small" }, `Logged so far: ${intake.totals.calories} kcal`)
+        : null,
       list(t.why, "muted small plain"),
+      canLog ? mealLogSection(intake) : null,
     );
     return;
   }
   const m = plan.meals;
-  const sum = (key) => m.meals.reduce((s, meal) => s + (meal[key] || 0), 0);
+  const hasLogs = Boolean(intake?.logged.length);
+  // With logged meals, the bars count them in place of the planned meals they replaced.
+  const sum = (key) =>
+    hasLogs ? intake.totals[key] : m.meals.reduce((s, meal) => s + (meal[key] || 0), 0);
   fill(
     card,
     h(
@@ -1095,6 +1108,13 @@ function renderMeals(plan) {
       macroBar("Carbs", sum("carbsG"), m.targets.carbsG, "g"),
       macroBar("Fat", sum("fatG"), m.targets.fatG, "g"),
     ),
+    hasLogs
+      ? h(
+          "p",
+          { class: "muted small" },
+          "The totals count your logged meals in place of the planned meals they replaced.",
+        )
+      : null,
     m.warnings.length
       ? h(
           "div",
@@ -1112,7 +1132,8 @@ function renderMeals(plan) {
         )
       : null,
     mealGuidance(m.guidance),
-    m.meals.map(renderMeal),
+    m.meals.map((meal, i) => renderMeal(meal, i, intake, canLog)),
+    canLog ? mealLogSection(intake) : null,
     m.groceryList.length
       ? h(
           "details",
@@ -1164,8 +1185,13 @@ function mealGuidance(g) {
   );
 }
 
-/** One meal: its eating time, macros, prep, eating time, cost, drink, ingredients and recipe. */
-function renderMeal(meal) {
+/**
+ * One meal: its eating time, macros, prep, eating time, cost, drink, ingredients and recipe. With
+ * `canLog`, it offers to log what was eaten instead; once replaced, it says by what.
+ */
+function renderMeal(meal, index, intake, canLog) {
+  const replacedBy = intake?.planned?.[index]?.replacedBy ?? null;
+  const replacement = replacedBy ? intake.logged.find((log) => log.id === replacedBy) : null;
   const recipe = meal.recipe ?? [];
   const facts = [
     `${meal.calories} kcal · ${meal.proteinG}P ${meal.carbsG}C ${meal.fatG}F`,
@@ -1175,7 +1201,7 @@ function renderMeal(meal) {
   ].filter(Boolean);
   return h(
     "div",
-    { class: "meal" },
+    { class: replacement ? "meal replaced" : "meal" },
     h(
       "div",
       { class: "meal-head" },
@@ -1193,6 +1219,23 @@ function renderMeal(meal) {
       ),
       h("span", { class: "muted small" }, facts.join(" · ")),
     ),
+    replacement
+      ? h(
+          "p",
+          { class: "small replaced-by" },
+          `Replaced by ${replacement.title} · ${replacement.calories} kcal`,
+        )
+      : canLog
+        ? h(
+            "p",
+            { class: "meal-actions" },
+            h(
+              "button",
+              { type: "button", onclick: () => openMealLog(index) },
+              "Ate something else",
+            ),
+          )
+        : null,
     meal.drink
       ? h(
           "p",
@@ -1219,6 +1262,422 @@ function renderMeal(meal) {
         )
       : null,
     meal.instructions && !recipe.length ? h("p", { class: "small" }, meal.instructions) : null,
+  );
+}
+
+// ---------- Meal log ----------
+
+const MAX_MEAL_PHOTO_BYTES = 4 * 1024 * 1024;
+const MEAL_PHOTO_MIMES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
+/** Phone photos are scaled to this many pixels on the long side, which keeps them under 4 MB. */
+const MEAL_PHOTO_EDGE = 1600;
+/** The numbers a person can correct before approving: key, label, unit, max and step. */
+const MEAL_NUMBERS = [
+  ["calories", "Calories", "kcal", 10000, 1],
+  ["proteinG", "Protein", "g", 1000, 1],
+  ["carbsG", "Carbs", "g", 2000, 1],
+  ["fatG", "Fat", "g", 1000, 1],
+  ["fiberG", "Fiber", "g", 500, 1],
+  ["sugarG", "Sugar", "g", 2000, 1],
+  ["sodiumMg", "Sodium", "mg", 50000, 10],
+  ["alcoholDrinks", "Alcohol", "standard drinks", 20, 0.5],
+];
+
+/**
+ * The meal being logged, or null when the form is closed. It lives outside the DOM so a refresh of
+ * the dashboard keeps the photo, the note and any numbers changed during review.
+ */
+let mealLog = null;
+let mealLogReadId = 0;
+
+function openMealLog(replaces) {
+  mealLog = {
+    replaces: replaces ?? "extra",
+    photo: null,
+    photoName: "",
+    reading: false,
+    note: "",
+    busy: false,
+    message: [],
+    isError: false,
+    estimate: null,
+    draft: null,
+  };
+  renderMeals(currentPlan());
+}
+
+function closeMealLog() {
+  mealLog = null;
+  mealLogReadId += 1;
+  renderMeals(currentPlan());
+}
+
+function setMealLogMessage(message, isError = false) {
+  if (!mealLog) return;
+  mealLog.message = Array.isArray(message) ? message : [message];
+  mealLog.isError = isError;
+}
+
+/** The planned meal a choice in the "Instead of" list stands for, or null for an extra meal. */
+function replacedMeal(choice) {
+  const meal = choice === "extra" ? null : currentPlan()?.meals.meals[Number(choice)];
+  return meal ? { slot: meal.slot, title: meal.title } : null;
+}
+
+/** Base64 of a blob or file, without its data-URL prefix. */
+function base64Of(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result ?? "");
+      resolve(result.slice(result.indexOf(",") + 1));
+    };
+    reader.onerror = () => reject(new Error("Could not read that photo."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * The photo as a JPEG at most MEAL_PHOTO_EDGE pixels on its long side, or null when the browser
+ * can't decode it. This also turns an iPhone's HEIC photo into a JPEG the models can read.
+ */
+async function shrinkPhoto(file) {
+  if (typeof globalThis.createImageBitmap !== "function") return null;
+  try {
+    const bitmap = await globalThis.createImageBitmap(file);
+    const scale = Math.min(1, MEAL_PHOTO_EDGE / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close?.();
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
+    return blob ? { mime: "image/jpeg", data: await base64Of(blob) } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readMealPhoto(event) {
+  const file = event.target.files?.[0];
+  if (!mealLog || !file) return;
+  const epoch = sessionEpoch;
+  const readId = ++mealLogReadId;
+  const current = mealLog;
+  current.photo = null;
+  current.photoName = `Loading ${file.name}…`;
+  current.reading = true;
+  setMealLogMessage("");
+  renderMeals(currentPlan());
+  let photo = await shrinkPhoto(file);
+  if (!photo) {
+    const mime = file.type === "image/jpg" ? "image/jpeg" : file.type;
+    if (!MEAL_PHOTO_MIMES.has(mime)) {
+      setMealLogMessage("Please choose a JPEG, PNG, GIF or WebP photo.", true);
+    } else if (file.size > MAX_MEAL_PHOTO_BYTES) {
+      setMealLogMessage("That photo is over 4 MB. Please use a smaller one.", true);
+    } else {
+      photo = await base64Of(file)
+        .then((data) => ({ mime, data }))
+        .catch(() => null);
+      if (!photo) setMealLogMessage("Could not read that photo.", true);
+    }
+  }
+  if (epoch !== sessionEpoch || readId !== mealLogReadId || mealLog !== current) return;
+  current.reading = false;
+  current.photo = photo ? { name: file.name, ...photo } : null;
+  current.photoName = photo ? file.name : "";
+  renderMeals(currentPlan());
+}
+
+function clearMealPhoto() {
+  if (!mealLog) return;
+  mealLogReadId += 1;
+  mealLog.photo = null;
+  mealLog.photoName = "";
+  mealLog.reading = false;
+  renderMeals(currentPlan());
+}
+
+/** Asks the model for an estimate. Nothing is logged until the person approves it. */
+async function estimateMealPhoto() {
+  const sent = mealLog;
+  if (!sent || sent.busy) return;
+  if (sent.reading) {
+    setMealLogMessage("Still loading the photo. Try again in a moment.");
+    renderMeals(currentPlan());
+    return;
+  }
+  if (!sent.photo && !sent.note.trim()) {
+    setMealLogMessage("Take a photo of the meal or describe it first.", true);
+    renderMeals(currentPlan());
+    return;
+  }
+  const epoch = sessionEpoch;
+  sent.busy = true;
+  setMealLogMessage(sent.photo ? "Looking at the photo…" : "Estimating…");
+  renderMeals(currentPlan());
+  try {
+    const estimate = await api("POST", "/api/meal-log/estimate", {
+      date: state.today,
+      description: sent.note.trim(),
+      replaces: replacedMeal(sent.replaces),
+      ...(sent.photo ? { photo: sent.photo } : {}),
+    });
+    if (epoch !== sessionEpoch || mealLog !== sent) return;
+    sent.estimate = estimate;
+    sent.draft = { title: estimate.title };
+    for (const [key] of MEAL_NUMBERS) sent.draft[key] = String(estimate[key] ?? 0);
+    setMealLogMessage("");
+  } catch (error) {
+    if (epoch !== sessionEpoch || mealLog !== sent) return;
+    if (error.requiresDescription) {
+      mealLogReadId += 1;
+      sent.photo = null;
+      sent.photoName = "";
+      setMealLogMessage(error.message, true);
+    } else {
+      setMealLogMessage(withProfileLink("Couldn't estimate the meal", error), true);
+    }
+  } finally {
+    if (mealLog === sent) sent.busy = false;
+    if (epoch === sessionEpoch) renderMeals(currentPlan());
+  }
+}
+
+/** Logs the estimate as the person left it, then shows the day with it counted. */
+async function approveMealLog() {
+  const sent = mealLog;
+  if (!sent?.estimate || sent.busy) return;
+  const { estimate, draft } = sent;
+  const numbers = {};
+  for (const [key] of MEAL_NUMBERS) numbers[key] = draft[key] === "" ? 0 : Number(draft[key]);
+  const title = draft.title.trim();
+  const edited =
+    title !== estimate.title || MEAL_NUMBERS.some(([key]) => numbers[key] !== estimate[key]);
+  const epoch = sessionEpoch;
+  sent.busy = true;
+  setMealLogMessage("Logging…");
+  renderMeals(currentPlan());
+  try {
+    const next = await api("POST", "/api/meal-log", {
+      date: estimate.date,
+      title,
+      replaces: estimate.replaces,
+      items: estimate.items,
+      source: estimate.source,
+      model: estimate.model,
+      edited,
+      ...numbers,
+    });
+    if (epoch !== sessionEpoch) return;
+    delete next.logged;
+    state = next;
+    if (mealLog === sent) mealLog = null;
+    afterMealLogChange();
+  } catch (error) {
+    if (epoch !== sessionEpoch || mealLog !== sent) return;
+    setMealLogMessage(error.problems?.join("; ") || error.message, true);
+  } finally {
+    if (mealLog === sent) sent.busy = false;
+    if (epoch === sessionEpoch) renderMeals(currentPlan());
+  }
+}
+
+async function removeMealLog(log) {
+  const epoch = sessionEpoch;
+  try {
+    const next = await api(
+      "DELETE",
+      `/api/meal-log?date=${encodeURIComponent(log.date)}&id=${encodeURIComponent(log.id)}`,
+    );
+    if (epoch !== sessionEpoch) return;
+    state = next;
+    afterMealLogChange();
+  } catch (error) {
+    if (epoch !== sessionEpoch) return;
+    if (!mealLog) openMealLog("extra");
+    setMealLogMessage(`Couldn't remove ${log.title}: ${error.message}`, true);
+    renderMeals(currentPlan());
+  }
+}
+
+/** Logged meals change the meals card, the history and what dining says is left today. */
+function afterMealLogChange() {
+  renderMeals(currentPlan());
+  renderHistory();
+  if (dining) loadDining();
+}
+
+const macroLine = (n) => `${n.calories} kcal · ${n.proteinG}P ${n.carbsG}C ${n.fatG}F`;
+
+/** Today's logged meals and the form to log another. */
+function mealLogSection(intake) {
+  const logs = intake?.logged ?? [];
+  return h(
+    "section",
+    { class: "meal-log" },
+    // h() flattens one level of children, so the logged meals are spread, not nested.
+    logs.length ? h("p", { class: "eyebrow" }, "Logged meals") : null,
+    ...logs.map((log) =>
+      h(
+        "div",
+        { class: "logged-meal" },
+        h(
+          "div",
+          {},
+          h("h3", {}, log.title),
+          h(
+            "p",
+            { class: "muted small" },
+            `${macroLine(log)} · ${log.replaces ? `instead of ${log.replaces.title || log.replaces.slot}` : "extra"}${log.edited ? " · edited" : ""}`,
+          ),
+        ),
+        h("button", { type: "button", onclick: () => removeMealLog(log) }, "Remove"),
+      ),
+    ),
+    mealLog
+      ? mealLog.estimate
+        ? mealReview(mealLog)
+        : mealCapture(mealLog, intake)
+      : h(
+          "div",
+          { class: "meal-log-open" },
+          h(
+            "p",
+            { class: "muted small" },
+            "Ate something that isn't on the plan? Photograph it and the coach estimates it for you to check.",
+          ),
+          h("button", { type: "button", onclick: () => openMealLog("extra") }, "Log a meal"),
+        ),
+  );
+}
+
+function mealLogStatus(log) {
+  return h(
+    "p",
+    { class: log.isError ? "error small" : "muted small", role: "status" },
+    ...log.message,
+  );
+}
+
+/** Step one: which meal it replaced, the photo and a note. */
+function mealCapture(log, intake) {
+  const planned = intake?.planned ?? [];
+  const open = planned.map((meal, i) => ({ meal, i })).filter(({ meal }) => !meal.replacedBy);
+  if (log.replaces !== "extra" && !open.some(({ i }) => String(i) === String(log.replaces))) {
+    log.replaces = "extra";
+  }
+  const select = h(
+    "select",
+    { name: "mealReplaces", onchange: (event) => (log.replaces = event.target.value) },
+    open.map(({ meal, i }) => h("option", { value: String(i) }, `${meal.slot}: ${meal.title}`)),
+    h("option", { value: "extra" }, "Nothing, it was an extra meal"),
+  );
+  select.value = String(log.replaces);
+  const note = h("textarea", {
+    name: "mealNote",
+    rows: "2",
+    maxlength: "2000",
+    placeholder: "e.g. cooked in butter, left half the rice",
+    oninput: (event) => (log.note = event.target.value),
+  });
+  note.value = log.note;
+  return h(
+    "div",
+    { class: "meal-log-form" },
+    h("p", { class: "eyebrow" }, "Log a meal"),
+    h("label", {}, "Eaten instead of", select),
+    h(
+      "label",
+      { class: "file" },
+      "Photo of the meal",
+      h("input", { type: "file", name: "mealPhoto", accept: "image/*", onchange: readMealPhoto }),
+    ),
+    log.photoName
+      ? h(
+          "div",
+          { class: "dining-image-meta" },
+          h("span", { class: "small muted" }, log.photoName),
+          h("button", { type: "button", onclick: clearMealPhoto }, "Remove photo"),
+        )
+      : null,
+    h("label", {}, "Anything the photo can't show (optional)", note),
+    mealLogStatus(log),
+    h(
+      "div",
+      { class: "actions" },
+      h(
+        "button",
+        { type: "button", class: "primary", disabled: log.busy, onclick: estimateMealPhoto },
+        log.busy ? "Estimating…" : "Estimate",
+      ),
+      h("button", { type: "button", onclick: closeMealLog }, "Cancel"),
+    ),
+  );
+}
+
+/** Step two: the estimate, which the person can correct before it is logged. */
+function mealReview(log) {
+  const { estimate, draft } = log;
+  const field = (key, attrs) =>
+    h("input", {
+      name: key,
+      value: draft[key],
+      oninput: (event) => (draft[key] = event.target.value),
+      ...attrs,
+    });
+  return h(
+    "div",
+    { class: "meal-log-form" },
+    h("p", { class: "eyebrow" }, "Check the estimate"),
+    h(
+      "p",
+      { class: "muted small" },
+      `${estimate.confidence} confidence, from ${estimate.source === "photo" ? "the photo" : "your description"} by ${estimate.model}. Change anything that looks wrong.`,
+    ),
+    estimate.warnings.length
+      ? h(
+          "div",
+          { class: "banner danger" },
+          h("strong", {}, "This may break your rules:"),
+          list(estimate.warnings, "plain"),
+        )
+      : null,
+    estimate.items.length
+      ? list(
+          estimate.items.map(
+            (item) =>
+              `${item.name}${item.portion ? `, ${item.portion}` : ""} · ${item.calories} kcal`,
+          ),
+          "plain small",
+        )
+      : null,
+    estimate.notes ? h("p", { class: "why" }, estimate.notes) : null,
+    h("label", {}, "Meal", field("title", { type: "text", maxlength: "200" })),
+    h(
+      "div",
+      { class: "grid" },
+      MEAL_NUMBERS.map(([key, name, unit, max, step]) =>
+        h(
+          "label",
+          {},
+          `${name} (${unit})`,
+          field(key, { type: "number", min: "0", max: String(max), step: String(step) }),
+        ),
+      ),
+    ),
+    mealLogStatus(log),
+    h(
+      "div",
+      { class: "actions" },
+      h(
+        "button",
+        { type: "button", class: "primary", disabled: log.busy, onclick: approveMealLog },
+        "Log this meal",
+      ),
+      h("button", { type: "button", onclick: closeMealLog }, "Discard"),
+    ),
   );
 }
 
@@ -1419,7 +1878,14 @@ function renderHistory() {
                 day: "numeric",
               }),
             ),
-            h("span", {}, d.title),
+            h(
+              "span",
+              {},
+              d.title,
+              d.eaten
+                ? h("span", { class: "muted small" }, ` · ${d.eaten.calories} kcal eaten`)
+                : null,
+            ),
             h("span", { class: `status ${d.status ?? "none"}` }, d.status ?? "no check-in"),
           ),
         )
@@ -1723,8 +2189,11 @@ let activeDiningRecord = null;
 const MAX_DINING_IMAGE_BYTES = 4 * 1024 * 1024;
 const DINING_IMAGE_MIMES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 
+/** Today's planned meals that still count: one replaced by a logged meal isn't offered. */
 function todayPlannedMeals() {
   if (dining?.todayPlanMeals?.length) return dining.todayPlanMeals;
+  const planned = state?.intake?.[state.today]?.planned;
+  if (planned) return planned.filter((meal) => !meal.replacedBy);
   return state?.plans?.[state.today]?.meals?.meals ?? [];
 }
 
@@ -1766,6 +2235,14 @@ function remainingDiningMacros() {
       carbsG -= meal.carbsG || 0;
       fatG -= meal.fatG || 0;
     }
+  }
+  // Meals logged today were eaten; the server leaves out the planned meals they replaced.
+  const logged = dining?.loggedToday ?? state?.intake?.[state.today]?.loggedTotals;
+  if (logged) {
+    calories -= logged.calories || 0;
+    proteinG -= logged.proteinG || 0;
+    carbsG -= logged.carbsG || 0;
+    fatG -= logged.fatG || 0;
   }
   const eaten = readEatenInputs();
   calories -= eaten.calories || 0;
