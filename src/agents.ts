@@ -513,11 +513,13 @@ export function dietPrompt(profile: Profile, ctx: DietContext): string {
 
 /** The meals a user logged on a day, and what the day added up to against its targets. */
 function ateOn(date: string, plan: DayPlan | undefined, logs: LoggedMeal[]) {
-  const { totals } = dayIntake(date, plan ?? null, logs);
+  const { totals, planned } = dayIntake(date, plan ?? null, logs);
+  // What each log was counted in place of: a second log for the same meal is an extra.
+  const replaced = new Map(planned.filter((m) => m.replacedBy).map((m) => [m.replacedBy, m.title]));
   return {
     loggedMeals: logs.map((log) => ({
       title: log.title,
-      insteadOf: log.replaces?.title || log.replaces?.slot || "nothing (an extra meal)",
+      insteadOf: replaced.get(log.id) ?? "nothing (an extra meal)",
       calories: log.calories,
       proteinG: log.proteinG,
       carbsG: log.carbsG,

@@ -326,6 +326,14 @@ test("the diet agent is told what the user really ate on recent days", async () 
       replaces: { slot: "Dinner", title: "Dinner bowl" },
     }),
   );
+  store.saveMealLog(
+    logged({
+      date: YESTERDAY,
+      title: "Garlic bread",
+      calories: 300,
+      replaces: { slot: "Dinner", title: "Dinner bowl" },
+    }),
+  );
   const prompt = await dietPromptFor(store);
   const days = prompt.recentDays as { date: string; ate?: Record<string, unknown> }[];
   const yesterday = days.find((d) => d.date === YESTERDAY);
@@ -339,10 +347,18 @@ test("the diet agent is told what the user really ate on recent days", async () 
       carbsG: 120,
       fatG: 48,
     },
+    {
+      title: "Garlic bread",
+      insteadOf: "nothing (an extra meal)",
+      calories: 300,
+      proteinG: 50,
+      carbsG: 70,
+      fatG: 14,
+    },
   ]);
   assert.deepEqual(yesterday.ate.dayTotals, {
-    calories: 700 + 700 + 1100,
-    proteinG: 50 + 50 + 45,
+    calories: 700 + 700 + 1100 + 300,
+    proteinG: 50 + 50 + 45 + 50,
     carbsG: (yesterday.ate.dayTotals as { carbsG: number }).carbsG,
     fatG: (yesterday.ate.dayTotals as { fatG: number }).fatG,
   });

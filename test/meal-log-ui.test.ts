@@ -272,3 +272,19 @@ test("the meal log UI sets text safely and has no inline styles", () => {
   const html = readFileSync(path.join(ROOT, "public", "index.html"), "utf8");
   assert.equal(/\sstyle=/.test(html), false);
 });
+
+test("a logged meal says what it replaced only when it was counted in that meal's place", () => {
+  const plan = planFor(TODAY);
+  const first = logged({ title: "Burrito", replaces: { slot: "Lunch", title: "Lunch bowl" } });
+  const second = logged({
+    title: "Second burrito",
+    replaces: { slot: "Lunch", title: "Lunch bowl" },
+  });
+  const ui = harness(() => ({ body: {} }));
+  ui.setState(stateWith(plan, [first, second]));
+  ui.render();
+  const lines = all(ui.card(), (n) => n.className === "logged-meal").map(text);
+  assert.match(lines[0]!, /instead of Lunch bowl/);
+  assert.match(lines[1]!, /· extra/, "the lunch was already replaced, so this one is extra");
+  assert.doesNotMatch(lines[1]!, /instead of/);
+});

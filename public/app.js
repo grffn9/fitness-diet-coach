@@ -1514,6 +1514,10 @@ const macroLine = (n) => `${n.calories} kcal · ${n.proteinG}P ${n.carbsG}C ${n.
 /** Today's logged meals and the form to log another. */
 function mealLogSection(intake) {
   const logs = intake?.logged ?? [];
+  // A log replaces a planned meal only when the day counted it in that meal's place.
+  const replaced = new Map(
+    (intake?.planned ?? []).filter((m) => m.replacedBy).map((m) => [m.replacedBy, m.title]),
+  );
   return h(
     "section",
     { class: "meal-log" },
@@ -1530,7 +1534,7 @@ function mealLogSection(intake) {
           h(
             "p",
             { class: "muted small" },
-            `${macroLine(log)} · ${log.replaces ? `instead of ${log.replaces.title || log.replaces.slot}` : "extra"}${log.edited ? " · edited" : ""}`,
+            `${macroLine(log)} · ${replaced.has(log.id) ? `instead of ${replaced.get(log.id)}` : "extra"}${log.edited ? " · edited" : ""}`,
           ),
         ),
         h("button", { type: "button", onclick: () => removeMealLog(log) }, "Remove"),
