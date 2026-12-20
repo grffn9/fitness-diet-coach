@@ -332,6 +332,128 @@ test("a failed edit stays open with the reason", async () => {
   assert.equal(ui.field("title").value, "Latte", "the form stays open to try again");
 });
 
+/** A saved Going out to eat record with one recommended dish and one beer. */
+function diningRecord() {
+  const item = (fields: Record<string, unknown>) => ({
+    description: "",
+    modifications: [],
+    ingredients: [],
+    proteinG: 0,
+    carbsG: 0,
+    fatG: 0,
+    alcoholDrinks: 0,
+    why: "",
+    warnings: [],
+    ...fields,
+  });
+  return {
+    id: "d1",
+    date: TODAY,
+    createdAt: `${TODAY}T18:00:00Z`,
+    venue: "Harbor Grill",
+    sourceType: "text",
+    menuSummary: "",
+    remainingMacros: { calories: 900, proteinG: 60, carbsG: 80, fatG: 30 },
+    maxDrinksToday: 2,
+    drinkingNote: "",
+    recommendations: {
+      meals: [
+        item({
+          rank: 1,
+          name: "Grilled salmon and greens",
+          category: "meal",
+          calories: 560,
+          proteinG: 46,
+          carbsG: 38,
+          fatG: 22,
+        }),
+      ],
+      drinks: [
+        item({
+          rank: 1,
+          name: "Pale ale",
+          category: "drink",
+          calories: 180,
+          carbsG: 15,
+          alcoholDrinks: 1.2,
+          warnings: ["near today's drinking limit"],
+        }),
+      ],
+      warnings: [],
+      notes: "",
+    },
+    model: "Menu model",
+  };
+}
+
+test("a dining recommendation opens the meal log review and is logged only once approved", async () => {
+  const plan = planFor(TODAY);
+  const ui = harness((url, body, method) => {
+    if (url === "/api/meal-log" && method === "POST") {
+      const saved = logged({ ...body });
+      return { body: { ...stateWith(plan, [saved]), logged: saved } };
+    }
+    return { body: {} };
+  });
+  ui.setState(stateWith(plan));
+  ui.render();
+  vm.runInContext(
+    `activeDiningRecord = ${JSON.stringify(diningRecord())}; renderDiningResults(activeDiningRecord);`,
+    ui.context as vm.Context,
+  );
+  const results = vm.runInContext('$("#dining-results")', ui.context as vm.Context) as Node;
+  const ordered = all(results, (n) => n.tagName === "BUTTON" && /i ordered this/i.test(text(n)));
+  assert.equal(ordered.length, 2, "each recommended meal and drink has the action");
+
+  // Discarding the review logs nothing.
+  await ordered[0]!.fire("click");
+  assert.equal(ui.field("title").value, "Grilled salmon and greens");
+  await ui.button(/discard/i).fire("click");
+  assert.equal(all(ui.card(), (n) => n.attrs.name === "title").length, 0);
+
+  await ordered[1]!.fire("click");
+  const shown = text(ui.card());
+  assert.match(shown, /Log what you ordered/);
+  assert.match(shown, /Harbor Grill by Menu model/);
+  assert.match(shown, /near today's drinking limit/, "the dish's warnings are shown for review");
+  assert.equal(ui.field("title").value, "Pale ale");
+  assert.equal(ui.field("calories").value, "180");
+  assert.equal(ui.field("carbsG").value, "15");
+  assert.equal(ui.field("alcoholDrinks").value, "1.2");
+  assert.equal(ui.field("sodiumMg").value, "", "numbers the menu doesn't give are left to fill");
+  assert.equal(ui.field("mealReplaces").value, "extra");
+  assert.equal(
+    ui.requests.some((r) => r.method === "POST"),
+    false,
+    "nothing is logged or estimated before approval",
+  );
+
+  // The person says it was in place of dinner.
+  const replaces = ui.field("mealReplaces");
+  replaces.value = "2";
+  await replaces.fire("change");
+  ui.render();
+  assert.equal(ui.field("mealReplaces").value, "2", "the choice survives a refresh");
+  await ui.button(/log this meal/i).fire("click");
+
+  const approve = ui.requests.find((r) => r.url === "/api/meal-log" && r.method === "POST");
+  assert.ok(approve);
+  assert.equal(approve.body.source, "menu");
+  assert.equal(approve.body.title, "Pale ale");
+  assert.equal(approve.body.calories, 180);
+  assert.equal(approve.body.alcoholDrinks, 1.2);
+  assert.equal(approve.body.sodiumMg, 0);
+  assert.equal(approve.body.model, "Menu model");
+  assert.equal(approve.body.edited, false);
+  assert.deepEqual(approve.body.replaces, { slot: "Dinner", title: "Dinner bowl" });
+  assert.equal(
+    ui.requests.some((r) => r.url.includes("estimate")),
+    false,
+    "the model isn't asked again",
+  );
+  assert.match(text(ui.card()), /Replaced by Pale ale/);
+});
+
 test("the meal log UI sets text safely and has no inline styles", () => {
   const js = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
   assert.doesNotMatch(js, /innerHTML/);

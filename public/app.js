@@ -1481,7 +1481,7 @@ async function approveMealLog() {
     const next = await api("POST", "/api/meal-log", {
       date: estimate.date,
       title,
-      replaces: estimate.replaces,
+      replaces: estimate.source === "menu" ? replacedMeal(sent.replaces) : estimate.replaces,
       items: estimate.items,
       source: estimate.source,
       model: estimate.model,
@@ -1544,6 +1544,54 @@ function openMealEdit(log) {
     draft: draftOf(log),
   };
   renderMeals(currentPlan());
+}
+
+/** Numbers a menu recommendation doesn't give, left empty in its review for the person to fill. */
+const MENU_UNKNOWN = ["fiberG", "sugarG", "sodiumMg"];
+
+/**
+ * Opens today's meal log review with a dish Going out to eat recommended. As with a photo
+ * estimate, nothing is logged until the person approves it, and the model isn't asked again.
+ */
+function orderDiningItem(item, record) {
+  const estimate = {
+    date: state.today,
+    replaces: null,
+    title: item.name,
+    items: [],
+    calories: item.calories,
+    proteinG: item.proteinG,
+    carbsG: item.carbsG,
+    fatG: item.fatG,
+    fiberG: 0,
+    sugarG: 0,
+    sodiumMg: 0,
+    alcoholDrinks: item.alcoholDrinks ?? 0,
+    notes: "",
+    warnings: item.warnings ?? [],
+    source: "menu",
+    model: record.model,
+    venue: record.venue,
+  };
+  mealLog = {
+    replaces: "extra",
+    photo: null,
+    photoName: "",
+    reading: false,
+    note: "",
+    busy: false,
+    message: [],
+    isError: false,
+    estimate,
+    draft: draftOf(estimate),
+  };
+  for (const key of MENU_UNKNOWN) mealLog.draft[key] = "";
+  if (selectedDay === "today") renderMeals(currentPlan());
+  else {
+    selectedDay = "today";
+    renderDashboard();
+  }
+  $("#meals-card").scrollIntoView({ block: "start" });
 }
 
 /** Saves the corrected numbers over the logged meal. Nothing is estimated again. */
@@ -1626,7 +1674,7 @@ function mealLogSection(intake) {
       ? null
       : mealLog
         ? mealLog.estimate
-          ? mealReview(mealLog)
+          ? mealReview(mealLog, intake)
           : mealCapture(mealLog, intake)
         : h(
             "div",
@@ -1649,8 +1697,8 @@ function mealLogStatus(log) {
   );
 }
 
-/** Step one: which meal it replaced, the photo and a note. */
-function mealCapture(log, intake) {
+/** The choice of which of today's planned meals, not yet replaced, a logged one was eaten instead of. */
+function replacesField(log, intake) {
   const planned = intake?.planned ?? [];
   const open = planned.map((meal, i) => ({ meal, i })).filter(({ meal }) => !meal.replacedBy);
   if (log.replaces !== "extra" && !open.some(({ i }) => String(i) === String(log.replaces))) {
@@ -1663,6 +1711,11 @@ function mealCapture(log, intake) {
     h("option", { value: "extra" }, "Nothing, it was an extra meal"),
   );
   select.value = String(log.replaces);
+  return h("label", {}, "Eaten instead of", select);
+}
+
+/** Step one: which meal it replaced, the photo and a note. */
+function mealCapture(log, intake) {
   const note = h("textarea", {
     name: "mealNote",
     rows: "2",
@@ -1675,7 +1728,7 @@ function mealCapture(log, intake) {
     "div",
     { class: "meal-log-form" },
     h("p", { class: "eyebrow" }, "Log a meal"),
-    h("label", {}, "Eaten instead of", select),
+    replacesField(log, intake),
     h(
       "label",
       { class: "file" },
@@ -1752,18 +1805,36 @@ function mealEditForm(log) {
   );
 }
 
-/** Step two: the estimate, which the person can correct before it is logged. */
-function mealReview(log) {
+/**
+ * Step two: the estimate, which the person can correct before it is logged. A dish ordered from
+ * Going out to eat skips step one, so its review also asks which planned meal it replaced.
+ */
+function mealReview(log, intake) {
   const { estimate, draft } = log;
+  const fromMenu = estimate.source === "menu";
   return h(
     "div",
     { class: "meal-log-form" },
-    h("p", { class: "eyebrow" }, "Check the estimate"),
-    h(
-      "p",
-      { class: "muted small" },
-      `${estimate.confidence} confidence, from ${estimate.source === "photo" ? "the photo" : "your description"} by ${estimate.model}. Change anything that looks wrong.`,
-    ),
+    h("p", { class: "eyebrow" }, fromMenu ? "Log what you ordered" : "Check the estimate"),
+    fromMenu
+      ? [
+          h(
+            "p",
+            { class: "muted small" },
+            `Recommended from the menu${estimate.venue ? ` at ${estimate.venue}` : ""} by ${estimate.model}. Change anything that's different from what you got.`,
+          ),
+          h(
+            "p",
+            { class: "muted small" },
+            "The menu estimate has no fiber, sugar or sodium. Fill them in if you know them.",
+          ),
+          replacesField(log, intake),
+        ]
+      : h(
+          "p",
+          { class: "muted small" },
+          `${estimate.confidence} confidence, from ${estimate.source === "photo" ? "the photo" : "your description"} by ${estimate.model}. Change anything that looks wrong.`,
+        ),
     estimate.warnings.length
       ? h(
           "div",
@@ -2412,7 +2483,7 @@ function renderDiningRemaining() {
   );
 }
 
-function renderDiningItem(item) {
+function renderDiningItem(item, record) {
   const macros = `${item.calories} kcal · ${item.proteinG}P ${item.carbsG}C ${item.fatG}F`;
   const alcoholBadge =
     item.category === "drink" && item.alcoholDrinks > 0
@@ -2438,6 +2509,15 @@ function renderDiningItem(item) {
     item.warnings?.length
       ? h("div", { class: "banner warn" }, list(item.warnings, "plain small"))
       : null,
+    h(
+      "div",
+      { class: "actions" },
+      h(
+        "button",
+        { type: "button", onclick: () => orderDiningItem(item, record) },
+        "I ordered this",
+      ),
+    ),
   );
 }
 
@@ -2485,7 +2565,11 @@ function renderDiningResults(record) {
         {},
         h("h3", {}, "Ranked meals"),
         rec.meals.length
-          ? h("ol", { class: "dining-list" }, rec.meals.map(renderDiningItem))
+          ? h(
+              "ol",
+              { class: "dining-list" },
+              rec.meals.map((item) => renderDiningItem(item, record)),
+            )
           : h("p", { class: "muted small" }, "No matching meals returned."),
       ),
       h(
@@ -2493,7 +2577,11 @@ function renderDiningResults(record) {
         {},
         h("h3", {}, "Ranked drinks"),
         rec.drinks.length
-          ? h("ol", { class: "dining-list" }, rec.drinks.map(renderDiningItem))
+          ? h(
+              "ol",
+              { class: "dining-list" },
+              rec.drinks.map((item) => renderDiningItem(item, record)),
+            )
           : h("p", { class: "muted small" }, "No drink suggestions returned."),
       ),
     ),

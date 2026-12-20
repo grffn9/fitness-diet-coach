@@ -9,9 +9,43 @@ import { AuthStore } from "../src/auth.ts";
 import { Planner } from "../src/planner.ts";
 import { createServer, type ServerDeps } from "../src/server.ts";
 import { Store } from "../src/store.ts";
-import type { DayIntake, LoggedMeal, MealEstimate } from "../src/types.ts";
+import type { DayIntake, DiningRecord, LoggedMeal, MealEstimate } from "../src/types.ts";
 import { meals, profile, WORKOUT } from "./helpers.ts";
 import { burritoEstimate, NOW, PHOTO, planFor, TODAY } from "./meal-fixtures.ts";
+
+/** What Going out to eat's model might recommend from a menu. */
+const DINING_PICKS = {
+  meals: [
+    {
+      rank: 1,
+      name: "Grilled salmon and greens",
+      description: "Salmon fillet with broccoli and quinoa",
+      modifications: ["Lemon on the side, no butter"],
+      ingredients: ["salmon", "broccoli", "quinoa"],
+      calories: 560,
+      proteinG: 46,
+      carbsG: 38,
+      fatG: 22,
+      why: "High protein, fits what's left today.",
+    },
+  ],
+  drinks: [
+    {
+      rank: 1,
+      name: "Sparkling water",
+      description: "",
+      modifications: [],
+      ingredients: ["sparkling water"],
+      calories: 0,
+      proteinG: 0,
+      carbsG: 0,
+      fatG: 0,
+      alcoholDrinks: 0,
+      why: "Saves calories for the meal.",
+    },
+  ],
+  notes: "",
+};
 
 /** Answers each agent by its task; `photos` false makes photo requests fail as on CLI-only setups. */
 function taskAsker(options: { photos?: boolean } = {}) {
@@ -25,9 +59,11 @@ function taskAsker(options: { photos?: boolean } = {}) {
       const value =
         opts.task === "meal-estimate"
           ? burritoEstimate()
-          : opts.task === "diet-plan"
-            ? meals(2100, 150)
-            : WORKOUT;
+          : opts.task === "dining-menu"
+            ? DINING_PICKS
+            : opts.task === "diet-plan"
+              ? meals(2100, 150)
+              : WORKOUT;
       yield { type: "text", text: JSON.stringify(value) };
       yield {
         type: "done",
@@ -202,6 +238,60 @@ test("a logged meal is edited in place without asking the model, and the day fol
     );
     assert.equal((await call("PUT", "/api/meal-log?date=bad&id=x", {})).status, 400);
     assert.deepEqual(tasks, []);
+  } finally {
+    await close();
+  }
+});
+
+test("a dish recommended from a menu is logged as ordered, with no new model call", async () => {
+  const store = new Store(":memory:");
+  store.saveProfile(profile());
+  store.savePlan(planFor(TODAY));
+  const { asker, tasks } = taskAsker();
+  const { call, close } = await serve({ store, planner: new Planner(asker, store, () => NOW) });
+  try {
+    const record = (
+      await call("POST", "/api/dining", {
+        venue: "Harbor Grill",
+        menuText: "Grilled salmon and greens 24\nSparkling water 3",
+      })
+    ).body as unknown as DiningRecord;
+    const dish = record.recommendations.meals[0]!;
+    assert.deepEqual(tasks, ["dining-menu"]);
+    assert.deepEqual(store.mealLogs(TODAY), [], "recommending logs nothing");
+
+    // What the meal log review sends once the person approves the dish in place of dinner.
+    const approved = await call("POST", "/api/meal-log", {
+      date: TODAY,
+      title: dish.name,
+      calories: dish.calories,
+      proteinG: dish.proteinG,
+      carbsG: dish.carbsG,
+      fatG: dish.fatG,
+      alcoholDrinks: dish.alcoholDrinks,
+      replaces: { slot: "Dinner", title: "Dinner bowl" },
+      items: [],
+      source: "menu",
+      model: record.model,
+      edited: false,
+    });
+    assert.equal(approved.status, 200);
+    const log = approved.body.logged as LoggedMeal;
+    assert.equal(log.source, "menu", "the log says it came from a menu recommendation");
+    assert.equal(log.title, "Grilled salmon and greens");
+    assert.equal(log.model, record.model);
+    assert.deepEqual(tasks, ["dining-menu"], "logging a dish doesn't ask the model again");
+
+    const intake = (approved.body.intake as Record<string, DayIntake>)[TODAY]!;
+    assert.equal(intake.planned[2]!.replacedBy, log.id, "it stands in for the dinner");
+    assert.equal(intake.totals.calories, 700 + 700 + 560);
+    const dining = (await call("GET", "/api/dining")).body;
+    assert.equal((dining.loggedToday as { calories: number }).calories, 560);
+    assert.deepEqual(store.mealLogs(TODAY)[0]!.source, "menu", "the source is stored");
+
+    const bad = await call("POST", "/api/meal-log", { title: "Soup", source: "menu-photo" });
+    assert.equal(bad.status, 400);
+    assert.ok((bad.body.problems as string[]).some((p) => /photo, description or menu/.test(p)));
   } finally {
     await close();
   }
