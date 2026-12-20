@@ -1,5 +1,6 @@
 import type { ChatMessage, RunEvent } from "model-backends";
 import type { AskOptions } from "./app.ts";
+import { dayIntake } from "./intake.ts";
 import {
   checkMealCooldown,
   checkMealLimits,
@@ -29,6 +30,7 @@ import type {
   DayPlan,
   ExerciseItem,
   HistoryDay,
+  LoggedMeal,
   Meal,
   MealLimits,
   MealPlan,
@@ -171,6 +173,7 @@ The limits are hard rules too: keep the day's total prep time inside cookingMinu
 Respect the drinking limit: with maxAlcoholicDrinksToday at 0, use no alcohol anywhere, including cooking wine, beer batter or mirin; otherwise include at most that many standard drinks, only if they fit the day, and count their calories in that meal.
 Give each meal a suggested eating time ("HH:MM", 24-hour) spread sensibly through the day, at least the eating time apart; on a training day put a carb-rich meal or snack 1-3 hours before training and a protein-rich meal soon after.
 Give a step-by-step recipe for every meal that takes more than 5 minutes to make: short, numbered-in-order steps with heat, times and amounts. A no-prep meal can have an empty recipe.
+recentDays[].ate lists meals the user logged instead of the planned ones (or as extras), with what the day really added up to. Learn from it: when the user keeps swapping a meal or eating out at the same time of day, plan something closer to what they actually eat, within every rule. Plan today to the targets as given: don't cut it below them to make up for a day over target, because the targets already follow the weight trend.
 When the prompt has a travel section, plan meals the user can actually get from its primary food source where they are (for example ordered restaurant dishes or convenience-store items when there is no kitchen), list each dish's main ingredients, and still obey every allergy, constraint and diet rule.
 Name ingredients plainly with amounts, such as "150 g chicken breast" or "1 cup cooked brown rice". Use the qualified name for a safe swap, such as "gluten-free pasta" or "oat milk".
 Reply with one JSON object only, no prose, in this shape:
@@ -412,7 +415,8 @@ export interface DietContext {
   sessionType: string;
   targets: Targets;
   weightKgPerWeek: number | null;
-  recent: { date: string; plan?: DayPlan; checkIn?: CheckIn }[];
+  /** Recent days' plans, check-ins and the meals the user logged instead of or beside the plan. */
+  recent: { date: string; plan?: DayPlan; checkIn?: CheckIn; logs?: LoggedMeal[] }[];
   /** Budget, time and drinking limits. Defaults to the profile's, with no recent drinks. */
   limits?: MealLimits;
   /** Earlier days' main meals, oldest first, for the 3-day cooldown. */
@@ -493,17 +497,49 @@ export function dietPrompt(profile: Profile, ctx: DietContext): string {
         rule: "Do not repeat any of these main meals (anything but a snack) today.",
         recentMainMeals: (ctx.history ?? []).map((d) => ({ date: d.date, meals: d.mainMeals })),
       },
-      recentDays: ctx.recent.map(({ date, plan, checkIn }) => ({
+      recentDays: ctx.recent.map(({ date, plan, checkIn, logs }) => ({
         date,
         planned: plan?.meals.meals.map((m) => m.title),
         adherence: checkIn?.mealAdherence,
         feedback: checkIn?.mealNotes,
         energy: checkIn?.energy,
+        ...(logs?.length ? { ate: ateOn(date, plan, logs) } : {}),
       })),
     },
     null,
     2,
   );
+}
+
+/** The meals a user logged on a day, and what the day added up to against its targets. */
+function ateOn(date: string, plan: DayPlan | undefined, logs: LoggedMeal[]) {
+  const { totals } = dayIntake(date, plan ?? null, logs);
+  return {
+    loggedMeals: logs.map((log) => ({
+      title: log.title,
+      insteadOf: log.replaces?.title || log.replaces?.slot || "nothing (an extra meal)",
+      calories: log.calories,
+      proteinG: log.proteinG,
+      carbsG: log.carbsG,
+      fatG: log.fatG,
+    })),
+    dayTotals: {
+      calories: totals.calories,
+      proteinG: totals.proteinG,
+      carbsG: totals.carbsG,
+      fatG: totals.fatG,
+    },
+    ...(plan
+      ? {
+          dayTargets: {
+            calories: plan.meals.targets.calories,
+            proteinG: plan.meals.targets.proteinG,
+            carbsG: plan.meals.targets.carbsG,
+            fatG: plan.meals.targets.fatG,
+          },
+        }
+      : {}),
+  };
 }
 
 /** "7:30", "7.30 pm" or "19:30" as "HH:MM", or the trimmed text when it isn't a time. */

@@ -1,12 +1,7 @@
 import { runDietAgent, runExerciseAgent, WEEKDAYS } from "./agents.ts";
 import type { Asker, Progress } from "./agents.ts";
-import {
-  dailyTargets,
-  MEAL_COOLDOWN_DAYS,
-  mealDrinks,
-  mealLimits,
-  weightTrend,
-} from "./nutrition.ts";
+import { dailyTargets, MEAL_COOLDOWN_DAYS, mealLimits, weightTrend } from "./nutrition.ts";
+import { dayIntake } from "./intake.ts";
 import { atPlace, placeIdOn, planPlace } from "./places.ts";
 import { assessReadiness } from "./readiness.ts";
 import type { Store } from "./store.ts";
@@ -47,6 +42,20 @@ export function planDue(profile: Profile, store: Store, now: Date): string | nul
   if (now < at) return null;
   const date = targetDate(profile, now);
   return store.plan(date) ? null : date;
+}
+
+/**
+ * Standard drinks from `from` to `to`, inclusive: each day's plan, with logged meals in place of
+ * the planned meals they replaced. Days with logged meals and no plan count too.
+ */
+export function drinksBetween(store: Store, from: string, to: string): number {
+  const logs = store.mealLogsBetween(from, to);
+  const dates = new Set([...store.plans(from, to).map((p) => p.date), ...logs.map((l) => l.date)]);
+  let drinks = 0;
+  for (const day of dates) {
+    drinks += dayIntake(day, store.plan(day), store.mealLogs(day)).totals.alcoholDrinks;
+  }
+  return drinks;
 }
 
 /** Shared by plan builds and the dashboard's target previews. */
@@ -188,12 +197,9 @@ export class Planner {
       pregnancy: medical.includes("pregnancy"),
     });
     const trend = weightTrend(profile, checkIns);
-    // Drinks already planned this week count toward the weekly drinking amount.
-    const weekStart = addDays(date, -6);
-    const recentDrinks = plans
-      .filter((p) => p.date >= weekStart)
-      .flatMap((p) => p.meals.meals)
-      .reduce((sum, meal) => sum + mealDrinks(meal), 0);
+    // Drinks this week count toward the weekly drinking amount: those in the plans, with logged
+    // meals in place of the planned meals they replaced.
+    const recentDrinks = drinksBetween(this.store, addDays(date, -6), yesterday);
     const limits = mealLimits(profile, {
       pregnancy: medical.includes("pregnancy"),
       recentDrinks,
@@ -237,7 +243,7 @@ export class Planner {
           sessionType,
           targets,
           weightKgPerWeek: trend.kgPerWeek,
-          recent: recent.slice(-7),
+          recent: recent.slice(-7).map((day) => ({ ...day, logs: this.store.mealLogs(day.date) })),
           limits,
           history,
           ...(trip ? { trip } : {}),

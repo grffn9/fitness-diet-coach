@@ -25,7 +25,10 @@ import {
   TINY_PNG_BASE64,
   TODAY,
 } from "./meal-fixtures.ts";
-import { profile } from "./helpers.ts";
+import { meals, profile, scriptedAsker, WORKOUT } from "./helpers.ts";
+import { Planner } from "../src/planner.ts";
+import { DIET_INSTRUCTIONS } from "../src/agents.ts";
+import { computeDiningContext } from "../src/dining.ts";
 
 function problemsOf(fn: () => unknown): string[] {
   try {
@@ -294,4 +297,104 @@ test("a logged meal stands in for the planned meal it replaced, and extras add o
 
   // No plan: the logged meals are the day.
   assert.equal(dayIntake(TODAY, null, [lunch]).totals.calories, 620);
+});
+
+const YESTERDAY = "2026-12-19";
+
+/** Builds today's plan and returns the prompt the diet agent was given. */
+async function dietPromptFor(store: Store): Promise<Record<string, unknown>> {
+  const { asker, calls } = scriptedAsker((agent) =>
+    agent === "exercise" ? WORKOUT : meals(2100, 150),
+  );
+  await new Planner(asker, store, () => NOW).plan(TODAY);
+  const diet = calls.find((c) => c.agent === "diet");
+  return JSON.parse(String(diet!.messages[0]!.content)) as Record<string, unknown>;
+}
+
+test("the diet agent is told what the user really ate on recent days", async () => {
+  const store = new Store(":memory:");
+  store.saveProfile(profile());
+  store.savePlan(planFor(YESTERDAY));
+  store.saveMealLog(
+    logged({
+      date: YESTERDAY,
+      title: "Pepperoni pizza",
+      calories: 1100,
+      proteinG: 45,
+      carbsG: 120,
+      fatG: 48,
+      replaces: { slot: "Dinner", title: "Dinner bowl" },
+    }),
+  );
+  const prompt = await dietPromptFor(store);
+  const days = prompt.recentDays as { date: string; ate?: Record<string, unknown> }[];
+  const yesterday = days.find((d) => d.date === YESTERDAY);
+  assert.ok(yesterday?.ate, "yesterday carries what was eaten");
+  assert.deepEqual(yesterday.ate.loggedMeals, [
+    {
+      title: "Pepperoni pizza",
+      insteadOf: "Dinner bowl",
+      calories: 1100,
+      proteinG: 45,
+      carbsG: 120,
+      fatG: 48,
+    },
+  ]);
+  assert.deepEqual(yesterday.ate.dayTotals, {
+    calories: 700 + 700 + 1100,
+    proteinG: 50 + 50 + 45,
+    carbsG: (yesterday.ate.dayTotals as { carbsG: number }).carbsG,
+    fatG: (yesterday.ate.dayTotals as { fatG: number }).fatG,
+  });
+  assert.equal((yesterday.ate.dayTargets as { calories: number }).calories, 2100);
+  assert.match(DIET_INSTRUCTIONS, /recentDays\[\]\.ate/);
+  assert.match(DIET_INSTRUCTIONS, /don't cut/i);
+});
+
+test("logged drinks count toward the weekly drinking allowance", async () => {
+  const drinker = profile({ drinkingLevel: "moderate", drinksPerWeek: 3 });
+  const store = new Store(":memory:");
+  store.saveProfile(drinker);
+  const before = await dietPromptFor(store);
+  const limit = (p: Record<string, unknown>) =>
+    ((p.limits as Record<string, unknown>).drinking as { maxAlcoholicDrinksToday: number })
+      .maxAlcoholicDrinksToday;
+  assert.equal(limit(before), 2);
+
+  const other = new Store(":memory:");
+  other.saveProfile(drinker);
+  other.saveMealLog(
+    logged({ date: YESTERDAY, title: "Three IPAs", calories: 600, alcoholDrinks: 3 }),
+  );
+  const after = await dietPromptFor(other);
+  assert.equal(limit(after), 0, "three logged beers use up a three-a-week allowance");
+});
+
+test("going out to eat starts from what is left after today's logged meals", () => {
+  const store = new Store(":memory:");
+  store.saveProfile(profile({ drinkingLevel: "moderate", drinksPerWeek: 7 }));
+  store.savePlan(planFor(TODAY));
+  store.saveMealLog(
+    logged({ replaces: { slot: "Lunch", title: "Lunch bowl" }, calories: 620, proteinG: 50 }),
+  );
+  store.saveMealLog(
+    logged({
+      title: "Glass of wine",
+      calories: 125,
+      proteinG: 0,
+      carbsG: 4,
+      fatG: 0,
+      alcoholDrinks: 1,
+    }),
+  );
+  const ctx = computeDiningContext(store.profile!, store, {
+    date: TODAY,
+    eaten: {},
+    remainingMacros: null,
+    // Breakfast was eaten as planned; Lunch was replaced by the logged meal, so it counts once.
+    consumedSlots: ["Breakfast", "Lunch"],
+  });
+  assert.equal(ctx.remainingMacros.calories, ctx.targets.calories - 700 - 620 - 125);
+  assert.equal(ctx.remainingMacros.proteinG, ctx.targets.proteinG - 50 - 50);
+  assert.equal(ctx.drinksUsedToday, 1);
 });

@@ -13,14 +13,9 @@ import {
   type Progress,
 } from "./agents.ts";
 import { ImageBackendUnavailableError, isInvalidImageError, isTextOnlyRejection } from "./app.ts";
-import {
-  dailyTargets,
-  dietRules,
-  drinkingAllowance,
-  mealDrinks,
-  mentionsAlcohol,
-} from "./nutrition.ts";
-import { trainingForDay } from "./planner.ts";
+import { dailyTargets, dietRules, drinkingAllowance, mentionsAlcohol } from "./nutrition.ts";
+import { dayIntake } from "./intake.ts";
+import { drinksBetween, trainingForDay } from "./planner.ts";
 import { Reader, ValidationError } from "./profile.ts";
 import type { Store } from "./store.ts";
 import { addDays, chooseSplit, isoDate, medicalFlags } from "./training.ts";
@@ -260,20 +255,23 @@ export function computeDiningContext(
     fatG: baseTargets.fatG,
   };
 
-  let slotCalories = 0;
-  let slotProtein = 0;
-  let slotCarbs = 0;
-  let slotFat = 0;
-  let slotDrinks = 0;
-  if (plan && req.consumedSlots.length) {
+  // Logged meals were eaten; a planned meal one of them replaced no longer counts as eaten.
+  const intake = dayIntake(req.date, plan, store.mealLogs(req.date));
+  let slotCalories = intake.loggedTotals.calories;
+  let slotProtein = intake.loggedTotals.proteinG;
+  let slotCarbs = intake.loggedTotals.carbsG;
+  let slotFat = intake.loggedTotals.fatG;
+  let slotDrinks = intake.loggedTotals.alcoholDrinks;
+  if (req.consumedSlots.length) {
     const wanted = new Set(req.consumedSlots.map((s) => s.toLowerCase()));
-    for (const meal of plan.meals.meals) {
+    for (const meal of intake.planned) {
+      if (meal.replacedBy) continue;
       if (wanted.has(meal.slot.toLowerCase()) || wanted.has(meal.title.toLowerCase())) {
         slotCalories += meal.calories;
         slotProtein += meal.proteinG;
         slotCarbs += meal.carbsG;
         slotFat += meal.fatG;
-        slotDrinks += mealDrinks(meal);
+        slotDrinks += meal.alcoholDrinks;
       }
     }
   }
@@ -305,10 +303,7 @@ export function computeDiningContext(
   };
 
   const drinksUsedToday = Math.max(0, slotDrinks + (req.eaten.drinks ?? 0));
-  const recentPlans = store.plans(addDays(req.date, -6), addDays(req.date, -1));
-  const recentPlanDrinks = recentPlans
-    .flatMap((p) => p.meals.meals)
-    .reduce((sum, meal) => sum + mealDrinks(meal), 0);
+  const recentPlanDrinks = drinksBetween(store, addDays(req.date, -6), addDays(req.date, -1));
   const allowance = drinkingAllowance(profile, {
     pregnancy,
     recentDrinks: recentPlanDrinks + drinksUsedToday,
