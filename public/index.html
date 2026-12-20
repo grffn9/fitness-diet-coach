@@ -202,10 +202,21 @@
                   <option value="advanced">Advanced (3+ years)</option>
                 </select>
               </label>
-              <label
-                >Workout time limit (minutes)
-                <input name="sessionMinutes" type="number" min="15" max="180" value="60" />
-              </label>
+              <div class="coach-choice">
+                <label for="sessionMinutes">Workout time limit (minutes)</label>
+                <label class="check">
+                  <input type="checkbox" name="sessionMinutesAuto" />
+                  Let the coach decide
+                </label>
+                <input
+                  id="sessionMinutes"
+                  name="sessionMinutes"
+                  type="number"
+                  min="15"
+                  max="180"
+                  value="60"
+                />
+              </div>
               <label
                 >Activity outside training
                 <select name="activityLevel">
@@ -342,37 +353,14 @@
           </fieldset>
 
           <fieldset>
-            <legend>OT / PT care</legend>
-            <label class="check">
-              <input type="checkbox" name="otPtEnrolled" />
-              Currently enrolled in occupational or physical therapy (OT/PT)
-            </label>
-            <div id="ot-pt-details">
-              <label
-                >Condition or reason for OT/PT
-                <textarea
-                  name="otPtCondition"
-                  rows="2"
-                  placeholder="e.g. post-ACL rehab, rotator cuff tendinopathy"
-                ></textarea>
-              </label>
-              <label
-                >Recommended exercises or routines
-                <textarea
-                  name="otPtRecommendedExercises"
-                  rows="2"
-                  placeholder="e.g. terminal knee extensions, band external rotations 3x15"
-                ></textarea>
-              </label>
-              <label
-                >Clinician restrictions
-                <textarea
-                  name="otPtClinicianRestrictions"
-                  rows="2"
-                  placeholder="e.g. no deep squats below 90 degrees, no overhead pressing"
-                ></textarea>
-              </label>
-            </div>
+            <legend>PT and OT</legend>
+            <p class="muted small">
+              Add a program for each thing you see a physical or occupational therapist for.
+              Workouts include the exercises and follow the restrictions of every program you attend
+              now.
+            </p>
+            <div id="therapies"></div>
+            <button type="button" id="add-therapy">Add a PT or OT program</button>
           </fieldset>
 
           <fieldset>
@@ -390,13 +378,29 @@
                   <option value="paleo">Paleo</option>
                 </select>
               </label>
-              <label
-                >Meals and snacks per day
-                <input name="mealsPerDay" type="number" min="2" max="6" value="3" />
-              </label>
-              <label
-                >Cooking time per day (minutes)
+              <div class="coach-choice">
+                <label for="mealsPerDay">Meals and snacks per day</label>
+                <label class="check">
+                  <input type="checkbox" name="mealsPerDayAuto" />
+                  Let the coach decide
+                </label>
                 <input
+                  id="mealsPerDay"
+                  name="mealsPerDay"
+                  type="number"
+                  min="2"
+                  max="6"
+                  value="3"
+                />
+              </div>
+              <div class="coach-choice">
+                <label for="cookingMinutes">Cooking time per day (minutes)</label>
+                <label class="check">
+                  <input type="checkbox" name="cookingMinutesAuto" />
+                  Let the coach decide
+                </label>
+                <input
+                  id="cookingMinutes"
                   name="cookingMinutes"
                   type="number"
                   min="5"
@@ -404,11 +408,23 @@
                   step="any"
                   value="45"
                 />
-              </label>
-              <label
-                >Eating time per meal (minutes)
-                <input name="eatingMinutes" type="number" min="5" max="240" step="any" value="30" />
-              </label>
+              </div>
+              <div class="coach-choice">
+                <label for="eatingMinutes">Eating time per meal (minutes)</label>
+                <label class="check">
+                  <input type="checkbox" name="eatingMinutesAuto" />
+                  Let the coach decide
+                </label>
+                <input
+                  id="eatingMinutes"
+                  name="eatingMinutes"
+                  type="number"
+                  min="5"
+                  max="240"
+                  step="any"
+                  value="30"
+                />
+              </div>
               <label
                 >Food budget (optional)
                 <input
@@ -530,6 +546,51 @@
             <button type="submit" class="primary">Save and go to dashboard</button>
           </div>
         </form>
+        <template id="therapy-row">
+          <fieldset class="therapy">
+            <legend>OT/PT program</legend>
+            <label
+              >Type
+              <select name="therapyKind">
+                <option value="pt">Physical therapy (PT)</option>
+                <option value="ot">Occupational therapy (OT)</option>
+                <option value="unspecified">PT or OT (not recorded)</option>
+              </select>
+            </label>
+            <label class="check">
+              <input type="checkbox" name="therapyActive" checked />
+              I attend this program now
+            </label>
+            <label
+              >Condition or reason
+              <textarea
+                name="therapyCondition"
+                rows="2"
+                maxlength="2000"
+                placeholder="e.g. post-ACL rehab, wrist fracture recovery"
+              ></textarea>
+            </label>
+            <label
+              >Recommended exercises or routines
+              <textarea
+                name="therapyExercises"
+                rows="2"
+                maxlength="4000"
+                placeholder="e.g. terminal knee extensions, putty grip squeezes 3x15"
+              ></textarea>
+            </label>
+            <label
+              >Clinician restrictions
+              <textarea
+                name="therapyRestrictions"
+                rows="2"
+                maxlength="4000"
+                placeholder="e.g. no deep squats below 90 degrees, no heavy gripping"
+              ></textarea>
+            </label>
+            <button type="button" data-remove-therapy>Remove program</button>
+          </fieldset>
+        </template>
       </section>
 
       <!-- Dashboard -->

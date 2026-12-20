@@ -13,6 +13,7 @@ import type {
   Targets,
 } from "./types.ts";
 import { addDays } from "./training.ts";
+import { COACH_DECIDES } from "./types.ts";
 
 const ACTIVITY: Record<Profile["activityLevel"], number> = {
   sedentary: 1.2,
@@ -426,8 +427,8 @@ export function mealLimits(
   return {
     dailyBudget: budget.amount,
     budgetNote: budget.note,
-    cookingMinutes: profile.cookingMinutes,
-    eatingMinutes: profile.eatingMinutes,
+    cookingMinutes: profile.cookingMinutes === COACH_DECIDES ? null : profile.cookingMinutes,
+    eatingMinutes: profile.eatingMinutes === COACH_DECIDES ? null : profile.eatingMinutes,
     maxDrinks: drinking.maxDrinks,
     drinkingNote: drinking.note,
   };
@@ -545,13 +546,13 @@ export function checkMealLimits(
 
   // Cooking and eating time.
   const prep = meals.reduce((sum, m) => sum + m.prepMinutes, 0);
-  if (prep > limits.cookingMinutes) {
+  if (limits.cookingMinutes !== null && prep > limits.cookingMinutes) {
     problems.push(
       `meals take ${prep} min to prepare but the cooking limit is ${limits.cookingMinutes} min a day`,
     );
   }
   for (const meal of meals) {
-    if (meal.eatingMinutes > limits.eatingMinutes) {
+    if (limits.eatingMinutes !== null && meal.eatingMinutes > limits.eatingMinutes) {
       problems.push(
         `${meal.slot}: takes ${meal.eatingMinutes} min to eat but the limit is ${limits.eatingMinutes} min a meal`,
       );

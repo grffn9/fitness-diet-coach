@@ -317,6 +317,7 @@ function resetUserState() {
   const checkInSave = $("#checkin-save");
   if (checkInSave) checkInSave.disabled = false;
   $("#external-workouts")?.replaceChildren();
+  $("#therapies")?.replaceChildren();
   $("#readiness")?.replaceChildren();
   $("#profile-errors").hidden = true;
   $("#checkin-msg").textContent = "";
@@ -504,9 +505,60 @@ function syncTrainingDays() {
   if (note) note.hidden = !coach;
 }
 
-function syncOtPtVisibility() {
-  const details = $("#ot-pt-details");
-  if (details) details.style.display = $("#profile-form").otPtEnrolled.checked ? "" : "none";
+/** Profile numbers the user can leave to the coach; each has a "<name>Auto" checkbox. */
+const COACH_FIELDS = ["sessionMinutes", "mealsPerDay", "cookingMinutes", "eatingMinutes"];
+
+/** Greys out each number the user has left to the coach. */
+function syncCoachChoices() {
+  const f = $("#profile-form");
+  for (const key of COACH_FIELDS) f[key].disabled = f[`${key}Auto`].checked;
+}
+
+/** The most PT and OT programs a profile holds, as the server allows. */
+const MAX_THERAPIES = 20;
+
+function syncTherapyButton() {
+  $("#add-therapy").disabled = $("#therapies").children.length >= MAX_THERAPIES;
+}
+
+/** Adds a PT or OT program to the profile form, blank and attended when none is given. */
+function addTherapyRow(therapy) {
+  const row = $("#therapy-row").content.firstElementChild.cloneNode(true);
+  const field = (name) => row.querySelector(`[name="${name}"]`);
+  if (therapy) {
+    field("therapyKind").value = therapy.kind;
+    field("therapyActive").checked = therapy.active;
+    field("therapyCondition").value = therapy.condition;
+    field("therapyExercises").value = therapy.recommendedExercises;
+    field("therapyRestrictions").value = therapy.clinicianRestrictions;
+  }
+  row.querySelector("[data-remove-therapy]").addEventListener("click", () => {
+    row.remove();
+    syncTherapyButton();
+    $("#add-therapy").focus();
+  });
+  $("#therapies").append(row);
+  syncTherapyButton();
+  if (!therapy) field("therapyKind").focus();
+}
+
+function fillTherapies(therapies) {
+  fill($("#therapies"));
+  for (const therapy of therapies) addTherapyRow(therapy);
+  syncTherapyButton();
+}
+
+function readTherapies() {
+  return Array.from($("#therapies").children, (row) => {
+    const field = (name) => row.querySelector(`[name="${name}"]`);
+    return {
+      kind: field("therapyKind").value,
+      active: field("therapyActive").checked,
+      condition: field("therapyCondition").value,
+      recommendedExercises: field("therapyExercises").value,
+      clinicianRestrictions: field("therapyRestrictions").value,
+    };
+  });
 }
 
 function fillProfile(p) {
@@ -527,9 +579,10 @@ function fillProfile(p) {
   for (const place of p?.otherPlaces ?? []) addPlaceRow(place);
   syncPlaceRows();
   $("#profile-title").textContent = p ? "Your profile" : "Set up your profile";
+  fillTherapies(p?.therapies ?? []);
   if (!p) {
     setUnitLabels();
-    syncOtPtVisibility();
+    syncCoachChoices();
     syncTrainingDays();
     return;
   }
@@ -547,16 +600,12 @@ function fillProfile(p) {
     "equipment",
     "homeEquipment",
     "gymEquipment",
-    "sessionMinutes",
     "activityLevel",
     "preferredSplit",
     "injuries",
     "medications",
     "medicalNotes",
     "dietStyle",
-    "mealsPerDay",
-    "cookingMinutes",
-    "eatingMinutes",
     "foodBudgetPeriod",
     "foodBudgetNotes",
     "drinkingLevel",
@@ -571,6 +620,13 @@ function fillProfile(p) {
   ]) {
     if (f[key] && p[key] !== undefined && p[key] !== null) f[key].value = p[key];
   }
+  for (const key of COACH_FIELDS) {
+    const auto = p[key] === "auto";
+    f[`${key}Auto`].checked = auto;
+    // Left to the coach, the box keeps its default number for when the user takes it back.
+    if (!auto && p[key] !== undefined && p[key] !== null) f[key].value = p[key];
+  }
+  syncCoachChoices();
   const imp = p.units === "imperial";
   f.height.value = round1(imp ? p.heightCm / CM_PER_IN : p.heightCm);
   f.weight.value = round1(imp ? p.weightKg / KG_PER_LB : p.weightKg);
@@ -580,12 +636,6 @@ function fillProfile(p) {
   f.foodBudgetAmount.value = p.foodBudgetAmount ?? "";
   f.drinksPerWeek.value = p.drinksPerWeek ?? "";
   f.doctorCleared.checked = p.doctorCleared;
-  const otPt = p.otPt ?? {};
-  f.otPtEnrolled.checked = Boolean(otPt.enrolled);
-  f.otPtCondition.value = otPt.condition ?? "";
-  f.otPtRecommendedExercises.value = otPt.recommendedExercises ?? "";
-  f.otPtClinicianRestrictions.value = otPt.clinicianRestrictions ?? "";
-  syncOtPtVisibility();
   syncTrainingDays();
   setUnitLabels();
 }
@@ -594,6 +644,7 @@ function readProfile() {
   const f = $("#profile-form");
   const imp = f.units.value === "imperial";
   const n = (v) => (v === "" ? "" : Number(v));
+  const coach = (key) => (f[`${key}Auto`].checked ? "auto" : n(f[key].value));
   const checked = (name) =>
     [...f.querySelectorAll(`input[name="${name}"]:checked`)].map((i) => i.value);
   const height = n(f.height.value);
@@ -612,7 +663,7 @@ function readProfile() {
     experience: f.experience.value,
     trainingDaysMode: f.trainingDaysMode.value,
     trainingDays: checked("trainingDays").map(Number),
-    sessionMinutes: n(f.sessionMinutes.value),
+    sessionMinutes: coach("sessionMinutes"),
     placeName: f.placeName.value,
     trainingLocation: f.trainingLocation.value,
     equipment: f.equipment.value,
@@ -633,20 +684,15 @@ function readProfile() {
     medications: f.medications.value,
     medicalNotes: f.medicalNotes.value,
     doctorCleared: f.doctorCleared.checked,
-    otPt: {
-      enrolled: f.otPtEnrolled.checked,
-      condition: f.otPtCondition.value,
-      recommendedExercises: f.otPtRecommendedExercises.value,
-      clinicianRestrictions: f.otPtClinicianRestrictions.value,
-    },
+    therapies: readTherapies(),
     dietStyle: f.dietStyle.value,
     constraints: checked("constraints"),
     allergies: f.allergies.value,
     dislikes: f.dislikes.value,
     favoriteMeals: f.favoriteMeals.value,
-    mealsPerDay: n(f.mealsPerDay.value),
-    cookingMinutes: n(f.cookingMinutes.value),
-    eatingMinutes: n(f.eatingMinutes.value),
+    mealsPerDay: coach("mealsPerDay"),
+    cookingMinutes: coach("cookingMinutes"),
+    eatingMinutes: coach("eatingMinutes"),
     foodBudgetAmount: n(f.foodBudgetAmount.value),
     foodBudgetPeriod: f.foodBudgetPeriod.value,
     foodBudgetNotes: f.foodBudgetNotes.value,
@@ -995,15 +1041,19 @@ function mealGuidance(g) {
     g.dailyBudget !== null
       ? `Budget: ${g.estimatedCost !== null ? `about ${money(g.estimatedCost)} of ` : ""}${money(g.dailyBudget)} a day${g.budgetNote ? ` (${g.budgetNote})` : ""}`
       : `Budget: none set${g.estimatedCost !== null ? `, about ${money(g.estimatedCost)} today` : ""}`,
-    `Cooking: ${g.totalPrepMinutes} of ${g.cookingMinutes} min today`,
-    `Eating: up to ${g.eatingMinutes} min a meal`,
+    g.cookingMinutes === null
+      ? `Cooking: ${g.totalPrepMinutes} min today, left to the coach`
+      : `Cooking: ${g.totalPrepMinutes} of ${g.cookingMinutes} min today`,
+    g.eatingMinutes === null
+      ? "Eating: left to the coach"
+      : `Eating: up to ${g.eatingMinutes} min a meal`,
     `Drinks: ${g.drinks} of ${g.maxDrinks}. ${g.drinkingNote}`,
   ];
   const over =
     (g.dailyBudget !== null &&
       g.estimatedCost !== null &&
       g.estimatedCost > g.dailyBudget * 1.05) ||
-    g.totalPrepMinutes > g.cookingMinutes ||
+    (g.cookingMinutes !== null && g.totalPrepMinutes > g.cookingMinutes) ||
     g.drinks > g.maxDrinks;
   return h(
     "div",
@@ -2286,9 +2336,12 @@ async function start() {
     .forEach((b) => b.addEventListener("click", () => setAuthMode(b.dataset.authMode)));
   $("#sign-out").addEventListener("click", signOutUser);
   $("#profile-form").addEventListener("submit", saveProfile);
-  $("#profile-form").otPtEnrolled.addEventListener("change", syncOtPtVisibility);
   $("#profile-form").trainingDaysMode.addEventListener("change", syncTrainingDays);
   $("#add-place").addEventListener("click", () => addPlaceRow());
+  $("#add-therapy").addEventListener("click", () => addTherapyRow());
+  for (const key of COACH_FIELDS) {
+    $("#profile-form")[`${key}Auto`].addEventListener("change", syncCoachChoices);
+  }
   $("#profile-form").units.addEventListener("change", () => {
     const f = $("#profile-form");
     const toImp = f.units.value === "imperial";

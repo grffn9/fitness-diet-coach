@@ -365,6 +365,23 @@ label.check {
   font-size: var(--text-15);
   font-weight: 400;
 }
+/* A number the user can leave to the coach: caption, then the box to tick, then the number. */
+.coach-choice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.coach-choice label.check {
+  margin-top: 0;
+  min-height: var(--tap);
+  font-size: var(--text-13);
+}
+input:disabled {
+  border-color: var(--line);
+  background: var(--fill);
+  color: var(--muted);
+  cursor: not-allowed;
+}
 label.file input {
   padding: 5px;
   font-size: var(--text-13);
@@ -636,8 +653,24 @@ details summary:hover {
   padding-top: var(--space-4);
   border-top: 1px solid var(--line);
 }
-#ot-pt-details > :first-child {
-  margin-top: 0;
+/* Numbered like the server's problems ("OT/PT program 2 ..."), so a person can find the one meant. */
+#therapies {
+  counter-reset: therapy;
+}
+#therapies .therapy {
+  counter-increment: therapy;
+  margin-top: var(--space-6);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--control);
+}
+#therapies .therapy legend {
+  font-weight: 600;
+}
+#therapies .therapy legend::after {
+  content: " " counter(therapy);
+}
+#add-therapy {
+  margin-top: var(--space-3);
 }
 #profile-errors ul,
 #auth-error ul {

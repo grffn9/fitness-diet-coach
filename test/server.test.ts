@@ -150,12 +150,20 @@ test("expanded profile fields validate, save, and update over the API", async ()
     homeEquipment: "dumbbells, pull-up bar",
     gymEquipment: "squat rack, cables",
     injuries: "mild left knee soreness",
-    otPt: {
-      enrolled: true,
-      condition: "left knee patellar tendinopathy",
-      recommendedExercises: "wall sits, Spanish squats",
-      clinicianRestrictions: "no plyometrics",
-    },
+    therapies: [
+      {
+        kind: "pt",
+        condition: "left knee patellar tendinopathy",
+        recommendedExercises: "wall sits, Spanish squats",
+        clinicianRestrictions: "no plyometrics",
+      },
+      {
+        kind: "ot",
+        condition: "right wrist fracture recovery",
+        recommendedExercises: "putty grip squeezes",
+        clinicianRestrictions: "no heavy gripping",
+      },
+    ],
     cookingMinutes: 40,
     eatingMinutes: 20.5,
     foodBudgetAmount: 125.5,
@@ -177,17 +185,27 @@ test("expanded profile fields validate, save, and update over the API", async ()
   assert.equal(firstState.profile.drinkingLevel, "occasional");
   assert.equal(firstState.profile.drinksPerWeek, 0.5);
   assert.equal(firstState.profile.drinkingNotes, "black coffee, herbal tea");
-  assert.deepEqual(firstState.profile.otPt, {
-    enrolled: true,
-    condition: "left knee patellar tendinopathy",
-    recommendedExercises: "wall sits, Spanish squats",
-    clinicianRestrictions: "no plyometrics",
-  });
+  assert.deepEqual(firstState.profile.therapies, [
+    {
+      kind: "pt",
+      active: true,
+      condition: "left knee patellar tendinopathy",
+      recommendedExercises: "wall sits, Spanish squats",
+      clinicianRestrictions: "no plyometrics",
+    },
+    {
+      kind: "ot",
+      active: true,
+      condition: "right wrist fracture recovery",
+      recommendedExercises: "putty grip squeezes",
+      clinicianRestrictions: "no heavy gripping",
+    },
+  ]);
 
   const fetched = await (await fetch(`${base}/api/state`)).json();
   assert.equal(fetched.profile.foodBudgetAmount, 125.5);
   assert.equal(fetched.profile.drinksPerWeek, 0.5);
-  assert.equal(fetched.profile.otPt.enrolled, true);
+  assert.equal(fetched.profile.therapies.length, 2);
 });
 
 test("profile UI renders expanded fields with CSP-safe DOM updates", () => {
@@ -204,10 +222,11 @@ test("profile UI renders expanded fields with CSP-safe DOM updates", () => {
     "drinkingLevel",
     "drinksPerWeek",
     "drinkingNotes",
-    "otPtEnrolled",
-    "otPtCondition",
-    "otPtRecommendedExercises",
-    "otPtClinicianRestrictions",
+    "therapyKind",
+    "therapyActive",
+    "therapyCondition",
+    "therapyExercises",
+    "therapyRestrictions",
   ]) {
     assert.ok(html.includes(`name="${name}"`), `index.html missing ${name}`);
     assert.ok(js.includes(name), `app.js missing ${name}`);
@@ -219,13 +238,13 @@ test("profile UI renders expanded fields with CSP-safe DOM updates", () => {
   assert.match(html, /name="foodBudgetAmount"[^>]*step="any"/);
   assert.match(html, /name="drinksPerWeek"[^>]*step="any"/);
   assert.match(html, /<textarea\b[^>]*name="foodBudgetNotes"/);
-  assert.match(html, /<textarea\b[^>]*name="otPtCondition"/);
   for (const name of [
     "homeEquipment",
     "gymEquipment",
     "drinkingNotes",
-    "otPtRecommendedExercises",
-    "otPtClinicianRestrictions",
+    "therapyCondition",
+    "therapyExercises",
+    "therapyRestrictions",
   ]) {
     assert.match(html, new RegExp(`<textarea\\b[^>]*name="${name}"`));
   }

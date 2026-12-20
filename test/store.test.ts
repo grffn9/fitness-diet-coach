@@ -41,12 +41,21 @@ test("expanded profile fields persist and legacy profiles get defaults", () => {
       drinkingLevel: "occasional",
       drinksPerWeek: 2,
       drinkingNotes: "black coffee, sparkling water",
-      otPt: {
-        enrolled: true,
-        condition: "rotator cuff tendinopathy",
-        recommendedExercises: "band external rotations 3x15",
-        clinicianRestrictions: "no overhead pressing",
-      },
+      therapies: [
+        {
+          kind: "pt",
+          condition: "rotator cuff tendinopathy",
+          recommendedExercises: "band external rotations 3x15",
+          clinicianRestrictions: "no overhead pressing",
+        },
+        {
+          kind: "ot",
+          active: false,
+          condition: "carpal tunnel",
+          recommendedExercises: "nerve glides",
+          clinicianRestrictions: "",
+        },
+      ],
     }),
   );
   const reloaded = new Store(expandedDir);
@@ -60,12 +69,22 @@ test("expanded profile fields persist and legacy profiles get defaults", () => {
   assert.equal(reloaded.profile?.drinkingLevel, "occasional");
   assert.equal(reloaded.profile?.drinksPerWeek, 2);
   assert.equal(reloaded.profile?.drinkingNotes, "black coffee, sparkling water");
-  assert.deepEqual(reloaded.profile?.otPt, {
-    enrolled: true,
-    condition: "rotator cuff tendinopathy",
-    recommendedExercises: "band external rotations 3x15",
-    clinicianRestrictions: "no overhead pressing",
-  });
+  assert.deepEqual(reloaded.profile?.therapies, [
+    {
+      kind: "pt",
+      active: true,
+      condition: "rotator cuff tendinopathy",
+      recommendedExercises: "band external rotations 3x15",
+      clinicianRestrictions: "no overhead pressing",
+    },
+    {
+      kind: "ot",
+      active: false,
+      condition: "carpal tunnel",
+      recommendedExercises: "nerve glides",
+      clinicianRestrictions: "",
+    },
+  ]);
 
   const legacyDir = mkdtempSync(path.join(dir, "legacy-"));
   writeFileSync(
@@ -114,12 +133,8 @@ test("expanded profile fields persist and legacy profiles get defaults", () => {
   assert.equal(legacyStore.profile?.eatingMinutes, 30);
   assert.equal(legacyStore.profile?.foodBudgetPeriod, "weekly");
   assert.equal(legacyStore.profile?.drinkingLevel, "none");
-  assert.deepEqual(legacyStore.profile?.otPt, {
-    enrolled: false,
-    condition: "",
-    recommendedExercises: "",
-    clinicianRestrictions: "",
-  });
+  assert.deepEqual(legacyStore.profile?.therapies, []);
+  assert.equal(legacyStore.profile && "otPt" in legacyStore.profile, false);
 });
 
 test("history returns the main meals and workouts of the days before a date", async () => {

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   BUDGET_PERIODS,
+  COACH_DECIDES,
   CONDITIONS,
   CONSTRAINTS,
   DIET_STYLES,
@@ -10,13 +11,17 @@ import {
   GOALS,
   MAIN_PLACE_ID,
   MAIN_PLACE_LABEL,
+  MAX_THERAPIES,
   SPLITS,
+  THERAPY_KINDS,
   TRAINING_DAYS_MODES,
   TRAINING_LOCATIONS,
   type CheckIn,
+  type CoachDecides,
   type ExternalWorkout,
-  type OtPtStatus,
   type Profile,
+  type TherapyKind,
+  type TherapyProgram,
   type TrainingPlace,
 } from "./types.ts";
 
@@ -52,6 +57,23 @@ export class Reader {
     if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) {
       this.problems.push(`${label} must be a number from ${min} to ${max}`);
       return fallback ?? min;
+    }
+    return value;
+  }
+
+  /** A number, or "auto" when the user leaves the value to the coach. */
+  numberOrCoach(
+    key: string,
+    label: string,
+    min: number,
+    max: number,
+    fallback: number,
+  ): number | CoachDecides {
+    if (this.input[key] === COACH_DECIDES) return COACH_DECIDES;
+    const before = this.problems.length;
+    const value = this.number(key, label, min, max, fallback);
+    if (this.problems.length > before) {
+      this.problems[this.problems.length - 1] += ', or "auto" to let the coach decide';
     }
     return value;
   }
@@ -103,15 +125,48 @@ export function isCalendarDate(value: string): boolean {
   );
 }
 
-export const defaultOtPt = (): OtPtStatus => ({
-  enrolled: false,
-  condition: "",
-  recommendedExercises: "",
-  clinicianRestrictions: "",
-});
+/** How a program's type reads for the exercise agent. */
+export const THERAPY_NAMES: Record<TherapyKind, string> = {
+  pt: "Physical therapy (PT)",
+  ot: "Occupational therapy (OT)",
+  unspecified: "Occupational or physical therapy (type not recorded)",
+};
+
+/** How a program's type reads in workout notes and problems. */
+export const THERAPY_SHORT_NAMES: Record<TherapyKind, string> = {
+  pt: "PT",
+  ot: "OT",
+  unspecified: "OT/PT",
+};
+
+/** The programs the person attends now; past ones stay on file but don't shape workouts. */
+export const activeTherapies = (profile: Profile): TherapyProgram[] =>
+  (profile.therapies ?? []).filter((t) => t.active);
+
+const legacyText = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+
+/**
+ * Profiles saved before PT and OT programs were listed had one OT/PT block. It becomes one program
+ * of unspecified type, inactive unless it was marked enrolled. An empty, unenrolled block is none.
+ */
+export function therapiesFromLegacy(otPt: unknown): TherapyProgram[] {
+  if (!otPt || typeof otPt !== "object" || Array.isArray(otPt)) return [];
+  const old = otPt as Input;
+  const program: TherapyProgram = {
+    kind: "unspecified",
+    active: old.enrolled === true,
+    condition: legacyText(old.condition),
+    recommendedExercises: legacyText(old.recommendedExercises),
+    clinicianRestrictions: legacyText(old.clinicianRestrictions),
+  };
+  const hasNotes =
+    program.condition || program.recommendedExercises || program.clinicianRestrictions;
+  return program.active || hasNotes ? [program] : [];
+}
 
 /** Fills in defaults for fields added after a profile was originally saved. */
 export function withProfileDefaults(profile: Partial<Profile> & Pick<Profile, "age">): Profile {
+  const { otPt, therapies, ...rest } = profile as typeof profile & { otPt?: unknown };
   return {
     trainingDaysMode: "fixed",
     placeName: "",
@@ -126,12 +181,65 @@ export function withProfileDefaults(profile: Partial<Profile> & Pick<Profile, "a
     drinkingLevel: "none",
     drinksPerWeek: null,
     drinkingNotes: "",
-    ...profile,
-    otPt: {
-      ...defaultOtPt(),
-      ...(profile.otPt && typeof profile.otPt === "object" ? profile.otPt : {}),
-    },
+    ...rest,
+    therapies: Array.isArray(therapies) ? therapies : therapiesFromLegacy(otPt),
   } as Profile;
+}
+
+function parseTherapy(raw: unknown, index: number, problems: string[]): TherapyProgram {
+  const label = `OT/PT program ${index + 1}`;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    problems.push(`${label} must be an object`);
+    // Never saved: a problem means parseProfile throws.
+    const blank = { condition: "", recommendedExercises: "", clinicianRestrictions: "" };
+    return { kind: "unspecified", active: false, ...blank };
+  }
+  const input = raw as Input;
+  const reader = new Reader(input);
+  const kind = reader.choice("kind", `${label} type`, THERAPY_KINDS);
+  if (input.active !== undefined && typeof input.active !== "boolean") {
+    reader.problems.push(`${label} attending must be true or false`);
+  }
+  const program: TherapyProgram = {
+    kind,
+    active: input.active !== false,
+    condition: reader.text("condition", 2000),
+    recommendedExercises: reader.text("recommendedExercises", 4000),
+    clinicianRestrictions: reader.text("clinicianRestrictions", 4000),
+  };
+  // Reader's own messages name the field; prefix the program so a person can find it.
+  problems.push(...reader.problems.map((p) => (p.startsWith(label) ? p : `${label}: ${p}`)));
+  return program;
+}
+
+/** The PT and OT programs from the form, or from the single OT/PT block older clients send. */
+function parseTherapies(input: Input, problems: string[]): TherapyProgram[] {
+  const raw = input.therapies;
+  if (raw !== undefined && raw !== null) {
+    if (!Array.isArray(raw)) {
+      problems.push("OT/PT programs must be a list");
+      return [];
+    }
+    if (raw.length > MAX_THERAPIES) problems.push(`List at most ${MAX_THERAPIES} OT/PT programs`);
+    return raw.slice(0, MAX_THERAPIES).map((entry, i) => parseTherapy(entry, i, problems));
+  }
+  const otPt = input.otPt;
+  if (otPt === undefined || otPt === null) return [];
+  if (typeof otPt !== "object" || Array.isArray(otPt)) {
+    problems.push("OT/PT status must be an object");
+    return [];
+  }
+  const reader = new Reader(otPt as Input);
+  const enrolled = (otPt as Input).enrolled;
+  if (enrolled !== undefined && typeof enrolled !== "boolean") {
+    reader.problems.push("OT/PT enrolled must be true or false");
+  }
+  // Read only to report problems; therapiesFromLegacy builds the program.
+  reader.text("condition", 2000);
+  reader.text("recommendedExercises", 4000);
+  reader.text("clinicianRestrictions", 4000);
+  problems.push(...reader.problems);
+  return therapiesFromLegacy(otPt);
 }
 
 /** Checks and normalizes the profile form. Throws ValidationError listing every problem. */
@@ -157,27 +265,7 @@ export function parseProfile(input: unknown): Profile {
   const placeName = r.text("placeName", 60);
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(planTime)) r.problems.push("Plan time must be HH:MM");
 
-  const rawOtPt = (input as Input).otPt;
-  if (
-    rawOtPt !== undefined &&
-    rawOtPt !== null &&
-    (typeof rawOtPt !== "object" || Array.isArray(rawOtPt))
-  ) {
-    r.problems.push("OT/PT status must be an object");
-  }
-  const otPtInput =
-    rawOtPt && typeof rawOtPt === "object" && !Array.isArray(rawOtPt) ? (rawOtPt as Input) : {};
-  const otPtReader = new Reader(otPtInput);
-  if (otPtInput.enrolled !== undefined && typeof otPtInput.enrolled !== "boolean") {
-    otPtReader.problems.push("OT/PT enrolled must be true or false");
-  }
-  const otPt: OtPtStatus = {
-    enrolled: otPtInput.enrolled === true,
-    condition: otPtReader.text("condition", 2000),
-    recommendedExercises: otPtReader.text("recommendedExercises", 4000),
-    clinicianRestrictions: otPtReader.text("clinicianRestrictions", 4000),
-  };
-  r.problems.push(...otPtReader.problems);
+  const therapies = parseTherapies(input as Input, r.problems);
 
   const profile: Profile = {
     name: r.text("name", 80),
@@ -196,7 +284,7 @@ export function parseProfile(input: unknown): Profile {
     ] as const),
     trainingDaysMode,
     trainingDays: trainingDays.sort(),
-    sessionMinutes: r.number("sessionMinutes", "Session length", 15, 180, 60),
+    sessionMinutes: r.numberOrCoach("sessionMinutes", "Session length", 15, 180, 60),
     placeName,
     trainingLocation: r.choice("trainingLocation", "Training location", TRAINING_LOCATIONS, "gym"),
     equipment: r.choice("equipment", "Equipment", EQUIPMENT),
@@ -215,15 +303,15 @@ export function parseProfile(input: unknown): Profile {
     medications: r.text("medications"),
     medicalNotes: r.text("medicalNotes", 20_000),
     doctorCleared: (input as Input).doctorCleared === true,
-    otPt,
+    therapies,
     dietStyle: r.choice("dietStyle", "Diet style", DIET_STYLES, "omnivore"),
     constraints: r.list("constraints", "diet constraints", CONSTRAINTS),
     allergies: r.text("allergies"),
     dislikes: r.text("dislikes"),
     favoriteMeals: r.text("favoriteMeals"),
-    mealsPerDay: r.number("mealsPerDay", "Meals per day", 2, 6, 3),
-    cookingMinutes: r.number("cookingMinutes", "Cooking time", 5, 240, 45),
-    eatingMinutes: r.number("eatingMinutes", "Eating time", 5, 240, 30),
+    mealsPerDay: r.numberOrCoach("mealsPerDay", "Meals per day", 2, 6, 3),
+    cookingMinutes: r.numberOrCoach("cookingMinutes", "Cooking time", 5, 240, 45),
+    eatingMinutes: r.numberOrCoach("eatingMinutes", "Eating time", 5, 240, 30),
     foodBudgetAmount: r.optionalNumber("foodBudgetAmount", "Food budget", 0, 10000),
     foodBudgetPeriod: r.choice("foodBudgetPeriod", "Food budget period", BUDGET_PERIODS, "weekly"),
     foodBudgetNotes: r.text("foodBudgetNotes", 2000),
