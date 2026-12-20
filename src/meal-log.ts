@@ -17,7 +17,15 @@ import { isInvalidImageError } from "./app.ts";
 import { checkMeals } from "./nutrition.ts";
 import { Reader, ValidationError } from "./profile.ts";
 import type { Store } from "./store.ts";
-import type { LoggedMeal, Meal, MealEstimate, MealItem, Profile, ReplacedMeal } from "./types.ts";
+import type {
+  LoggedMeal,
+  Meal,
+  MealEstimate,
+  MealItem,
+  Nutrition,
+  Profile,
+  ReplacedMeal,
+} from "./types.ts";
 
 export const MAX_MEAL_DESCRIPTION_CHARS = 2000;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -249,6 +257,49 @@ export { dayIntake } from "./intake.ts";
 export { MAX_MEAL_LOGS_PER_DAY } from "./store.ts";
 const MAX_ITEMS = 30;
 
+const NO_NUTRITION: Nutrition = {
+  calories: 0,
+  proteinG: 0,
+  carbsG: 0,
+  fatG: 0,
+  fiberG: 0,
+  sugarG: 0,
+  sodiumMg: 0,
+  alcoholDrinks: 0,
+};
+
+/** Reads a meal's calories and nutrients, each in range; a missing one keeps its `fallback`. */
+function readNutrition(r: Reader, fallback: Nutrition = NO_NUTRITION): Nutrition {
+  return {
+    calories: r.number("calories", "calories", 0, 10_000, fallback.calories),
+    proteinG: r.number("proteinG", "protein", 0, 1000, fallback.proteinG),
+    carbsG: r.number("carbsG", "carbs", 0, 2000, fallback.carbsG),
+    fatG: r.number("fatG", "fat", 0, 1000, fallback.fatG),
+    fiberG: r.number("fiberG", "fiber", 0, 500, fallback.fiberG),
+    sugarG: r.number("sugarG", "sugar", 0, 2000, fallback.sugarG),
+    sodiumMg: r.number("sodiumMg", "sodium", 0, 50_000, fallback.sodiumMg),
+    alcoholDrinks: r.number("alcoholDrinks", "alcoholic drinks", 0, 20, fallback.alcoholDrinks),
+  };
+}
+
+/**
+ * Validates a change to a logged meal: its title and numbers, as on the review step. Everything
+ * else (id, date, what it replaced, the foods and the model) stays as it was, and it's marked
+ * edited. A missing field keeps its saved value.
+ */
+export function parseMealEdit(input: unknown, meal: LoggedMeal): LoggedMeal {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new ValidationError(["The change must be an object"]);
+  }
+  const raw = input as Record<string, unknown>;
+  const r = new Reader(raw);
+  const title = raw.title === undefined ? meal.title : r.text("title", 200);
+  if (!title) r.problems.push("title is required");
+  const nutrition = readNutrition(r, meal);
+  if (r.problems.length) throw new ValidationError(r.problems);
+  return { ...meal, title, ...nutrition, edited: true };
+}
+
 /**
  * Validates a meal the user approved: the estimate, with any numbers they changed. Only known
  * fields are kept, so the photo and the app's warnings are never saved.
@@ -262,16 +313,7 @@ export function parseLoggedMeal(input: unknown, today: string, now: Date): Logge
   const date = parseLogDate(raw.date, today, r.problems);
   const title = r.text("title", 200);
   if (!title) r.problems.push("title is required");
-  const nutrition = {
-    calories: r.number("calories", "calories", 0, 10_000, 0),
-    proteinG: r.number("proteinG", "protein", 0, 1000, 0),
-    carbsG: r.number("carbsG", "carbs", 0, 2000, 0),
-    fatG: r.number("fatG", "fat", 0, 1000, 0),
-    fiberG: r.number("fiberG", "fiber", 0, 500, 0),
-    sugarG: r.number("sugarG", "sugar", 0, 2000, 0),
-    sodiumMg: r.number("sodiumMg", "sodium", 0, 50_000, 0),
-    alcoholDrinks: r.number("alcoholDrinks", "alcoholic drinks", 0, 20, 0),
-  };
+  const nutrition = readNutrition(r);
   const source = raw.source ?? "photo";
   if (source !== "photo" && source !== "description") {
     r.problems.push("source must be photo or description");

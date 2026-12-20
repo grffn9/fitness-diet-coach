@@ -979,6 +979,9 @@ details summary:hover {
 .logged-meal p {
   margin: 0;
 }
+.logged-meal .actions {
+  margin-top: 0;
+}
 .meal-log-open,
 .meal-log-form {
   display: grid;

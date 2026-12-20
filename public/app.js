@@ -1446,8 +1446,7 @@ async function estimateMealPhoto() {
     });
     if (epoch !== sessionEpoch || mealLog !== sent) return;
     sent.estimate = estimate;
-    sent.draft = { title: estimate.title };
-    for (const [key] of MEAL_NUMBERS) sent.draft[key] = String(estimate[key] ?? 0);
+    sent.draft = draftOf(estimate);
     setMealLogMessage("");
   } catch (error) {
     if (epoch !== sessionEpoch || mealLog !== sent) return;
@@ -1470,8 +1469,7 @@ async function approveMealLog() {
   const sent = mealLog;
   if (!sent?.estimate || sent.busy) return;
   const { estimate, draft } = sent;
-  const numbers = {};
-  for (const [key] of MEAL_NUMBERS) numbers[key] = draft[key] === "" ? 0 : Number(draft[key]);
+  const numbers = draftNumbers(draft);
   const title = draft.title.trim();
   const edited =
     title !== estimate.title || MEAL_NUMBERS.some(([key]) => numbers[key] !== estimate[key]);
@@ -1522,6 +1520,61 @@ async function removeMealLog(log) {
   }
 }
 
+/** The review step's fields for a draft: the meal's name and its numbers, as text being typed. */
+function draftOf(meal) {
+  const draft = { title: meal.title };
+  for (const [key] of MEAL_NUMBERS) draft[key] = String(meal[key] ?? 0);
+  return draft;
+}
+
+/** The draft's numbers, with an emptied field counted as 0. */
+function draftNumbers(draft) {
+  const numbers = {};
+  for (const [key] of MEAL_NUMBERS) numbers[key] = draft[key] === "" ? 0 : Number(draft[key]);
+  return numbers;
+}
+
+/** Opens a logged meal's saved values in the review step's fields, to correct them. */
+function openMealEdit(log) {
+  mealLog = {
+    edit: { id: log.id, date: log.date, title: log.title },
+    busy: false,
+    message: [],
+    isError: false,
+    draft: draftOf(log),
+  };
+  renderMeals(currentPlan());
+}
+
+/** Saves the corrected numbers over the logged meal. Nothing is estimated again. */
+async function saveMealEdit() {
+  const sent = mealLog;
+  if (!sent?.edit || sent.busy) return;
+  const { edit, draft } = sent;
+  const epoch = sessionEpoch;
+  sent.busy = true;
+  setMealLogMessage("Saving…");
+  renderMeals(currentPlan());
+  try {
+    const next = await api(
+      "PUT",
+      `/api/meal-log?date=${encodeURIComponent(edit.date)}&id=${encodeURIComponent(edit.id)}`,
+      { title: draft.title.trim(), ...draftNumbers(draft) },
+    );
+    if (epoch !== sessionEpoch) return;
+    delete next.logged;
+    state = next;
+    if (mealLog === sent) mealLog = null;
+    afterMealLogChange();
+  } catch (error) {
+    if (epoch !== sessionEpoch || mealLog !== sent) return;
+    setMealLogMessage(error.problems?.join("; ") || error.message, true);
+  } finally {
+    if (mealLog === sent) sent.busy = false;
+    if (epoch === sessionEpoch) renderMeals(currentPlan());
+  }
+}
+
 /** Logged meals change the meals card, the history and what dining says is left today. */
 function afterMealLogChange() {
   renderMeals(currentPlan());
@@ -1534,6 +1587,8 @@ const macroLine = (n) => `${n.calories} kcal · ${n.proteinG}P ${n.carbsG}C ${n.
 /** Today's logged meals and the form to log another. */
 function mealLogSection(intake) {
   const logs = intake?.logged ?? [];
+  // A meal removed elsewhere, or a day that has rolled over, closes its edit.
+  if (mealLog?.edit && !logs.some((log) => log.id === mealLog.edit.id)) mealLog = null;
   // A log replaces a planned meal only when the day counted it in that meal's place.
   const replaced = new Map(
     (intake?.planned ?? []).filter((m) => m.replacedBy).map((m) => [m.replacedBy, m.title]),
@@ -1544,36 +1599,45 @@ function mealLogSection(intake) {
     // h() flattens one level of children, so the logged meals are spread, not nested.
     logs.length ? h("p", { class: "eyebrow" }, "Logged meals") : null,
     ...logs.map((log) =>
-      h(
-        "div",
-        { class: "logged-meal" },
-        h(
-          "div",
-          {},
-          h("h3", {}, log.title),
-          h(
-            "p",
-            { class: "muted small" },
-            `${macroLine(log)} · ${replaced.has(log.id) ? `instead of ${replaced.get(log.id)}` : "extra"}${log.edited ? " · edited" : ""}`,
+      mealLog?.edit?.id === log.id
+        ? mealEditForm(mealLog)
+        : h(
+            "div",
+            { class: "logged-meal" },
+            h(
+              "div",
+              {},
+              h("h3", {}, log.title),
+              h(
+                "p",
+                { class: "muted small" },
+                `${macroLine(log)} · ${replaced.has(log.id) ? `instead of ${replaced.get(log.id)}` : "extra"}${log.edited ? " · edited" : ""}`,
+              ),
+            ),
+            h(
+              "div",
+              { class: "actions" },
+              h("button", { type: "button", onclick: () => openMealEdit(log) }, "Edit"),
+              h("button", { type: "button", onclick: () => removeMealLog(log) }, "Remove"),
+            ),
           ),
-        ),
-        h("button", { type: "button", onclick: () => removeMealLog(log) }, "Remove"),
-      ),
     ),
-    mealLog
-      ? mealLog.estimate
-        ? mealReview(mealLog)
-        : mealCapture(mealLog, intake)
-      : h(
-          "div",
-          { class: "meal-log-open" },
-          h(
-            "p",
-            { class: "muted small" },
-            "Ate something that isn't on the plan? Photograph it and the coach estimates it for you to check.",
+    mealLog?.edit
+      ? null
+      : mealLog
+        ? mealLog.estimate
+          ? mealReview(mealLog)
+          : mealCapture(mealLog, intake)
+        : h(
+            "div",
+            { class: "meal-log-open" },
+            h(
+              "p",
+              { class: "muted small" },
+              "Ate something that isn't on the plan? Photograph it and the coach estimates it for you to check.",
+            ),
+            h("button", { type: "button", onclick: () => openMealLog("extra") }, "Log a meal"),
           ),
-          h("button", { type: "button", onclick: () => openMealLog("extra") }, "Log a meal"),
-        ),
   );
 }
 
@@ -1641,9 +1705,8 @@ function mealCapture(log, intake) {
   );
 }
 
-/** Step two: the estimate, which the person can correct before it is logged. */
-function mealReview(log) {
-  const { estimate, draft } = log;
+/** The meal's name and numbers as fields, shared by the review step and editing a logged meal. */
+function mealFields(draft) {
   const field = (key, attrs) =>
     h("input", {
       name: key,
@@ -1651,6 +1714,47 @@ function mealReview(log) {
       oninput: (event) => (draft[key] = event.target.value),
       ...attrs,
     });
+  return [
+    h("label", {}, "Meal", field("title", { type: "text", maxlength: "200" })),
+    h(
+      "div",
+      { class: "grid" },
+      MEAL_NUMBERS.map(([key, name, unit, max, step]) =>
+        h(
+          "label",
+          {},
+          `${name} (${unit})`,
+          field(key, { type: "number", min: "0", max: String(max), step: String(step) }),
+        ),
+      ),
+    ),
+  ];
+}
+
+/** A logged meal opened to correct its name and numbers, in its place in the list. */
+function mealEditForm(log) {
+  return h(
+    "div",
+    { class: "meal-log-form" },
+    h("p", { class: "eyebrow" }, `Edit ${log.edit.title}`),
+    ...mealFields(log.draft),
+    mealLogStatus(log),
+    h(
+      "div",
+      { class: "actions" },
+      h(
+        "button",
+        { type: "button", class: "primary", disabled: log.busy, onclick: saveMealEdit },
+        log.busy ? "Saving…" : "Save changes",
+      ),
+      h("button", { type: "button", onclick: closeMealLog }, "Cancel"),
+    ),
+  );
+}
+
+/** Step two: the estimate, which the person can correct before it is logged. */
+function mealReview(log) {
+  const { estimate, draft } = log;
   return h(
     "div",
     { class: "meal-log-form" },
@@ -1678,19 +1782,7 @@ function mealReview(log) {
         )
       : null,
     estimate.notes ? h("p", { class: "why" }, estimate.notes) : null,
-    h("label", {}, "Meal", field("title", { type: "text", maxlength: "200" })),
-    h(
-      "div",
-      { class: "grid" },
-      MEAL_NUMBERS.map(([key, name, unit, max, step]) =>
-        h(
-          "label",
-          {},
-          `${name} (${unit})`,
-          field(key, { type: "number", min: "0", max: String(max), step: String(step) }),
-        ),
-      ),
-    ),
+    ...mealFields(draft),
     mealLogStatus(log),
     h(
       "div",

@@ -264,6 +264,74 @@ test("a logged meal can be removed, and tomorrow's plan can't be logged against"
   );
 });
 
+test("a logged meal opens in the review fields with its saved values and is saved in place", async () => {
+  const plan = planFor(TODAY);
+  const meal = logged({
+    title: "Chicken burrito bowl",
+    replaces: { slot: "Lunch", title: "Lunch bowl" },
+    sodiumMg: 900,
+  });
+  const ui = harness((url, body, method) => {
+    if (method === "PUT") {
+      const changed = { ...meal, ...body, edited: true };
+      return { body: { ...stateWith(plan, [changed]), logged: changed } };
+    }
+    return { body: {} };
+  });
+  ui.setState(stateWith(plan, [meal]));
+  ui.render();
+
+  await ui.button(/^edit$/i).fire("click");
+  assert.equal(ui.field("title").value, "Chicken burrito bowl");
+  assert.equal(ui.field("calories").value, "620");
+  assert.equal(ui.field("proteinG").value, "50");
+  assert.equal(ui.field("sodiumMg").value, "900");
+  assert.equal(ui.field("alcoholDrinks").value, "0");
+
+  // Cancel leaves the meal as it was.
+  await ui.button(/cancel/i).fire("click");
+  assert.equal(all(ui.card(), (n) => n.attrs.name === "calories").length, 0);
+  assert.match(text(ui.card()), /620 kcal/);
+
+  await ui.button(/^edit$/i).fire("click");
+  ui.field("calories").value = "720";
+  await ui.field("calories").fire("input");
+  ui.render(); // A refresh while editing keeps the change.
+  assert.equal(ui.field("calories").value, "720");
+  ui.field("title").value = "Burrito bowl, extra rice ";
+  await ui.field("title").fire("input");
+  await ui.button(/save changes/i).fire("click");
+
+  const put = ui.requests.find((r) => r.method === "PUT");
+  assert.equal(put?.url, `/api/meal-log?date=${TODAY}&id=${meal.id}`);
+  assert.equal(put?.body.calories, 720);
+  assert.equal(put?.body.title, "Burrito bowl, extra rice");
+  assert.equal(put?.body.sodiumMg, 900, "unchanged numbers are sent as saved");
+  assert.equal(
+    ui.requests.some((r) => r.url.includes("estimate")),
+    false,
+    "the model isn't asked again",
+  );
+
+  const line = text(all(ui.card(), (n) => n.className === "logged-meal")[0]!);
+  assert.match(line, /Burrito bowl, extra rice/);
+  assert.match(line, /720 kcal/);
+  assert.match(line, /instead of Lunch bowl · edited/);
+  assert.match(text(ui.card()), /2120/, "the calorie bar counts the corrected meal");
+});
+
+test("a failed edit stays open with the reason", async () => {
+  const plan = planFor(TODAY);
+  const meal = logged({ title: "Latte", calories: 190 });
+  const ui = harness(() => ({ status: 404, body: { error: "No such logged meal" } }));
+  ui.setState(stateWith(plan, [meal]));
+  ui.render();
+  await ui.button(/^edit$/i).fire("click");
+  await ui.button(/save changes/i).fire("click");
+  assert.match(text(ui.card()), /No such logged meal/);
+  assert.equal(ui.field("title").value, "Latte", "the form stays open to try again");
+});
+
 test("the meal log UI sets text safely and has no inline styles", () => {
   const js = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
   assert.doesNotMatch(js, /innerHTML/);
