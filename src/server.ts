@@ -23,14 +23,7 @@ import { buildShoppingList, DEFAULT_SHOPPING_DAYS, MAX_SHOPPING_DAYS } from "./s
 import type { Store } from "./store.ts";
 import { EQUIPMENT_LABELS, FOOD_SOURCE_INFO, MAX_TRIP_DAYS, parseTrip } from "./travel.ts";
 import { EQUIPMENT, FOOD_SOURCES, type CheckIn, type Profile, type PublicUser } from "./types.ts";
-import {
-  addDays,
-  chooseSplit,
-  isoDate,
-  isTrainingDay,
-  medicalFlags,
-  needsClearance,
-} from "./training.ts";
+import { addDays, chooseSplit, isoDate, medicalFlags, needsClearance } from "./training.ts";
 
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_DINING_BODY_BYTES = 8 * 1024 * 1024;
@@ -261,7 +254,7 @@ function targetsForTraining(
   return dailyTargets(profile, checkIns, {
     date,
     trainingDay: training.trainingDay,
-    deferredRecovery: isTrainingDay(profile, date) && training.recovery === "recovery",
+    deferredRecovery: training.scheduled && training.recovery === "recovery",
     pregnancy,
   });
 }

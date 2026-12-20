@@ -1,4 +1,4 @@
-import { runDietAgent, runExerciseAgent } from "./agents.ts";
+import { runDietAgent, runExerciseAgent, WEEKDAYS } from "./agents.ts";
 import type { Asker, Progress } from "./agents.ts";
 import {
   dailyTargets,
@@ -14,6 +14,7 @@ import {
   addDays,
   availableEquipment,
   chooseSplit,
+  coachTrainsOn,
   isoDate,
   isTrainingDay,
   medicalFlags,
@@ -22,11 +23,11 @@ import {
   parseDate,
   recoveryFlags,
   recoverySessionReason,
+  sessionsPerWeek,
+  trainedDates,
   workoutGuardrails,
 } from "./training.ts";
 import type { CheckIn, DayPlan, Profile, Split } from "./types.ts";
-
-const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 /** The date the next scheduled plan is for: tomorrow in evening mode, today in the morning. */
 export function targetDate(profile: Profile, now: Date): string {
@@ -57,14 +58,18 @@ export function trainingForDay(
 ) {
   const readiness = assessReadiness(date, checkIns);
   const reports = new Map(checkIns.map((checkIn) => [checkIn.date, checkIn]));
-  const recentSessions = plans
-    .filter((plan) => plan.date < date && !plan.workout.rest)
+  const earlier = plans.filter((plan) => plan.date < date);
+  const recentSessions = earlier
+    .filter((plan) => !plan.workout.rest)
     .map((plan) => ({
       date: plan.date,
       sessionType: plan.workout.sessionType,
       status: reports.get(plan.date)?.workout,
     }));
-  const scheduled = isTrainingDay(profile, date);
+  const scheduled =
+    profile.trainingDaysMode === "coach"
+      ? coachTrainsOn(sessionsPerWeek(profile), date, trainedDates(earlier, checkIns))
+      : isTrainingDay(profile, date);
   const nextSession = scheduled ? nextSessionType(split, recentSessions) : "rest";
   const reason = scheduled ? recoverySessionReason(nextSession, readiness) : null;
   const sessionType = reason ? "rest" : nextSession;
@@ -79,6 +84,8 @@ export function trainingForDay(
     : null;
   return {
     readiness,
+    /** The day was meant for training, before readiness could turn it into a recovery day. */
+    scheduled,
     sessionType,
     trainingDay: sessionType !== "rest",
     recovery,

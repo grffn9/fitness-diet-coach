@@ -142,6 +142,7 @@ test("expanded profile controls round trip multiline edits through the API and d
     client.fillProfile(initial);
     vm.runInContext(`state = { profile: ${JSON.stringify(initial)} };`, context);
     const expanded = {
+      trainingDaysMode: "coach",
       trainingLocation: "both",
       homeEquipment: "Dumbbells\nPull-up bar",
       gymEquipment: "Rack\nCable machine",
@@ -232,4 +233,5 @@ test("loading a legacy profile resets expanded controls to form defaults", () =>
   assert.equal(controls.drinkingLevel!.value, "none");
   assert.equal(controls.foodBudgetPeriod!.value, "weekly");
   assert.equal(controls.eatingMinutes!.value, "30");
+  assert.equal(controls.trainingDaysMode!.value, "fixed");
 });

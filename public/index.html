@@ -265,8 +265,18 @@
               </label>
             </div>
             <div class="field">
-              <span class="label">Training days</span>
-              <div class="chips" id="training-days"></div>
+              <label
+                >Training days
+                <select name="trainingDaysMode">
+                  <option value="fixed">I'll pick the days</option>
+                  <option value="coach">Let the coach choose</option>
+                </select>
+              </label>
+              <div class="chips" id="training-days" role="group" aria-label="Days you train"></div>
+              <p id="coach-days-note" class="muted small" hidden>
+                The coach plans 3 to 6 sessions a week from your experience, split and medical
+                notes, with rest days between them. A skipped session moves to the next day.
+              </p>
             </div>
           </fieldset>
 

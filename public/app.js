@@ -407,6 +407,15 @@ function chips(container, name, options, selected) {
   );
 }
 
+/** The weekday chips only matter when the user picks the days. */
+function syncTrainingDays() {
+  const coach = $("#profile-form").trainingDaysMode.value === "coach";
+  const chipsBox = $("#training-days");
+  const note = $("#coach-days-note");
+  if (chipsBox) chipsBox.hidden = coach;
+  if (note) note.hidden = !coach;
+}
+
 function syncOtPtVisibility() {
   const details = $("#ot-pt-details");
   if (details) details.style.display = $("#profile-form").otPtEnrolled.checked ? "" : "none";
@@ -429,6 +438,7 @@ function fillProfile(p) {
   if (!p) {
     setUnitLabels();
     syncOtPtVisibility();
+    syncTrainingDays();
     return;
   }
   for (const key of [
@@ -439,6 +449,7 @@ function fillProfile(p) {
     "goal",
     "goalNotes",
     "experience",
+    "trainingDaysMode",
     "trainingLocation",
     "equipment",
     "homeEquipment",
@@ -482,6 +493,7 @@ function fillProfile(p) {
   f.otPtRecommendedExercises.value = otPt.recommendedExercises ?? "";
   f.otPtClinicianRestrictions.value = otPt.clinicianRestrictions ?? "";
   syncOtPtVisibility();
+  syncTrainingDays();
   setUnitLabels();
 }
 
@@ -505,6 +517,7 @@ function readProfile() {
     targetWeightKg: target === "" ? "" : round1(imp ? target * KG_PER_LB : target),
     goalNotes: f.goalNotes.value,
     experience: f.experience.value,
+    trainingDaysMode: f.trainingDaysMode.value,
     trainingDays: checked("trainingDays").map(Number),
     sessionMinutes: n(f.sessionMinutes.value),
     trainingLocation: f.trainingLocation.value,
@@ -2032,6 +2045,7 @@ async function start() {
   $("#sign-out").addEventListener("click", signOutUser);
   $("#profile-form").addEventListener("submit", saveProfile);
   $("#profile-form").otPtEnrolled.addEventListener("change", syncOtPtVisibility);
+  $("#profile-form").trainingDaysMode.addEventListener("change", syncTrainingDays);
   $("#profile-form").units.addEventListener("change", () => {
     const f = $("#profile-form");
     const toImp = f.units.value === "imperial";

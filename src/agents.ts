@@ -16,6 +16,7 @@ import {
   checkWorkoutSafety,
   FLAG_RULES,
   needsClearance,
+  sessionsPerWeek,
   workoutGuardrails,
   type EquipmentContext,
   type WorkoutGuardrails,
@@ -42,6 +43,16 @@ export interface Asker {
 }
 
 export type Progress = (message: string) => void;
+
+export const WEEKDAYS = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+];
 
 export type Check<T> = { value: T; problems: string[] } | { value: null; problems: string[] };
 
@@ -240,7 +251,11 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
           unavailable: [...equip.disallowed],
         },
         sessionMinutes: profile.sessionMinutes,
-        trainingDaysPerWeek: profile.trainingDays.length,
+        trainingDaysPerWeek: sessionsPerWeek(profile, ctx.flags),
+        trainingDays:
+          profile.trainingDaysMode === "coach"
+            ? "chosen by the coach each day from recent sessions and recovery"
+            : profile.trainingDays.map((day) => WEEKDAYS[day]).join(", "),
       },
       medical: {
         conditions: profile.conditions,

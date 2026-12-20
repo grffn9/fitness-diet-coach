@@ -8,6 +8,7 @@ import {
   EXTERNAL_WORKOUT_INTENSITIES,
   GOALS,
   SPLITS,
+  TRAINING_DAYS_MODES,
   TRAINING_LOCATIONS,
   type CheckIn,
   type ExternalWorkout,
@@ -95,6 +96,7 @@ export const defaultOtPt = (): OtPtStatus => ({
 /** Fills in defaults for fields added after a profile was originally saved. */
 export function withProfileDefaults(profile: Partial<Profile> & Pick<Profile, "age">): Profile {
   return {
+    trainingDaysMode: "fixed",
     trainingLocation: "gym",
     homeEquipment: "",
     gymEquipment: "",
@@ -123,7 +125,15 @@ export function parseProfile(input: unknown): Profile {
   const trainingDays = Array.isArray(rawDays)
     ? [...new Set(rawDays.map(Number))].filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
     : [];
-  if (trainingDays.length < 1) r.problems.push("Pick at least one training day");
+  const trainingDaysMode = r.choice(
+    "trainingDaysMode",
+    "Training days",
+    TRAINING_DAYS_MODES,
+    "fixed",
+  );
+  if (trainingDaysMode === "fixed" && trainingDays.length < 1) {
+    r.problems.push("Pick at least one training day");
+  }
   const planTime = r.text("planTime") || "20:00";
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(planTime)) r.problems.push("Plan time must be HH:MM");
 
@@ -164,6 +174,7 @@ export function parseProfile(input: unknown): Profile {
       "intermediate",
       "advanced",
     ] as const),
+    trainingDaysMode,
     trainingDays: trainingDays.sort(),
     sessionMinutes: r.number("sessionMinutes", "Session length", 15, 180, 60),
     trainingLocation: r.choice("trainingLocation", "Training location", TRAINING_LOCATIONS, "gym"),

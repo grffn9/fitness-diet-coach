@@ -12,7 +12,9 @@ export interface Profile {
   goalNotes: string;
 
   experience: "beginner" | "intermediate" | "advanced";
-  /** Weekdays to train, 0 = Sunday. */
+  /** "coach" lets the coach pick the days; "fixed" trains on trainingDays. */
+  trainingDaysMode: TrainingDaysMode;
+  /** Weekdays to train, 0 = Sunday. Kept, but unused, while the coach picks the days. */
   trainingDays: number[];
   sessionMinutes: number;
   trainingLocation: TrainingLocation;
@@ -61,6 +63,9 @@ export const GOALS = [
   "general_health",
 ] as const;
 export type Goal = (typeof GOALS)[number];
+
+export const TRAINING_DAYS_MODES = ["fixed", "coach"] as const;
+export type TrainingDaysMode = (typeof TRAINING_DAYS_MODES)[number];
 
 export const TRAINING_LOCATIONS = ["gym", "home", "both"] as const;
 export type TrainingLocation = (typeof TRAINING_LOCATIONS)[number];
