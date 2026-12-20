@@ -119,7 +119,7 @@ export function needsClearance(profile: Profile, flags = medicalFlags(profile)):
  * user chose wins, unless a flag that needs clearance limits them to full-body sessions.
  */
 export function chooseSplit(profile: Profile, flags = medicalFlags(profile)): Split {
-  const days = profile.trainingDays.length;
+  const days = sessionsPerWeek(profile, flags);
   if (needsClearance(profile, flags)) {
     return splitById(
       "full_body",
@@ -184,8 +184,72 @@ export function addDays(iso: string, days: number): string {
   return isoDate(date);
 }
 
+/** Sessions a week the coach plans by experience, when it picks the days and the split. */
+const COACH_SESSIONS: Record<Profile["experience"], number> = {
+  beginner: 3,
+  intermediate: 4,
+  advanced: 5,
+};
+
+/** Sessions a week each split is built for. */
+const SPLIT_SESSIONS: Record<SplitId, number> = {
+  full_body: 3,
+  upper_lower: 4,
+  ppl: 3,
+  ppl_upper_lower: 5,
+  ppl_x2: 6,
+  full_body_conditioning: 4,
+};
+
+/**
+ * Training sessions a week: the days picked on the profile, or, when the coach picks them, the
+ * number the chosen split needs, else one from experience. A clearance hold, age 65+ or low bone
+ * density keeps the coach to three.
+ */
+export function sessionsPerWeek(profile: Profile, flags = medicalFlags(profile)): number {
+  if (profile.trainingDaysMode !== "coach") return profile.trainingDays.length;
+  if (needsClearance(profile, flags)) return 3;
+  if (profile.preferredSplit !== "auto") return SPLIT_SESSIONS[profile.preferredSplit];
+  if (flags.includes("older_adult") || flags.includes("osteoporosis")) return 3;
+  return COACH_SESSIONS[profile.experience];
+}
+
 export function isTrainingDay(profile: Profile, iso: string): boolean {
   return profile.trainingDays.includes(parseDate(iso).getDay());
+}
+
+/**
+ * Days the user trained: a planned session they didn't report as skipped or rested (no check-in
+ * counts as done, as in the rotation), and any day they reported a done or partial workout.
+ */
+export function trainedDates(plans: DayPlan[], checkIns: CheckIn[]): Set<string> {
+  const reports = new Map(checkIns.map((checkIn) => [checkIn.date, checkIn.workout]));
+  const days = new Set<string>();
+  for (const plan of plans) {
+    const status = reports.get(plan.date);
+    if (!plan.workout.rest && status !== "skipped" && status !== "rest") days.add(plan.date);
+  }
+  for (const checkIn of checkIns) {
+    if (checkIn.workout === "done" || checkIn.workout === "partial") days.add(checkIn.date);
+  }
+  return days;
+}
+
+/**
+ * Whether the coach trains on `date`, from the days trained before it. It keeps any 7 days to
+ * `perWeek` sessions, rests after 1 to 3 days in a row (more sessions a week allow longer runs),
+ * and never rests more than two days running, so a skipped session moves to the next day.
+ */
+export function coachTrainsOn(perWeek: number, date: string, trained: Set<string>): boolean {
+  const before = (n: number) => trained.has(addDays(date, -n));
+  let inARow = 0;
+  while (inARow < 7 && before(inARow + 1)) inARow++;
+  const maxInARow = perWeek <= 3 ? 1 : perWeek === 4 ? 2 : perWeek === 5 ? 3 : 6;
+  if (inARow >= maxInARow) return false;
+  if (!before(1) && !before(2)) return true;
+  let lastSix = 0;
+  for (let n = 1; n <= 6; n++) if (before(n)) lastSix++;
+  return lastSix < perWeek;
 }
 
 export interface RecentSession {

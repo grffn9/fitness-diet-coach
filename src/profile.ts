@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   BUDGET_PERIODS,
   COACH_DECIDES,
@@ -8,9 +9,12 @@ import {
   EQUIPMENT,
   EXTERNAL_WORKOUT_INTENSITIES,
   GOALS,
+  MAIN_PLACE_ID,
+  MAIN_PLACE_LABEL,
   MAX_THERAPIES,
   SPLITS,
   THERAPY_KINDS,
+  TRAINING_DAYS_MODES,
   TRAINING_LOCATIONS,
   type CheckIn,
   type CoachDecides,
@@ -18,7 +22,11 @@ import {
   type Profile,
   type TherapyKind,
   type TherapyProgram,
+  type TrainingPlace,
 } from "./types.ts";
+
+/** Other places a profile can list besides its main one. */
+export const MAX_OTHER_PLACES = 6;
 
 export class ValidationError extends Error {
   readonly problems: string[];
@@ -107,6 +115,16 @@ export class Reader {
   }
 }
 
+/** True for a real calendar day written "YYYY-MM-DD". */
+export function isCalendarDate(value: string): boolean {
+  const day = new Date(`${value}T00:00:00Z`);
+  return (
+    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    Number.isFinite(day.getTime()) &&
+    day.toISOString().slice(0, 10) === value
+  );
+}
+
 /** How a program's type reads for the exercise agent. */
 export const THERAPY_NAMES: Record<TherapyKind, string> = {
   pt: "Physical therapy (PT)",
@@ -150,6 +168,9 @@ export function therapiesFromLegacy(otPt: unknown): TherapyProgram[] {
 export function withProfileDefaults(profile: Partial<Profile> & Pick<Profile, "age">): Profile {
   const { otPt, therapies, ...rest } = profile as typeof profile & { otPt?: unknown };
   return {
+    trainingDaysMode: "fixed",
+    placeName: "",
+    otherPlaces: [],
     trainingLocation: "gym",
     homeEquipment: "",
     gymEquipment: "",
@@ -231,8 +252,17 @@ export function parseProfile(input: unknown): Profile {
   const trainingDays = Array.isArray(rawDays)
     ? [...new Set(rawDays.map(Number))].filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
     : [];
-  if (trainingDays.length < 1) r.problems.push("Pick at least one training day");
+  const trainingDaysMode = r.choice(
+    "trainingDaysMode",
+    "Training days",
+    TRAINING_DAYS_MODES,
+    "fixed",
+  );
+  if (trainingDaysMode === "fixed" && trainingDays.length < 1) {
+    r.problems.push("Pick at least one training day");
+  }
   const planTime = r.text("planTime") || "20:00";
+  const placeName = r.text("placeName", 60);
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(planTime)) r.problems.push("Plan time must be HH:MM");
 
   const therapies = parseTherapies(input as Input, r.problems);
@@ -252,12 +282,15 @@ export function parseProfile(input: unknown): Profile {
       "intermediate",
       "advanced",
     ] as const),
+    trainingDaysMode,
     trainingDays: trainingDays.sort(),
     sessionMinutes: r.numberOrCoach("sessionMinutes", "Session length", 15, 180, 60),
+    placeName,
     trainingLocation: r.choice("trainingLocation", "Training location", TRAINING_LOCATIONS, "gym"),
     equipment: r.choice("equipment", "Equipment", EQUIPMENT),
     homeEquipment: r.text("homeEquipment", 2000),
     gymEquipment: r.text("gymEquipment", 2000),
+    otherPlaces: parseOtherPlaces((input as Input).otherPlaces, placeName, r.problems),
     preferredSplit: r.choice("preferredSplit", "Split", ["auto", ...SPLITS] as const, "auto"),
     activityLevel: r.choice(
       "activityLevel",
@@ -301,14 +334,7 @@ export function parseCheckIn(input: unknown): CheckIn {
   }
   const r = new Reader(input as Input);
   const date = r.text("date");
-  const day = new Date(`${date}T00:00:00Z`);
-  if (
-    !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
-    !Number.isFinite(day.getTime()) ||
-    day.toISOString().slice(0, 10) !== date
-  ) {
-    r.problems.push("Date must be a calendar day in YYYY-MM-DD format");
-  }
+  if (!isCalendarDate(date)) r.problems.push("Date must be a calendar day in YYYY-MM-DD format");
   const checkIn: CheckIn = { date };
   const weight = r.optionalNumber("weightKg", "Weight (kg)", 30, 350);
   if (weight !== null) checkIn.weightKg = weight;
@@ -346,6 +372,58 @@ export function parseCheckIn(input: unknown): CheckIn {
   }
   if (r.problems.length) throw new ValidationError(r.problems);
   return checkIn;
+}
+
+/**
+ * The profile's other places. Each needs a name no other place has, the main one included. A new
+ * place (no id, or one already used) gets a fresh id, so stays can point at it.
+ */
+function parseOtherPlaces(raw: unknown, mainName: string, problems: string[]): TrainingPlace[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    problems.push("Other locations must be a list");
+    return [];
+  }
+  if (raw.length > MAX_OTHER_PLACES) {
+    problems.push(`Add up to ${MAX_OTHER_PLACES} other locations`);
+  }
+  const ids = new Set([MAIN_PLACE_ID]);
+  const names = new Set([(mainName || MAIN_PLACE_LABEL).toLowerCase()]);
+  return raw.slice(0, MAX_OTHER_PLACES).flatMap((entry: unknown, index) => {
+    const label = `Location ${index + 2}`;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      problems.push(`${label} must be an object`);
+      return [];
+    }
+    const row = new Reader(entry as Input);
+    const name = row.text("name", 60);
+    if (!name) row.problems.push("needs a name");
+    else if (names.has(name.toLowerCase())) {
+      row.problems.push("needs a different name from your other locations");
+    }
+    names.add(name.toLowerCase());
+    const rawId = (entry as Input).id;
+    const id =
+      typeof rawId === "string" && /^[\w-]{1,64}$/.test(rawId) && !ids.has(rawId)
+        ? rawId
+        : randomUUID();
+    ids.add(id);
+    const place: TrainingPlace = {
+      id,
+      name,
+      trainingLocation: row.choice(
+        "trainingLocation",
+        "Training location",
+        TRAINING_LOCATIONS,
+        "home",
+      ),
+      equipment: row.choice("equipment", "Equipment", EQUIPMENT),
+      homeEquipment: row.text("homeEquipment", 2000),
+      gymEquipment: row.text("gymEquipment", 2000),
+    };
+    problems.push(...row.problems.map((problem) => `${name || label}: ${problem}`));
+    return [place];
+  });
 }
 
 function parseExternalWorkouts(raw: unknown, problems: string[]): ExternalWorkout[] {

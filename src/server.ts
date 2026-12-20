@@ -17,20 +17,14 @@ import {
   TripRequiredError,
 } from "./dining.ts";
 import { dailyTargets, mealDrinks, weightTrend } from "./nutrition.ts";
+import { parseStay, placeIdOn, placeList } from "./places.ts";
 import { planDue, Planner, targetDate, trainingForDay } from "./planner.ts";
 import { parseCheckIn, parseProfile, ValidationError } from "./profile.ts";
 import { buildShoppingList, DEFAULT_SHOPPING_DAYS, MAX_SHOPPING_DAYS } from "./shopping.ts";
 import type { Store } from "./store.ts";
 import { EQUIPMENT_LABELS, FOOD_SOURCE_INFO, MAX_TRIP_DAYS, parseTrip } from "./travel.ts";
 import { EQUIPMENT, FOOD_SOURCES, type CheckIn, type Profile, type PublicUser } from "./types.ts";
-import {
-  addDays,
-  chooseSplit,
-  isoDate,
-  isTrainingDay,
-  medicalFlags,
-  needsClearance,
-} from "./training.ts";
+import { addDays, chooseSplit, isoDate, medicalFlags, needsClearance } from "./training.ts";
 
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_DINING_BODY_BYTES = 8 * 1024 * 1024;
@@ -261,7 +255,7 @@ function targetsForTraining(
   return dailyTargets(profile, checkIns, {
     date,
     trainingDay: training.trainingDay,
-    deferredRecovery: isTrainingDay(profile, date) && training.recovery === "recovery",
+    deferredRecovery: training.scheduled && training.recovery === "recovery",
     pregnancy,
   });
 }
@@ -285,6 +279,7 @@ export function dashboardState(deps: DashboardDeps) {
   const tomorrowTraining = trainingForDay(profile, tomorrow, split, checkIns, plans);
   const pregnancy = flags.includes("pregnancy");
   const todayTargets = targetsForTraining(profile, today, checkIns, todayTraining, pregnancy);
+  const stays = store.stays.filter((stay) => stay.to >= today);
   const tomorrowTargets = targetsForTraining(
     profile,
     tomorrow,
@@ -307,6 +302,12 @@ export function dashboardState(deps: DashboardDeps) {
     targets: next === today ? todayTargets : tomorrowTargets,
     targetsByDate: { [today]: todayTargets, [tomorrow]: tomorrowTargets },
     trend: weightTrend(profile, checkIns),
+    places: placeList(profile),
+    stays,
+    placeByDate: {
+      [today]: placeIdOn(profile, stays, today),
+      [tomorrow]: placeIdOn(profile, stays, tomorrow),
+    },
     checkIns,
     history: plans.map((p) => ({
       date: p.date,
@@ -659,7 +660,17 @@ export function createServer(deps: ServerDeps): http.Server {
         }
         case "PUT /api/profile": {
           const { user, store, planner } = requireUserContext(req);
-          store.saveProfile(parseProfile(await readJson(req)));
+          const today = isoDate((deps.now ?? (() => new Date()))());
+          store.saveProfile(parseProfile(await readJson(req)), today);
+          const state = dashboardState({ store, planner, now: deps.now });
+          return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
+        }
+        case "PUT /api/place": {
+          const { user, store, planner } = requireUserContext(req);
+          const profile = store.profile;
+          if (!profile) throw new HttpError(409, "Fill in your profile first");
+          const today = isoDate((deps.now ?? (() => new Date()))());
+          store.setStay(parseStay(await readJson(req), profile, today), today);
           const state = dashboardState({ store, planner, now: deps.now });
           return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
         }

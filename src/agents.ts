@@ -18,6 +18,7 @@ import {
   FLAG_RULES,
   needsClearance,
   sessionLength,
+  sessionsPerWeek,
   workoutGuardrails,
   type EquipmentContext,
   type WorkoutGuardrails,
@@ -31,6 +32,7 @@ import type {
   Meal,
   MealLimits,
   MealPlan,
+  PlanPlace,
   Profile,
   Readiness,
   Split,
@@ -45,6 +47,16 @@ export interface Asker {
 }
 
 export type Progress = (message: string) => void;
+
+export const WEEKDAYS = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+];
 
 export type Check<T> = { value: T; problems: string[] } | { value: null; problems: string[] };
 
@@ -183,6 +195,8 @@ export interface ExerciseContext {
   history?: HistoryDay[];
   /** The active trip, when planning in Travel mode. */
   trip?: Trip;
+  /** The place the user trains at that day, when the profile has more than one. */
+  place?: PlanPlace;
 }
 
 /** The profile fields and history the exercise agent needs, as a prompt. */
@@ -234,6 +248,14 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
         goalNotes: profile.goalNotes,
         experience: profile.experience,
         trainingLocation: ctx.trip ? `travelling in ${ctx.trip.location}` : equip.location,
+        ...(ctx.place
+          ? {
+              trainingPlace: {
+                name: ctx.place.name,
+                rule: "The user trains at more than one place, each with its own equipment. Today they are here: use only the equipment listed for this place, even where recent sessions used other equipment.",
+              },
+            }
+          : {}),
         equipment: equip.tier,
         homeEquipment: profile.homeEquipment,
         gymEquipment: profile.gymEquipment,
@@ -249,7 +271,11 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
               sessionLength: `The user left workout time to the coach; ${session.minutes} minutes is the coach's pick for a ${profile.experience} lifter. Shorter is fine when the session needs less.`,
             }
           : {}),
-        trainingDaysPerWeek: profile.trainingDays.length,
+        trainingDaysPerWeek: sessionsPerWeek(profile, ctx.flags),
+        trainingDays:
+          profile.trainingDaysMode === "coach"
+            ? "chosen by the coach each day from recent sessions and recovery"
+            : profile.trainingDays.map((day) => WEEKDAYS[day]).join(", "),
       },
       medical: {
         conditions: profile.conditions,

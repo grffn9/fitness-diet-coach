@@ -1,4 +1,4 @@
-import { runDietAgent, runExerciseAgent } from "./agents.ts";
+import { runDietAgent, runExerciseAgent, WEEKDAYS } from "./agents.ts";
 import type { Asker, Progress } from "./agents.ts";
 import {
   dailyTargets,
@@ -7,6 +7,7 @@ import {
   mealLimits,
   weightTrend,
 } from "./nutrition.ts";
+import { atPlace, placeIdOn, planPlace } from "./places.ts";
 import { assessReadiness } from "./readiness.ts";
 import type { Store } from "./store.ts";
 import { planTravel, travelProfile } from "./travel.ts";
@@ -14,6 +15,7 @@ import {
   addDays,
   availableEquipment,
   chooseSplit,
+  coachTrainsOn,
   isoDate,
   isTrainingDay,
   medicalFlags,
@@ -22,11 +24,11 @@ import {
   parseDate,
   recoveryFlags,
   recoverySessionReason,
+  sessionsPerWeek,
+  trainedDates,
   workoutGuardrails,
 } from "./training.ts";
 import type { CheckIn, DayPlan, Profile, Split } from "./types.ts";
-
-const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 /** The date the next scheduled plan is for: tomorrow in evening mode, today in the morning. */
 export function targetDate(profile: Profile, now: Date): string {
@@ -57,14 +59,18 @@ export function trainingForDay(
 ) {
   const readiness = assessReadiness(date, checkIns);
   const reports = new Map(checkIns.map((checkIn) => [checkIn.date, checkIn]));
-  const recentSessions = plans
-    .filter((plan) => plan.date < date && !plan.workout.rest)
+  const earlier = plans.filter((plan) => plan.date < date);
+  const recentSessions = earlier
+    .filter((plan) => !plan.workout.rest)
     .map((plan) => ({
       date: plan.date,
       sessionType: plan.workout.sessionType,
       status: reports.get(plan.date)?.workout,
     }));
-  const scheduled = isTrainingDay(profile, date);
+  const scheduled =
+    profile.trainingDaysMode === "coach"
+      ? coachTrainsOn(sessionsPerWeek(profile), date, trainedDates(earlier, checkIns))
+      : isTrainingDay(profile, date);
   const nextSession = scheduled ? nextSessionType(split, recentSessions) : "rest";
   const reason = scheduled ? recoverySessionReason(nextSession, readiness) : null;
   const sessionType = reason ? "rest" : nextSession;
@@ -79,6 +85,8 @@ export function trainingForDay(
     : null;
   return {
     readiness,
+    /** The day was meant for training, before readiness could turn it into a recovery day. */
+    scheduled,
     sessionType,
     trainingDay: sessionType !== "rest",
     recovery,
@@ -139,7 +147,11 @@ export class Planner {
     // While a trip is active, plans use its equipment and food source. The home profile keeps
     // the split, and every medical, injury, OT/PT, allergy and diet rule; it is never saved over.
     const trip = this.store.activeTrip(isoDate(this.now()));
-    const profile = travelProfile(homeProfile, trip);
+    // Away from a trip, the place the user is at that day sets the equipment. A trip wins.
+    const placeId = trip ? null : placeIdOn(homeProfile, this.store.stays, date);
+    const place =
+      placeId && homeProfile.otherPlaces.length ? planPlace(homeProfile, placeId) : undefined;
+    const profile = travelProfile(placeId ? atPlace(homeProfile, placeId) : homeProfile, trip);
     const from = addDays(date, -profile.historyDays);
     const yesterday = addDays(date, -1);
     const checkIns = this.store.checkIns(from, date);
@@ -211,6 +223,7 @@ export class Planner {
           rotationNote,
           history,
           ...(trip ? { trip } : {}),
+          ...(place ? { place } : {}),
         },
         progress,
       ),
@@ -242,6 +255,7 @@ export class Planner {
       meals: diet.meals,
       models: { exercise: exercise.model, diet: diet.model },
       ...(trip ? { travel: planTravel(trip) } : {}),
+      ...(place ? { place } : {}),
     };
     this.store.savePlan(plan);
     return plan;
