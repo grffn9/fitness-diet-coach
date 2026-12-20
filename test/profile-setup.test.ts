@@ -128,6 +128,9 @@ class FakeElement {
   removeAttribute(key: string) {
     delete this.attrs[key];
   }
+  get children() {
+    return this.childNodes;
+  }
   append(child: FakeElement) {
     this.childNodes.push(child);
   }

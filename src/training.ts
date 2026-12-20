@@ -10,6 +10,7 @@ import type {
   TrainingLocation,
   WorkoutPlan,
 } from "./types.ts";
+import { activeTherapies, THERAPY_SHORT_NAMES } from "./profile.ts";
 
 const SPLIT_TABLE: Record<SplitId, Omit<Split, "why">> = {
   full_body: { id: "full_body", label: "Full body", rotation: ["full_body_a", "full_body_b"] },
@@ -98,14 +99,13 @@ export function medicalFlags(profile: Profile): string[] {
   for (const condition of profile.conditions) {
     flags.add(condition.endsWith("_diabetes") ? "diabetes" : condition);
   }
-  const otPtText = profile.otPt?.enrolled
-    ? [profile.otPt.condition, profile.otPt.clinicianRestrictions]
-    : [];
-  const text = [profile.injuries, profile.medications, profile.medicalNotes, ...otPtText].join(
+  const therapies = activeTherapies(profile);
+  const therapyText = therapies.flatMap((t) => [t.condition, t.clinicianRestrictions]);
+  const text = [profile.injuries, profile.medications, profile.medicalNotes, ...therapyText].join(
     "\n",
   );
   for (const [pattern, flag] of TEXT_FLAGS) if (pattern.test(text)) flags.add(flag);
-  if (profile.otPt?.enrolled) flags.add("ot_pt");
+  if (therapies.length) flags.add("ot_pt");
   if (profile.age >= 65) flags.add("older_adult");
   return [...flags].sort();
 }
@@ -320,6 +320,26 @@ export function availableEquipment(profile: Profile): EquipmentContext {
   return { location, tier, notes, disallowed };
 }
 
+/** The session length the coach picks when the user leaves workout time to it. */
+export const COACH_SESSION_MINUTES: Record<Profile["experience"], number> = {
+  beginner: 45,
+  intermediate: 60,
+  advanced: 75,
+};
+
+/**
+ * How long today's session may run: the user's own limit, or the coach's pick for their
+ * experience when they left it to the coach. `chosenBy` says which, for the prompt.
+ */
+export function sessionLength(profile: Pick<Profile, "sessionMinutes" | "experience">): {
+  minutes: number;
+  chosenBy: "user" | "coach";
+} {
+  return typeof profile.sessionMinutes === "number"
+    ? { minutes: profile.sessionMinutes, chosenBy: "user" }
+    : { minutes: COACH_SESSION_MINUTES[profile.experience] ?? 60, chosenBy: "coach" };
+}
+
 export interface RecentDay {
   date: string;
   plan?: DayPlan;
@@ -407,7 +427,8 @@ export function workoutGuardrails(
     recovery === "recovery" ? 4 : recovery === "reduced" ? Math.min(6, baseMaxRpe) : baseMaxRpe;
   const maxSetsPerExercise =
     recovery === "recovery" ? 2 : recovery || clearanceHold || deload ? 3 : 6;
-  const timeCapSets = Math.max(4, Math.floor(profile.sessionMinutes / 2));
+  const minutes = sessionLength(profile).minutes;
+  const timeCapSets = Math.max(4, Math.floor(minutes / 2));
   const volumeCap =
     recovery === "recovery" ? 6 : recovery === "reduced" ? 10 : deload ? 12 : timeCapSets;
   const maxTotalSets = Math.min(timeCapSets, volumeCap);
@@ -453,9 +474,7 @@ export function workoutGuardrails(
       } Follow clinician restrictions in all cases.`,
     );
   }
-  rules.push(
-    `Time bound: fit within ${profile.sessionMinutes} minutes (max ${maxTotalSets} total working sets).`,
-  );
+  rules.push(`Time bound: fit within ${minutes} minutes (max ${maxTotalSets} total working sets).`);
 
   return {
     clearanceHold,
@@ -585,15 +604,16 @@ export function checkWorkoutSafety(
   const equip = availableEquipment(profile);
 
   // 1. Time limits
-  if (plan.durationMinutes > profile.sessionMinutes) {
+  const minutes = sessionLength(profile).minutes;
+  if (plan.durationMinutes > minutes) {
     problems.push(
-      `durationMinutes (${plan.durationMinutes} min) exceeds available workout time (${profile.sessionMinutes} min)`,
+      `durationMinutes (${plan.durationMinutes} min) exceeds available workout time (${minutes} min)`,
     );
   }
   const totalSets = plan.exercises.reduce((sum, e) => sum + e.sets, 0);
   if ((ctx.trainingDay || ctx.recovery) && totalSets > guardrails.maxTotalSets) {
     problems.push(
-      `total working sets (${totalSets}) exceeds time/volume limit (${guardrails.maxTotalSets} sets for ${profile.sessionMinutes} min)`,
+      `total working sets (${totalSets}) exceeds time/volume limit (${guardrails.maxTotalSets} sets for ${minutes} min)`,
     );
   }
 
@@ -611,29 +631,28 @@ export function checkWorkoutSafety(
     }
   }
 
-  // 3. Active OT/PT recommended exercises
-  if (profile.otPt?.enrolled && profile.otPt.recommendedExercises.trim()) {
-    const fullWorkoutText = [
-      ...plan.warmup,
-      ...plan.exercises.map((e) => `${e.name} ${e.notes}`),
-      ...plan.cooldown,
-    ].join("\n");
-    const items = profile.otPt.recommendedExercises
+  // 3. Recommended exercises from every active PT and OT program
+  const therapies = activeTherapies(profile);
+  const fullWorkoutText = [
+    ...plan.warmup,
+    ...plan.exercises.map((e) => `${e.name} ${e.notes}`),
+    ...plan.cooldown,
+  ].join("\n");
+  for (const therapy of therapies) {
+    const items = therapy.recommendedExercises
       .split(/[,;\n]+|\band\b/i)
       .map((s) => s.trim())
       .filter((s) => keywords(s).length > 0);
     for (const item of items) {
       if (!matchesKeywords(fullWorkoutText, keywords(item))) {
-        problems.push(`missing active OT/PT exercise/routine: "${item}"`);
+        const kind = THERAPY_SHORT_NAMES[therapy.kind];
+        problems.push(`missing active ${kind} exercise/routine: "${item}"`);
       }
     }
   }
 
   // 4. Clinician & injury restrictions
-  const restrictionSources = [
-    profile.otPt?.enrolled ? profile.otPt.clinicianRestrictions : "",
-    profile.injuries,
-  ]
+  const restrictionSources = [...therapies.map((t) => t.clinicianRestrictions), profile.injuries]
     .filter(Boolean)
     .join("\n");
   const restrictionPhrases: string[] = [];

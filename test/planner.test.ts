@@ -126,18 +126,33 @@ test("evening mode plans tomorrow after plan time; morning mode plans today", ()
   assert.equal(planDue(morning, store, new Date(2026, 10, 30, 7, 0)), "2026-11-30");
 });
 
-test("exercise agent receives OT/PT, equipment, time, and guardrails and retries violations", async () => {
+test("exercise agent receives every active PT and OT program, equipment, time, and guardrails and retries violations", async () => {
   const { store, targets } = setup({
     trainingLocation: "home",
     equipment: "dumbbells",
     homeEquipment: "adjustable dumbbells, resistance band",
     sessionMinutes: 35,
-    otPt: {
-      enrolled: true,
-      condition: "shoulder rehab",
-      recommendedExercises: "band external rotations",
-      clinicianRestrictions: "No overhead pressing",
-    },
+    therapies: [
+      {
+        kind: "pt",
+        condition: "shoulder rehab",
+        recommendedExercises: "band external rotations",
+        clinicianRestrictions: "No overhead pressing",
+      },
+      {
+        kind: "ot",
+        condition: "thumb sprain",
+        recommendedExercises: "putty pinches",
+        clinicianRestrictions: "",
+      },
+      {
+        kind: "ot",
+        active: false,
+        condition: "old elbow strain",
+        recommendedExercises: "wrist curls",
+        clinicianRestrictions: "",
+      },
+    ],
   });
   const { asker, calls } = scriptedAsker((agent, attempt) => {
     if (agent === "diet") return meals(targets.calories, targets.proteinG);
@@ -159,7 +174,7 @@ test("exercise agent receives OT/PT, equipment, time, and guardrails and retries
       : {
           ...WORKOUT,
           durationMinutes: 30,
-          warmup: ["5 min brisk walk", "Band external rotations"],
+          warmup: ["5 min brisk walk", "Band external rotations", "Putty pinches"],
           exercises: [
             {
               name: "Dumbbell floor press",
@@ -179,9 +194,26 @@ test("exercise agent receives OT/PT, equipment, time, and guardrails and retries
   const prompt = JSON.parse(exerciseCalls[0]?.messages[0]?.content ?? "");
   assert.equal(prompt.athlete.trainingLocation, "home");
   assert.equal(prompt.athlete.sessionMinutes, 35);
-  assert.equal(prompt.medical.otPt.enrolled, true);
+  // Only the programs the person attends now reach the model, each named by its type.
+  assert.deepEqual(prompt.medical.therapies, [
+    {
+      type: "Physical therapy (PT)",
+      condition: "shoulder rehab",
+      recommendedExercises: "band external rotations",
+      clinicianRestrictions: "No overhead pressing",
+    },
+    {
+      type: "Occupational therapy (OT)",
+      condition: "thumb sprain",
+      recommendedExercises: "putty pinches",
+      clinicianRestrictions: "",
+    },
+  ]);
+  assert.equal(JSON.stringify(prompt).includes("wrist curls"), false);
   assert.ok(prompt.guardrails.rules.length >= 1);
-  assert.match(exerciseCalls[1]?.messages.at(-1)?.content ?? "", /missing active OT\/PT/);
+  const retry = exerciseCalls[1]?.messages.at(-1)?.content ?? "";
+  assert.match(retry, /missing active PT exercise\/routine: "band external rotations"/);
+  assert.match(retry, /missing active OT exercise\/routine: "putty pinches"/);
   assert.deepEqual(plan.workout.cautions, []);
   assert.equal(plan.workout.exercises[0]?.name, "Dumbbell floor press");
 });

@@ -316,3 +316,74 @@ test("checkWorkoutSafety allows plural equipment notes, dosage OT/PT notes, and 
   assert.ok(restrictedInWarmupCooldown.some((m) => m.includes("clinician/injury restriction")));
   assert.ok(restrictedInWarmupCooldown.some((m) => m.includes("knee restriction")));
 });
+
+test("every active PT and OT program shapes the workout, and past programs do not", () => {
+  const p = profile({
+    trainingLocation: "gym",
+    equipment: "full_gym",
+    sessionMinutes: 60,
+    therapies: [
+      {
+        kind: "pt",
+        condition: "Left knee patellar tendinopathy",
+        recommendedExercises: "Spanish squats",
+        clinicianRestrictions: "No box jumps",
+      },
+      {
+        kind: "ot",
+        condition: "Right wrist fracture recovery",
+        recommendedExercises: "Putty grip squeezes",
+        clinicianRestrictions: "Avoid farmer carries",
+      },
+      {
+        kind: "pt",
+        active: false,
+        condition: "Old ankle sprain",
+        recommendedExercises: "Calf raises",
+        clinicianRestrictions: "No running",
+      },
+    ],
+  });
+  const flags = medicalFlags(p);
+  assert.ok(flags.includes("ot_pt"));
+  assert.ok(flags.includes("knee"));
+  assert.ok(flags.includes("elbow_wrist"));
+  assert.equal(flags.includes("ankle"), false);
+
+  const ctx = { trainingDay: true, flags, recent: [] };
+  const lift = { sets: 3, reps: "8", rest: "90s", intensity: "RPE 7", notes: "" };
+  const bad = checkWorkoutSafety(
+    p,
+    {
+      ...WORKOUT,
+      durationMinutes: 50,
+      warmup: ["Treadmill running"],
+      exercises: [
+        { ...lift, name: "Box jumps" },
+        { ...lift, name: "Farmer carries" },
+      ],
+    },
+    ctx,
+  );
+  assert.ok(bad.includes('missing active PT exercise/routine: "Spanish squats"'), bad.join("\n"));
+  assert.ok(bad.includes('missing active OT exercise/routine: "Putty grip squeezes"'));
+  assert.ok(bad.some((m) => m.includes('("box jumps")')));
+  assert.ok(bad.some((m) => m.includes('("farmer carries")')));
+  // The past ankle program asks for nothing and forbids nothing.
+  assert.equal(
+    bad.some((m) => /calf raises|running/i.test(m)),
+    false,
+  );
+
+  const good = checkWorkoutSafety(
+    p,
+    {
+      ...WORKOUT,
+      durationMinutes: 50,
+      warmup: ["Spanish squats", "Putty grip squeezes"],
+      exercises: [{ ...lift, name: "Seated leg curl" }],
+    },
+    ctx,
+  );
+  assert.deepEqual(good, []);
+});

@@ -110,12 +110,14 @@ test("travelProfile swaps equipment and cooking time but keeps every medical and
     allergies: "peanuts",
     injuries: "avoid overhead press",
     constraints: ["gluten_free"],
-    otPt: {
-      enrolled: true,
-      condition: "shoulder rehab",
-      recommendedExercises: "band pull-aparts",
-      clinicianRestrictions: "no overhead press",
-    },
+    therapies: [
+      {
+        kind: "pt",
+        condition: "shoulder rehab",
+        recommendedExercises: "band pull-aparts",
+        clinicianRestrictions: "no overhead press",
+      },
+    ],
   });
   const before = structuredClone(home);
   const away = travelProfile(home, trip());
@@ -127,7 +129,7 @@ test("travelProfile swaps equipment and cooking time but keeps every medical and
   assert.equal(away.allergies, "peanuts");
   assert.equal(away.injuries, "avoid overhead press");
   assert.deepEqual(away.constraints, ["gluten_free"]);
-  assert.deepEqual(away.otPt, home.otPt);
+  assert.deepEqual(away.therapies, home.therapies);
   // The home profile is a separate object and is left exactly as it was.
   assert.deepEqual(home, before);
   assert.equal(travelProfile(home, null), home);
@@ -214,12 +216,14 @@ test("plans during a trip use travel equipment and food source and keep medical 
     equipment: "full_gym",
     allergies: "peanuts",
     injuries: "avoid overhead press",
-    otPt: {
-      enrolled: true,
-      condition: "shoulder rehab",
-      recommendedExercises: "band pull-aparts",
-      clinicianRestrictions: "",
-    },
+    therapies: [
+      {
+        kind: "pt",
+        condition: "shoulder rehab",
+        recommendedExercises: "band pull-aparts",
+        clinicianRestrictions: "",
+      },
+    ],
   });
   store.saveProfile(home);
   store.startTrip(trip(), TODAY);
@@ -270,7 +274,7 @@ test("plans during a trip use travel equipment and food source and keep medical 
   assert.match(exercise.athlete.trainingLocation, /Tokyo/);
   assert.ok(exercise.athlete.availableEquipment.unavailable.includes("barbell"));
   assert.equal(exercise.medical.injuries, "avoid overhead press");
-  assert.equal(exercise.medical.otPt.recommendedExercises, "band pull-aparts");
+  assert.equal(exercise.medical.therapies[0].recommendedExercises, "band pull-aparts");
   // The retry lists the equipment, injury and OT/PT problems from the first answer.
   const exerciseRetry = calls.filter((c) => c.agent === "exercise")[1];
   const problems = exerciseRetry?.messages.at(-1)?.content ?? "";
