@@ -7,7 +7,6 @@ import {
   DIET_INSTRUCTIONS,
   dietPromptFields,
   WEEKDAYS,
-  type Asker,
   type Check,
   type Progress,
 } from "./agents.ts";
@@ -22,7 +21,7 @@ import {
   minutesOfDay,
   weightTrend,
 } from "./nutrition.ts";
-import { dayProfile } from "./planner.ts";
+import { dayProfile, type Planner } from "./planner.ts";
 import type { Store } from "./store.ts";
 import { addDays, isoDate, medicalFlags, parseDate } from "./training.ts";
 import type {
@@ -375,8 +374,12 @@ interface Pending {
   groceryList: string[];
 }
 
-/** Each person's rebalance waiting for an answer. In memory only: nothing is saved until accepted. */
-const PENDING = new WeakMap<Store, Pending>();
+/**
+ * Each person's rebalance waiting for an answer, held by their planner, which the server keeps
+ * for them across requests (a signed-in person's store is read afresh from disk each time). In
+ * memory only: nothing is saved until it's accepted.
+ */
+const PENDING = new WeakMap<Planner, Pending>();
 
 function fingerprint(store: Store, date: string): string {
   const plan = store.plan(date);
@@ -392,7 +395,7 @@ function fingerprint(store: Store, date: string): string {
  * the rebalanced meals and accepts or discards them.
  */
 export async function proposeRebalance(
-  asker: Asker,
+  planner: Planner,
   store: Store,
   now: Date,
   options: { progress?: Progress } = {},
@@ -401,7 +404,7 @@ export async function proposeRebalance(
   const day = rebalanceDay(store, now);
   const history = store.history(day.date, MEAL_COOLDOWN_DAYS);
   const { value, problems, model } = await askChecked(
-    asker,
+    planner.asker,
     rebalancePrompt(day, store),
     { instructions: REBALANCE_INSTRUCTIONS, task: "diet-rebalance" },
     (raw) => checkRebalance(raw, day, history),
@@ -428,7 +431,7 @@ export async function proposeRebalance(
     warnings: checkMeals(day.profile, value.meals),
     issues: problems.filter((p) => !MACRO_MISS.test(p) && !RULE_BREAK.test(p)),
   };
-  PENDING.set(store, {
+  PENDING.set(planner, {
     proposal,
     fingerprint: fingerprint(store, day.date),
     open: day.open,
@@ -438,9 +441,9 @@ export async function proposeRebalance(
 }
 
 /** Drops a rebalance the person doesn't want. True when there was one to drop. */
-export function discardRebalance(store: Store, id: string): boolean {
-  if (PENDING.get(store)?.proposal.id !== id) return false;
-  PENDING.delete(store);
+export function discardRebalance(planner: Planner, id: string): boolean {
+  if (PENDING.get(planner)?.proposal.id !== id) return false;
+  PENDING.delete(planner);
   return true;
 }
 
@@ -457,8 +460,8 @@ const limitsOf = (g: MealLimits): MealLimits => ({
  * Saves an accepted rebalance: the rebalanced meals take the place of the meals still to come.
  * The logged and eaten meals and the day's targets stay as they were.
  */
-export function acceptRebalance(store: Store, id: string, now: Date): DayPlan {
-  const pending = PENDING.get(store);
+export function acceptRebalance(planner: Planner, store: Store, id: string, now: Date): DayPlan {
+  const pending = PENDING.get(planner);
   if (!pending || pending.proposal.id !== id) {
     throw new RebalanceError("Those rebalanced meals are no longer available. Rebalance again.");
   }
@@ -471,7 +474,7 @@ export function acceptRebalance(store: Store, id: string, now: Date): DayPlan {
     proposal.date !== isoDate(now) ||
     fingerprint(store, proposal.date) !== pending.fingerprint
   ) {
-    PENDING.delete(store);
+    PENDING.delete(planner);
     throw new RebalanceError(
       "Today has changed since these meals were rebalanced: a meal was logged or removed, the plan was rebuilt, or the day is over. Rebalance again.",
     );
@@ -502,7 +505,7 @@ export function acceptRebalance(store: Store, id: string, now: Date): DayPlan {
     },
   };
   store.savePlan(saved);
-  PENDING.delete(store);
+  PENDING.delete(planner);
   return saved;
 }
 

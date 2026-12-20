@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { test } from "node:test";
 import type { RunEvent } from "model-backends";
 import type { Asker } from "../src/agents.ts";
 import { ROOT, type AskOptions } from "../src/app.ts";
+import { AuthStore } from "../src/auth.ts";
 import { Planner } from "../src/planner.ts";
-import { rebalanceDay } from "../src/rebalance.ts";
 import { createServer, type ServerDeps } from "../src/server.ts";
 import { Store } from "../src/store.ts";
 import type { DayPlan, RebalanceProposal } from "../src/types.ts";
@@ -16,12 +18,14 @@ import { planFor, TODAY } from "./meal-fixtures.ts";
 /** 13:00 local time on TODAY: breakfast is past, dinner is still to come. */
 const NOW = new Date(2026, 11, 20, 13, 0);
 
-/** Answers a rebalance with a dinner that hits what's left of today, and records each task. */
-function rebalanceAsker(store: Store) {
+/** Answers a rebalance with a dinner that hits the prompt's aim exactly, and records each task. */
+function rebalanceAsker() {
   const tasks: string[] = [];
   const asker: Asker = {
-    async *ask(_prompt, opts: AskOptions = {}): AsyncGenerator<RunEvent> {
+    async *ask(prompt, opts: AskOptions = {}): AsyncGenerator<RunEvent> {
       tasks.push(opts.task ?? "");
+      const first = typeof prompt === "string" ? prompt : String(prompt[0]?.content);
+      const aim = (JSON.parse(first) as { targets?: Record<string, number> }).targets;
       const value =
         opts.task === "diet-rebalance"
           ? {
@@ -37,7 +41,7 @@ function rebalanceAsker(store: Store) {
                   estimatedCost: 3,
                   drink: "Water",
                   alcoholDrinks: 0,
-                  ...rebalanceDay(store, NOW).aim,
+                  ...aim,
                 },
               ],
               rationale: "A lighter dinner after the pizza.",
@@ -68,10 +72,13 @@ async function serve(deps: Omit<ServerDeps, "publicDir" | "app">) {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const call = async (method: string, url: string, body?: unknown) => {
+  const call = async (method: string, url: string, body?: unknown, token?: string) => {
     const res = await fetch(base + url, {
       method,
-      headers: { "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
@@ -96,7 +103,7 @@ test("after a logged meal the day offers a rebalance, previews it, and saves it 
   store.saveProfile(profile());
   const plan = planFor(TODAY);
   store.savePlan(plan);
-  const { asker, tasks } = rebalanceAsker(store);
+  const { asker, tasks } = rebalanceAsker();
   const { call, close } = await serve({ store, planner: new Planner(asker, store, () => NOW) });
   try {
     assert.equal((await call("GET", "/api/state")).body.rebalance, null, "nothing logged yet");
@@ -140,7 +147,7 @@ test("a rebalance can be discarded, leaving the plan as it was", async () => {
   store.saveProfile(profile());
   const plan = planFor(TODAY);
   store.savePlan(plan);
-  const { asker } = rebalanceAsker(store);
+  const { asker } = rebalanceAsker();
   const { call, close } = await serve({ store, planner: new Planner(asker, store, () => NOW) });
   try {
     await call("POST", "/api/meal-log", pizza);
@@ -155,5 +162,48 @@ test("a rebalance can be discarded, leaving the plan as it was", async () => {
     assert.deepEqual(store.plan(TODAY), plan);
   } finally {
     await close();
+  }
+});
+
+test("signed-in people on a data folder can accept their own rebalance, and only their own", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "coach-rebalance-test-"));
+  const auth = new AuthStore(dir);
+  const { asker } = rebalanceAsker();
+  const { call, close } = await serve({ auth, asker, host: "127.0.0.1" });
+  try {
+    const tokens: string[] = [];
+    for (const username of ["alex", "blair"]) {
+      const reg = await call("POST", "/api/auth/register", {
+        username,
+        password: `${username}-password-123`,
+      });
+      tokens.push(reg.body.token as string);
+      await call("PUT", "/api/profile", profile(), reg.body.token as string);
+      auth.storeFor((reg.body.user as { id: string }).id).savePlan(planFor(TODAY));
+      await call("POST", "/api/meal-log", pizza, reg.body.token as string);
+    }
+    const [alex, blair] = tokens as [string, string];
+    const preview = await call("POST", "/api/meals/rebalance", undefined, alex);
+    assert.equal(preview.status, 200);
+    const { id } = preview.body as unknown as RebalanceProposal;
+    assert.equal(
+      (await call("POST", "/api/meals/rebalance/accept", { id }, blair)).status,
+      409,
+      "one person can't accept another's rebalance",
+    );
+    // Each request reads the person's data afresh from disk; the preview must still be there.
+    const accepted = await call("POST", "/api/meals/rebalance/accept", { id }, alex);
+    assert.equal(accepted.status, 200, String(accepted.body.error));
+    const plans = accepted.body.plans as Record<string, DayPlan>;
+    assert.equal(plans[TODAY]!.meals.meals[2]!.title, "Turkey lettuce cups");
+    const theirs = (await call("GET", "/api/state", undefined, blair)).body;
+    assert.equal(
+      (theirs.plans as Record<string, DayPlan>)[TODAY]!.meals.meals[2]!.title,
+      "Dinner bowl",
+    );
+    assert.equal((await call("POST", "/api/meals/rebalance")).status, 401);
+  } finally {
+    await close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

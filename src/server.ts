@@ -897,7 +897,7 @@ export function createServer(deps: ServerDeps): http.Server {
           if (planner.isPlanning(isoDate(now))) {
             throw new HttpError(409, "Today's plan is still being written. Try again in a moment.");
           }
-          const proposal = await proposeRebalance(planner.asker, store, now, {
+          const proposal = await proposeRebalance(planner, store, now, {
             progress: (m) => log(m),
           });
           return sendJson(res, 200, proposal, cors);
@@ -906,13 +906,13 @@ export function createServer(deps: ServerDeps): http.Server {
           const { user, store, planner } = requireUserContext(req);
           const body = (await readJson(req)) as { id?: unknown };
           const id = typeof body?.id === "string" ? body.id : "";
-          acceptRebalance(store, id, (deps.now ?? (() => new Date()))());
+          acceptRebalance(planner, store, id, (deps.now ?? (() => new Date()))());
           const state = dashboardState({ store, planner, now: deps.now });
           return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
         }
         case "DELETE /api/meals/rebalance": {
-          const { store } = requireUserContext(req);
-          const discarded = discardRebalance(store, url.searchParams.get("id") ?? "");
+          const { planner } = requireUserContext(req);
+          const discarded = discardRebalance(planner, url.searchParams.get("id") ?? "");
           return sendJson(res, 200, { discarded }, cors);
         }
         case "GET /api/models": {

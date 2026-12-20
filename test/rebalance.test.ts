@@ -10,6 +10,7 @@ import {
   RebalanceError,
   rebalanceOffer,
 } from "../src/rebalance.ts";
+import { Planner } from "../src/planner.ts";
 import { Store } from "../src/store.ts";
 import { dayIntake } from "../src/intake.ts";
 import type { DayPlan, Meal } from "../src/types.ts";
@@ -182,8 +183,9 @@ test("the diet agent replans only the meals to come, with every rule and what's 
     meals: [answer],
     rationale: "A light, high-protein dinner after a big lunch.",
   }));
+  const planner = new Planner(asker, store);
   const before = JSON.stringify(store.plan(TODAY));
-  const proposal = await proposeRebalance(asker, store, AFTER_LUNCH);
+  const proposal = await proposeRebalance(planner, store, AFTER_LUNCH);
 
   assert.equal(JSON.stringify(store.plan(TODAY)), before, "nothing changes until it's accepted");
   assert.equal(calls.length, 1);
@@ -251,7 +253,8 @@ test("a replanned meal that breaks a rule, comes too early or is too small is se
         }
       : { meals: [fixed], rationale: "A sensible minimum dinner." },
   );
-  const proposal = await proposeRebalance(asker, store, AFTER_LUNCH);
+  const planner = new Planner(asker, store);
+  const proposal = await proposeRebalance(planner, store, AFTER_LUNCH);
   assert.equal(calls.length, 2, "the first answer was sent back");
   const fix = String(calls[1]!.messages.at(-1)?.content);
   assert.match(fix, /peanut/i);
@@ -279,10 +282,14 @@ test("accepting swaps in the rebalanced meals and keeps the targets, the logged 
     groceryList: ["salmon", "green beans"],
     rationale: "Light dinner.",
   }));
-  const proposal = await proposeRebalance(asker, store, AFTER_LUNCH);
-  assert.throws(() => acceptRebalance(store, "someone-else", AFTER_LUNCH), /no longer available/);
+  const planner = new Planner(asker, store);
+  const proposal = await proposeRebalance(planner, store, AFTER_LUNCH);
+  assert.throws(
+    () => acceptRebalance(planner, store, "someone-else", AFTER_LUNCH),
+    /no longer available/,
+  );
 
-  const saved = acceptRebalance(store, proposal.id, AFTER_LUNCH);
+  const saved = acceptRebalance(planner, store, proposal.id, AFTER_LUNCH);
   assert.deepEqual(saved, store.plan(TODAY));
   assert.deepEqual(
     saved.meals.meals.map((m) => m.title),
@@ -301,27 +308,34 @@ test("accepting swaps in the rebalanced meals and keeps the targets, the logged 
   assert.equal(intake.planned[1]!.replacedBy, pizza.id, "the pizza still replaces the lunch");
   assert.equal(intake.totals.calories, 700 + 1100 + 300);
   assert.equal(rebalanceOffer(store, AFTER_LUNCH), null, "no offer again for the same logs");
-  assert.throws(() => acceptRebalance(store, proposal.id, AFTER_LUNCH), /no longer available/);
+  assert.throws(
+    () => acceptRebalance(planner, store, proposal.id, AFTER_LUNCH),
+    /no longer available/,
+  );
 });
 
 test("a rebalance is refused once the day has changed, and can be discarded", async () => {
   const store = storeWith(planFor(TODAY));
   store.saveMealLog(logged({ replaces: { slot: "Lunch", title: "Lunch bowl" } }));
   const { asker } = estimateAsker(() => ({ meals: [dinner()], rationale: "Dinner." }));
+  const planner = new Planner(asker, store);
 
-  const first = await proposeRebalance(asker, store, AFTER_LUNCH);
+  const first = await proposeRebalance(planner, store, AFTER_LUNCH);
   store.saveMealLog(logged({ title: "Cookie", calories: 200, proteinG: 2, carbsG: 30, fatG: 9 }));
-  assert.throws(() => acceptRebalance(store, first.id, AFTER_LUNCH), /changed/);
+  assert.throws(() => acceptRebalance(planner, store, first.id, AFTER_LUNCH), /changed/);
 
-  const second = await proposeRebalance(asker, store, AFTER_LUNCH);
+  const second = await proposeRebalance(planner, store, AFTER_LUNCH);
   const before = JSON.stringify(store.plan(TODAY));
-  assert.equal(discardRebalance(store, second.id), true);
-  assert.equal(discardRebalance(store, second.id), false);
-  assert.throws(() => acceptRebalance(store, second.id, AFTER_LUNCH), /no longer available/);
+  assert.equal(discardRebalance(planner, second.id), true);
+  assert.equal(discardRebalance(planner, second.id), false);
+  assert.throws(
+    () => acceptRebalance(planner, store, second.id, AFTER_LUNCH),
+    /no longer available/,
+  );
   assert.equal(JSON.stringify(store.plan(TODAY)), before, "discarding changes nothing");
 
   // A rebalance from yesterday can't be accepted today.
-  const third = await proposeRebalance(asker, store, AFTER_LUNCH);
+  const third = await proposeRebalance(planner, store, AFTER_LUNCH);
   const tomorrow = new Date(2026, 11, 21, 9, 0);
-  assert.throws(() => acceptRebalance(store, third.id, tomorrow), /changed|no longer/);
+  assert.throws(() => acceptRebalance(planner, store, third.id, tomorrow), /changed|no longer/);
 });
