@@ -28,6 +28,14 @@ export interface CoachData {
   pastTrips: Trip[];
   /** Saved Going Out to Eat recommendations, oldest first. */
   diningRecords: DiningRecord[];
+  /** First-run setup saved page by page, until the last page makes it the profile. */
+  profileDraft: ProfileDraft | null;
+}
+
+/** A profile that passed validation during setup, and the page to resume on. */
+export interface ProfileDraft {
+  profile: Profile;
+  step: number;
 }
 
 export const emptyCoachData = (): CoachData => ({
@@ -39,6 +47,7 @@ export const emptyCoachData = (): CoachData => ({
   trip: null,
   pastTrips: [],
   diningRecords: [],
+  profileDraft: null,
 });
 
 /**
@@ -73,6 +82,17 @@ export class Store {
   saveProfile(profile: Profile): void {
     this.update((data) => {
       data.profile = profile;
+      data.profileDraft = null;
+    });
+  }
+
+  get profileDraft(): ProfileDraft | null {
+    return this.data.profileDraft;
+  }
+
+  saveProfileDraft(draft: ProfileDraft): void {
+    this.update((data) => {
+      data.profileDraft = draft;
     });
   }
 
@@ -246,6 +266,9 @@ export function loadCoachData(file: string): CoachData {
     trip: raw.trip ?? null,
     pastTrips: raw.pastTrips ?? [],
     diningRecords: raw.diningRecords ?? [],
+    profileDraft: raw.profileDraft
+      ? { ...raw.profileDraft, profile: withProfileDefaults(raw.profileDraft.profile) }
+      : null,
     version: 1,
   }));
 }
