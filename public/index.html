@@ -835,10 +835,14 @@
                     >From
                     <input name="stayFrom" type="date" required />
                   </label>
-                  <label
-                    >Until
-                    <input name="stayTo" type="date" required />
-                  </label>
+                  <div class="coach-choice">
+                    <label for="stayTo">Until</label>
+                    <label class="check">
+                      <input type="checkbox" name="stayOpen" />
+                      Until I change it
+                    </label>
+                    <input id="stayTo" name="stayTo" type="date" required />
+                  </div>
                 </div>
                 <p id="stay-msg" class="muted small" role="status"></p>
                 <div class="actions">

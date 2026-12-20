@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import vm from "node:vm";
 import { ROOT } from "../src/app.ts";
 import { AuthStore } from "../src/auth.ts";
 import { formatPlan } from "../src/main.ts";
@@ -495,7 +496,14 @@ test("the place API needs a session, checks the range and keeps each user's plac
 test("the page has location controls built without innerHTML or style attributes", () => {
   const html = readFileSync(path.join(ROOT, "public", "index.html"), "utf8");
   const js = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
-  for (const name of ["placeName", "trainingDaysMode", "stayPlace", "stayFrom", "stayTo"]) {
+  for (const name of [
+    "placeName",
+    "trainingDaysMode",
+    "stayPlace",
+    "stayFrom",
+    "stayTo",
+    "stayOpen",
+  ]) {
     assert.ok(html.includes(`name="${name}"`), `index.html missing ${name}`);
   }
   for (const id of [
@@ -516,4 +524,37 @@ test("the page has location controls built without innerHTML or style attributes
   assert.match(js, /"\/api\/place"/);
   assert.doesNotMatch(js, /innerHTML/);
   assert.equal(/\sstyle=/.test(html), false);
+});
+
+test("the Locations card shows an open range as From a date and saves it with no end", () => {
+  const js = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
+  const between = (start: string, end: string) => js.slice(js.indexOf(start), js.indexOf(end));
+  const context = vm.createContext({});
+  vm.runInContext(
+    [
+      between("const shortDate =", "/** Days from one"),
+      between("const dateRange =", "const placeNamed ="),
+      "globalThis.f = { dateRange, stayInWords, stayBody };",
+    ].join("\n"),
+    context,
+  );
+  const f = (context as { f: Record<string, (...args: unknown[]) => unknown> }).f;
+  const jan12 = new Date("2027-01-12T12:00:00").toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+  });
+  assert.equal(f.dateRange!("2027-01-12", undefined), `From ${jan12}`);
+  assert.equal(f.dateRange!("2027-01-12", "2027-01-12"), jan12);
+  assert.match(String(f.stayInWords!("2027-01-12", undefined)), /^from .+ until you change it$/);
+  assert.deepEqual(
+    { ...(f.stayBody!("parents", "2027-01-12", "") as object) },
+    { placeId: "parents", from: "2027-01-12", open: true },
+  );
+  assert.deepEqual(
+    { ...(f.stayBody!("parents", "2027-01-12", "2027-01-20") as object) },
+    { placeId: "parents", from: "2027-01-12", to: "2027-01-20" },
+  );
+  // Ticking "Until I change it" turns the Until date off.
+  assert.match(js, /f\.stayTo\.disabled = f\.stayOpen\.checked/);
+  assert.match(js, /stayOpen\.addEventListener\("change", syncStayOpen\)/);
 });
