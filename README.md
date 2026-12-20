@@ -135,7 +135,7 @@ Who gets which AI:
 - **No keys there:** they get the server's AI if `AI_ALLOWED_EMAILS` lists them. Otherwise they're told to connect one.
 - **The service can't be reached:** the coach uses a copy up to 10 minutes old, then says the profile can't be reached, even to someone on the list. The nightly run tries again every minute.
 
-The coach can use a key for any provider in `config/connections.yaml` that takes one. Of those a profile can hold, that's Anthropic and Google Gemini in the shipped file. Each person's calls are counted in their own `users/<id>/usage.db`. The caps in `config/connections.yaml` protect your budget, so they don't apply to people's own keys; they can set a limit with their provider.
+The coach can use a key for any provider in `config/connections.yaml` that takes one. Of those a profile can hold, that's Anthropic, OpenRouter, OpenAI and Google Gemini in the shipped file. A key a person brings is tried in the order of their profile; the server's own `OPENAI_API_KEY` and `OPENROUTER_API_KEY` come after every other account, so a host that already has an Anthropic or Gemini key keeps using that first. Each person's calls are counted in their own `users/<id>/usage.db`. The caps in `config/connections.yaml` protect your budget, so they don't apply to people's own keys; they can set a limit with their provider.
 
 Keys are kept in memory only and asked for again after a minute. `npm run plan` follows the same rules as the server.
 
