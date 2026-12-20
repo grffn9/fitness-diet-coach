@@ -648,6 +648,72 @@ details summary:hover {
 
 /* ---------- Profile ---------- */
 
+/* One section per page: where you are, how far along, and the sections you can open. */
+.profile-steps {
+  margin-top: var(--space-8);
+}
+.profile-steps .eyebrow {
+  margin-bottom: var(--space-2);
+}
+.progress {
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--radius);
+  background: var(--line);
+}
+.progress > span {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: var(--ink);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .progress > span {
+    transition: width var(--quick);
+  }
+}
+#profile-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+#profile-steps button {
+  padding: 0 var(--space-1);
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--ink);
+  font-weight: 500;
+}
+#profile-steps button:hover {
+  border-bottom-color: var(--line);
+  color: var(--pen);
+}
+#profile-steps button[aria-current="step"] {
+  border-bottom-color: var(--pen);
+  color: var(--pen);
+  font-weight: 700;
+}
+#profile-steps button:disabled {
+  border-bottom-color: transparent;
+  color: var(--muted);
+  cursor: not-allowed;
+}
+#profile-form > fieldset {
+  margin-top: var(--space-8);
+}
+#profile-form > .actions {
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+#profile-back {
+  margin-right: auto;
+}
+
 #profile-form > .actions {
   margin-top: var(--space-8);
   padding-top: var(--space-4);
@@ -1214,6 +1280,9 @@ ol.recipe-steps li + li {
   }
   h1 {
     font-size: var(--text-26);
+  }
+  #profile-form > .actions {
+    flex-direction: column-reverse;
   }
   .actions button,
   .server-actions button,

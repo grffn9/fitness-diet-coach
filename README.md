@@ -5,7 +5,7 @@
 
 A self-hosted exercise and diet coach for you and the people you invite, each with their own account and private data. Every evening it plans tomorrow, or every morning it plans today: a workout from an **exercise agent** and a day of meals from a **diet agent**. Both read your profile and the last few weeks of check-ins, so each plan follows from what you actually did.
 
-- **Profile page first.** Age, height, weight, goals, training days (or let the coach choose them), where you train (up to six other locations, each with its own equipment), medical conditions, injuries, medications, pasted medical records, diet style, constraints (gluten-free, dairy-free, halal and more), allergies, dislikes, favorite meals and when to plan.
+- **Profile setup first, one section per page.** Each page is saved as you continue, so setup can stop and pick up where it left off; the coach plans nothing until the last page is done. Age, height, weight, goals, training days (or let the coach choose them), where you train (up to six other locations, each with its own equipment), medical conditions, injuries, medications, pasted medical records, diet style, constraints (gluten-free, dairy-free, halal and more), allergies, dislikes, favorite meals and when to plan.
 - **Exercise agent.** Picks the training split (full body, upper/lower, push/pull/legs, PPL + upper/lower, PPL ×2, or full body + conditioning) from your days, experience, goal and medical flags. It rotates sessions, so a skipped leg day comes back, and progresses from logged loads and RPE. It also turns conditions and injuries into hard rules (knee, shoulder, back, high blood pressure, heart, pregnancy and others). A condition that needs a clinician's go-ahead holds you to moderate full-body sessions until you mark yourself cleared.
 - **Diet agent.** Calorie and macro targets come from Mifflin-St Jeor and your goal, adjusted for training or rest day and for your weight trend: a stalled cut drops 150 kcal, and losing too fast adds it back. The app checks every ingredient against your constraints, allergies and dislikes. If a meal breaks one, the agent is asked again, and anything still left is flagged on the dashboard.
 - **Dashboard.** Today's and tomorrow's plan, macro bars, a daily check-in (workout done, RPE, soreness, pain, weight, meal adherence, sleep, energy and external workouts), readiness, a weight chart and recent history.
@@ -36,7 +36,7 @@ npm start -- status
 npm start
 ```
 
-Open http://localhost:4317, create an account, fill in the profile and save. The dashboard opens and builds the first plan. While the server runs, it builds the next plan at your plan time:
+Open http://localhost:4317, create an account, and answer the profile one section at a time; finishing the last page opens the dashboard. It builds the first plan there. While the server runs, it builds the next plan at your plan time:
 
 - **Evening mode** at 20:00 plans tomorrow.
 - **Morning mode** at 06:30 plans today.

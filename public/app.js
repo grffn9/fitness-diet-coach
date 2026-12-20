@@ -312,6 +312,8 @@ function resetUserState() {
   building = false;
   buildFailure = null;
   $("#profile-form").reset();
+  profilePage = 0;
+  profileReached = 0;
   $("#checkin-form").reset();
   checkInDraft = null;
   const checkInSave = $("#checkin-save");
@@ -561,6 +563,86 @@ function readTherapies() {
   });
 }
 
+// ---------- Profile pages ----------
+// The profile asks one section (fieldset) per page and saves each page as you leave it. Until the
+// first setup is finished the pages save to a draft, so the coach never plans from half a profile.
+
+/** The form's sections in order, one page each. Empty until setupProfilePages runs. */
+let profilePages = [];
+let profileStepButtons = [];
+let profilePage = 0;
+/** During first setup, the furthest page reached; the list can't open pages past it yet. */
+let profileReached = 0;
+
+const settingUp = () => !state?.profile;
+
+function setupProfilePages() {
+  profilePages = [...$("#profile-form").querySelectorAll(":scope > fieldset")];
+  profileStepButtons = profilePages.map((fieldset, i) =>
+    h(
+      "button",
+      { type: "button", class: "step", onclick: () => goToProfilePage(i) },
+      fieldset.querySelector("legend")?.textContent ?? `Section ${i + 1}`,
+    ),
+  );
+  fill(
+    $("#profile-steps"),
+    profileStepButtons.map((button) => h("li", {}, button)),
+  );
+}
+
+/** Opens the profile view's form: the saved profile, else the setup draft at its furthest page. */
+function openProfile() {
+  const draft = settingUp() ? state?.draft : null;
+  fillProfile(state?.profile ?? draft?.profile ?? null);
+  profileReached = draft?.step ?? 0;
+  showProfilePage(profileReached);
+}
+
+function showProfilePage(index) {
+  const total = profilePages.length;
+  if (!total) return;
+  profilePage = Math.max(0, Math.min(index, total - 1));
+  const setup = settingUp();
+  if (setup) profileReached = Math.max(profileReached, profilePage);
+  const last = profilePage === total - 1;
+  profilePages.forEach((fieldset, i) => {
+    fieldset.hidden = i !== profilePage;
+  });
+  profileStepButtons.forEach((button, i) => {
+    button.disabled = setup && i > profileReached;
+    if (i === profilePage) button.setAttribute("aria-current", "step");
+    else button.removeAttribute("aria-current");
+  });
+  $("#profile-step-count").textContent = `Section ${profilePage + 1} of ${total}`;
+  const progress = $("#profile-progress");
+  progress.setAttribute("aria-valuemin", "0");
+  progress.setAttribute("aria-valuemax", String(total));
+  progress.setAttribute("aria-valuenow", String(profilePage + 1));
+  $("#profile-progress-bar").style.width = `${((profilePage + 1) / total) * 100}%`;
+  $("#profile-setup-note").hidden = !setup;
+  $("#profile-back").hidden = profilePage === 0;
+  $("#profile-done").hidden = setup || last;
+  $("#profile-next").textContent = !last
+    ? "Save and continue"
+    : setup
+      ? "Finish setup"
+      : "Save and go to dashboard";
+  $("#profile-errors").hidden = true;
+}
+
+/** Saves this page, then opens another; a problem keeps this page open with the reasons. */
+function goToProfilePage(index) {
+  if (index === profilePage) return;
+  return saveProfile({ preventDefault() {}, submitter: null }, index);
+}
+
+function profileBack() {
+  showProfilePage(profilePage - 1);
+  window.scrollTo?.({ top: 0, behavior: "instant" });
+  $("#profile-step-count").focus?.();
+}
+
 function fillProfile(p) {
   const f = $("#profile-form");
   // Start from the form defaults so missing fields cannot retain a previous profile's values.
@@ -578,7 +660,7 @@ function fillProfile(p) {
   $("#other-places")?.replaceChildren();
   for (const place of p?.otherPlaces ?? []) addPlaceRow(place);
   syncPlaceRows();
-  $("#profile-title").textContent = p ? "Your profile" : "Set up your profile";
+  $("#profile-title").textContent = state?.profile ? "Your profile" : "Set up your profile";
   fillTherapies(p?.therapies ?? []);
   if (!p) {
     setUnitLabels();
@@ -706,15 +788,34 @@ function readProfile() {
   };
 }
 
-async function saveProfile(event) {
+/**
+ * Saves the profile form. With pages, `target` is the page to open next (the next one by
+ * default); the last page, or "Save and go to dashboard", finishes and opens the dashboard.
+ */
+async function saveProfile(event, target) {
   event.preventDefault();
   const errors = $("#profile-errors");
   errors.hidden = true;
   const button = event.submitter;
-  button.disabled = true;
+  if (button) button.disabled = true;
+  const last = profilePage >= profilePages.length - 1;
+  const finishing = target === undefined && (last || button?.id === "profile-done");
+  const destination = target ?? profilePage + 1;
   try {
     const first = !state?.profile;
-    state = await api("PUT", "/api/profile", readProfile());
+    if (first && !finishing) {
+      // A draft keeps the furthest page reached, so setup resumes there after a reload.
+      const step = Math.max(profileReached, destination);
+      state = await api("PUT", "/api/profile/draft", { profile: readProfile(), step });
+    } else {
+      state = await api("PUT", "/api/profile", readProfile());
+    }
+    if (!finishing) {
+      showProfilePage(destination);
+      window.scrollTo?.({ top: 0, behavior: "instant" });
+      $("#profile-step-count").focus?.();
+      return;
+    }
     selectedDay = state.next === state.today ? "today" : "tomorrow";
     renderDashboard();
     show("dashboard");
@@ -737,7 +838,7 @@ async function saveProfile(event) {
     errors.hidden = false;
     errors.scrollIntoView({ block: "center" });
   } finally {
-    button.disabled = false;
+    if (button) button.disabled = false;
   }
 }
 
@@ -1464,10 +1565,12 @@ async function saveStay(event) {
 
 /** Opens the profile at its locations, with a blank row when adding one. */
 function openPlacesOnProfile(add) {
-  fillProfile(state?.profile ?? null);
+  openProfile();
   show("profile");
+  const section = $("#other-places").closest("fieldset");
+  showProfilePage(profilePages.indexOf(section));
   if (add) addPlaceRow();
-  $("#other-places").closest("fieldset").scrollIntoView({ block: "start" });
+  section.scrollIntoView({ block: "start" });
 }
 
 // ---------- Travel mode ----------
@@ -2235,7 +2338,7 @@ async function loadInitialView() {
   state = nextState;
   if (state.user) currentUser = state.user;
   if (!state.profile) {
-    fillProfile(null);
+    openProfile();
     show("profile");
     return;
   }
@@ -2335,7 +2438,9 @@ async function start() {
     .querySelectorAll(".auth-tabs [data-auth-mode]")
     .forEach((b) => b.addEventListener("click", () => setAuthMode(b.dataset.authMode)));
   $("#sign-out").addEventListener("click", signOutUser);
-  $("#profile-form").addEventListener("submit", saveProfile);
+  setupProfilePages();
+  $("#profile-form").addEventListener("submit", (event) => saveProfile(event));
+  $("#profile-back").addEventListener("click", profileBack);
   $("#profile-form").trainingDaysMode.addEventListener("change", syncTrainingDays);
   $("#add-place").addEventListener("click", () => addPlaceRow());
   $("#add-therapy").addEventListener("click", () => addTherapyRow());
@@ -2406,7 +2511,7 @@ async function start() {
   );
   document.querySelectorAll("nav [data-view]").forEach((b) =>
     b.addEventListener("click", () => {
-      if (b.dataset.view === "profile") fillProfile(state?.profile ?? null);
+      if (b.dataset.view === "profile") openProfile();
       else renderDashboard();
       show(b.dataset.view);
     }),

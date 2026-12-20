@@ -267,7 +267,7 @@ export function dashboardState(deps: DashboardDeps) {
   const profile = store.profile;
   const today = isoDate(now);
   const trip = store.activeTrip(today);
-  if (!profile) return { profile: null, today, trip };
+  if (!profile) return { profile: null, today, trip, draft: store.profileDraft };
   const next = targetDate(profile, now);
   const tomorrow = addDays(today, 1);
   const from = addDays(today, -profile.historyDays);
@@ -671,6 +671,19 @@ export function createServer(deps: ServerDeps): http.Server {
           if (!profile) throw new HttpError(409, "Fill in your profile first");
           const today = isoDate((deps.now ?? (() => new Date()))());
           store.setStay(parseStay(await readJson(req), profile, today), today);
+          const state = dashboardState({ store, planner, now: deps.now });
+          return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
+        }
+        case "PUT /api/profile/draft": {
+          // First-run setup saves each page here; only PUT /api/profile makes it the profile.
+          const { user, store, planner } = requireUserContext(req);
+          if (store.profile) throw new HttpError(409, "Your profile is already set up");
+          const body = (await readJson(req)) as { profile?: unknown; step?: unknown };
+          const step = body?.step;
+          if (typeof step !== "number" || !Number.isInteger(step) || step < 0 || step > 50) {
+            throw new HttpError(400, "step must be a whole number from 0 to 50");
+          }
+          store.saveProfileDraft({ profile: parseProfile(body.profile), step });
           const state = dashboardState({ store, planner, now: deps.now });
           return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
         }

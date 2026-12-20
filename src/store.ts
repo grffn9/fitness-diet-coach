@@ -33,6 +33,14 @@ export interface CoachData {
   diningRecords: DiningRecord[];
   /** Days at the profile's other places, oldest first, never overlapping. */
   stays: Stay[];
+  /** First-run setup saved page by page, until the last page makes it the profile. */
+  profileDraft: ProfileDraft | null;
+}
+
+/** A profile that passed validation during setup, and the page to resume on. */
+export interface ProfileDraft {
+  profile: Profile;
+  step: number;
 }
 
 export const emptyCoachData = (): CoachData => ({
@@ -45,6 +53,7 @@ export const emptyCoachData = (): CoachData => ({
   pastTrips: [],
   diningRecords: [],
   stays: [],
+  profileDraft: null,
 });
 
 /**
@@ -83,9 +92,20 @@ export class Store {
   saveProfile(profile: Profile, today?: string): void {
     this.update((data) => {
       data.profile = profile;
+      data.profileDraft = null;
       const known = new Set(placeList(profile).map((place) => place.id));
       data.stays = data.stays.filter((stay) => known.has(stay.placeId));
       if (today) dropPlansForOtherPlaces(data, today);
+    });
+  }
+
+  get profileDraft(): ProfileDraft | null {
+    return this.data.profileDraft;
+  }
+
+  saveProfileDraft(draft: ProfileDraft): void {
+    this.update((data) => {
+      data.profileDraft = draft;
     });
   }
 
@@ -291,6 +311,9 @@ export function loadCoachData(file: string): CoachData {
     pastTrips: raw.pastTrips ?? [],
     diningRecords: raw.diningRecords ?? [],
     stays: raw.stays ?? [],
+    profileDraft: raw.profileDraft
+      ? { ...raw.profileDraft, profile: withProfileDefaults(raw.profileDraft.profile) }
+      : null,
     version: 1,
   }));
 }
