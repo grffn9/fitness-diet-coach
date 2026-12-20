@@ -453,8 +453,17 @@ function addPlaceRow(place) {
     equipment: selectOf(PROFILE_EQUIPMENT, place?.equipment ?? "bodyweight"),
     homeEquipment: h("textarea", { rows: "2", placeholder: "e.g. dumbbells to 25 kg, bench" }),
     gymEquipment: h("textarea", { rows: "2", placeholder: "e.g. hotel gym, cable machine" }),
+    // Left blank, the place cooks and eats as the main location does.
+    cookingMinutes: h("input", {
+      type: "number",
+      min: "5",
+      max: "240",
+      placeholder: "Same as main location",
+    }),
+    foodSource: selectOf({ "": "Same as main location", ...FOOD_SOURCES }, place?.foodSource ?? ""),
   };
   entry.name.value = place?.name ?? "";
+  entry.cookingMinutes.value = place?.cookingMinutes ?? "";
   entry.homeEquipment.value = place?.homeEquipment ?? "";
   entry.gymEquipment.value = place?.gymEquipment ?? "";
   entry.row = h(
@@ -473,6 +482,12 @@ function addPlaceRow(place) {
       { class: "grid" },
       h("label", {}, "Home equipment", entry.homeEquipment),
       h("label", {}, "Gym equipment", entry.gymEquipment),
+    ),
+    h(
+      "div",
+      { class: "grid" },
+      h("label", {}, "Cooking time per day (minutes)", entry.cookingMinutes),
+      h("label", {}, "Main food source", entry.foodSource),
     ),
     h("button", { type: "button", onclick: () => removePlaceRow(entry) }, "Remove location"),
   );
@@ -758,6 +773,11 @@ function readProfile() {
       equipment: row.equipment.value,
       homeEquipment: row.homeEquipment.value,
       gymEquipment: row.gymEquipment.value,
+      // Food settings left as the main location's are sent as nothing, as the server saves them.
+      ...(row.cookingMinutes.value === ""
+        ? {}
+        : { cookingMinutes: Number(row.cookingMinutes.value) }),
+      ...(row.foodSource.value ? { foodSource: row.foodSource.value } : {}),
     })),
     preferredSplit: f.preferredSplit.value,
     activityLevel: f.activityLevel.value,
@@ -2205,6 +2225,10 @@ let generatingShopping = false;
 /** The week's list starts on the next planned day. */
 const shoppingStart = () => state.next;
 
+/** "A", "A and B", or "A, B and C". */
+const placesInWords = (names) =>
+  names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+
 function renderShopping() {
   const start = shoppingStart();
   const current = shopping?.startDate === start ? shopping : null;
@@ -2236,6 +2260,8 @@ function renderShopping() {
   } else {
     lines.push("No food budget is set on your profile, so cost isn't checked.");
   }
+  // Lists made before locations had no note; a list over two locations notes each item's.
+  if (current.placeNote) lines.push(current.placeNote);
   fill(
     $("#shopping-summary"),
     lines.map((l) => h("p", { class: "muted small" }, l)),
@@ -2259,6 +2285,9 @@ function renderShopping() {
           h("span", { class: "amount" }, item.amount),
           h("span", { class: "name" }, item.name),
         ),
+        item.places?.length
+          ? h("span", { class: "small muted" }, `For ${placesInWords(item.places)}`)
+          : null,
         item.flags.length
           ? h("span", { class: "small error" }, `May conflict: ${item.flags.join(", ")}`)
           : null,

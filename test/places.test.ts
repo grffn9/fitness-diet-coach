@@ -518,6 +518,17 @@ test("the shopping list notes each item's location when the days span two", () =
   );
 });
 
+test("the profile's place rows and the shopping list show the food settings", () => {
+  const html = readFileSync(path.join(ROOT, "public", "index.html"), "utf8");
+  const js = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
+  assert.match(html, /<legend>Where you train and eat<\/legend>/);
+  assert.match(js, /"Cooking time per day \(minutes\)", entry\.cookingMinutes/);
+  assert.match(js, /"Main food source", entry\.foodSource/);
+  assert.match(js, /"": "Same as main location", \.\.\.FOOD_SOURCES/);
+  assert.match(js, /current\.placeNote/);
+  assert.match(js, /`For \$\{placesInWords\(item\.places\)\}`/);
+});
+
 test("a trip wins over the place for the day", async () => {
   const store = new Store(":memory:");
   const p = student();

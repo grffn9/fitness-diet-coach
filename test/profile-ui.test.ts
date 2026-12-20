@@ -410,10 +410,23 @@ test("other locations are added, saved with an id, reloaded and removed on the p
         gymEquipment: "",
       },
     ]);
+    // The place's own kitchen and food, sent only when set.
+    vm.runInContext(
+      `placeRows[0].cookingMinutes.value = "15";
+       placeRows[0].foodSource.value = "kitchenette";`,
+      context,
+    );
+    assert.deepEqual(JSON.parse(JSON.stringify(client.readProfile().otherPlaces[0])), {
+      ...sent.otherPlaces[0],
+      cookingMinutes: 15,
+      foodSource: "kitchenette",
+    });
     await client.saveProfile({ preventDefault() {}, submitter: { disabled: false } });
     const saved = new Store(dir).profile!;
     assert.equal(saved.placeName, "WPI apartment");
     assert.equal(saved.otherPlaces[0]?.name, "Parents' house");
+    assert.equal(saved.otherPlaces[0]?.cookingMinutes, 15);
+    assert.equal(saved.otherPlaces[0]?.foodSource, "kitchenette");
     assert.ok(saved.otherPlaces[0]?.id, "the server gives a new place its id");
 
     // Opening the profile again shows the place with its id, so saving keeps the same place.

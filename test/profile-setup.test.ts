@@ -388,8 +388,8 @@ test("editing a set-up profile saves each page to the profile and opens any sect
     assert.equal(ui.views.at(-1), "dashboard");
 
     // The dashboard's "manage locations" link opens the page that holds them.
-    const places = LEGENDS.indexOf("Where you train");
-    assert.ok(places > 0, "the form has a Where you train section");
+    const places = LEGENDS.indexOf("Where you train and eat");
+    assert.ok(places > 0, "the form has a Where you train and eat section");
     ui.byId("#other-places").closest = () => ui.fieldsets[places]!;
     ui.run("showProfilePage(0); openPlacesOnProfile(false)");
     assert.equal(ui.page(), places);
