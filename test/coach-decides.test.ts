@@ -20,21 +20,46 @@ const COACH_DECIDES = {
   eatingMinutes: "auto",
 };
 
-async function planWith(overrides: Record<string, unknown>) {
+type Day = ReturnType<typeof meals>;
+
+async function planWith(
+  overrides: Record<string, unknown>,
+  dietAnswer: (day: Day, attempt: number) => unknown = (day) => day,
+) {
   const store = new Store(":memory:");
   const p = profile(overrides);
   store.saveProfile(p);
   const targets = dailyTargets(p, [], { trainingDay: true });
-  const { asker, calls } = scriptedAsker((agent) =>
+  const { asker, calls } = scriptedAsker((agent, attempt) =>
     agent === "exercise"
       ? { ...WORKOUT, durationMinutes: 40 }
-      : meals(targets.calories, targets.proteinG),
+      : dietAnswer(meals(targets.calories, targets.proteinG), attempt),
   );
   const plan = await new Planner(asker, store).plan(MONDAY);
   const prompt = (agent: string) =>
     JSON.parse(calls.find((c) => c.agent === agent)?.messages[0]?.content ?? "");
-  return { p, plan, targets, exercise: prompt("exercise"), diet: prompt("diet") };
+  const dietCalls = calls.filter((c) => c.agent === "diet");
+  return { p, plan, targets, dietCalls, exercise: prompt("exercise"), diet: prompt("diet") };
 }
+
+/** The day plus a no-calorie, no-cooking afternoon snack, so the macros and cooking time still fit. */
+const withSnack = (day: Day): Day => ({
+  ...day,
+  meals: [
+    ...day.meals,
+    {
+      ...day.meals[0]!,
+      slot: "Snack",
+      title: "Herbal tea",
+      suggestedTime: "15:30",
+      prepMinutes: 0,
+      calories: 0,
+      proteinG: 0,
+      carbsG: 0,
+      fatG: 0,
+    },
+  ],
+});
 
 test("the profile can leave meals, workout time, cooking and eating time to the coach", () => {
   const p = profile(COACH_DECIDES);
@@ -83,9 +108,70 @@ test("left to the coach, the diet agent picks how many meals, from 2 to 6", asyn
     problems.some((x) => /2 to 6/.test(x)),
     problems.join("; "),
   );
+  // Fewer than 7 is the coach's choice.
+  const count = (x: unknown) =>
+    checkMealPlan(x, p, targets).problems.filter((m) => /entries/.test(m));
+  assert.deepEqual(count(withSnack(day)), []);
   // A number the user chose is still what the agent is asked for.
-  const fixed = await planWith({ mealsPerDay: 4 });
+  const fixed = await planWith({ mealsPerDay: 4 }, withSnack);
   assert.match(fixed.diet.task, /^Plan 4 meals and snacks/);
+});
+
+test("a number of meals the user chose is checked, and a count left unfixed stays an issue", async () => {
+  const three = profile({ mealsPerDay: 3 });
+  const targets = dailyTargets(three, [], { trainingDay: true });
+  const day = meals(targets.calories, targets.proteinG);
+  const five = { ...day, meals: [...day.meals, ...day.meals.slice(0, 2)] };
+  const count = (x: unknown, options?: { travel?: boolean }) =>
+    checkMealPlan(x, three, targets, undefined, undefined, options).problems.filter((m) =>
+      /entries/.test(m),
+    );
+  assert.deepEqual(count(five), ["meals has 5 entries; plan 3 meals and snacks"]);
+  assert.deepEqual(count(day), []);
+  // Travel-mode meal counts are not checked against the home number.
+  assert.deepEqual(count(five, { travel: true }), []);
+
+  // The agent is asked to fix the count, and a fixed count leaves no issue.
+  const fixed = await planWith({ mealsPerDay: 4 }, (day, attempt) =>
+    attempt === 1 ? day : withSnack(day),
+  );
+  assert.equal(fixed.dietCalls.length, 2);
+  assert.match(
+    fixed.dietCalls[1]!.messages.at(-1)!.content,
+    /meals has 3 entries; plan 4 meals and snacks/,
+  );
+  assert.equal(fixed.plan.meals.meals.length, 4);
+  assert.deepEqual(fixed.plan.meals.issues, []);
+
+  // A count the model never fixes stays on the plan, like other unfixed limits.
+  const unfixed = await planWith({ mealsPerDay: 4 });
+  assert.equal(unfixed.dietCalls.length, 2);
+  assert.deepEqual(unfixed.plan.meals.issues, ["meals has 3 entries; plan 4 meals and snacks"]);
+});
+
+test("travel-mode plans are not held to the home number of meals", async () => {
+  const store = new Store(":memory:");
+  const p = profile({ mealsPerDay: 4 });
+  store.saveProfile(p);
+  const trip = {
+    location: "Tokyo",
+    durationDays: 5,
+    equipment: "bands",
+    equipmentNotes: "",
+    primaryFoodSource: "full_kitchen",
+    foodNotes: "",
+  };
+  store.startTrip(parseTrip(trip, MONDAY), MONDAY);
+  const targets = dailyTargets(p, [], { trainingDay: true });
+  const { asker, calls } = scriptedAsker((agent) =>
+    agent === "exercise"
+      ? { ...WORKOUT, durationMinutes: 40 }
+      : meals(targets.calories, targets.proteinG),
+  );
+  const plan = await new Planner(asker, store, () => new Date(`${MONDAY}T08:00:00`)).plan(MONDAY);
+  assert.ok(plan.travel, "planned for the trip");
+  assert.equal(calls.filter((c) => c.agent === "diet").length, 1);
+  assert.deepEqual(plan.meals.issues, []);
 });
 
 test("left to the coach, cooking and eating time set no limit", async () => {
