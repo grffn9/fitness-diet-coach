@@ -17,7 +17,7 @@ import {
   TripRequiredError,
 } from "./dining.ts";
 import { dailyTargets, mealDrinks, weightTrend } from "./nutrition.ts";
-import { parseStay, placeIdOn, placeList } from "./places.ts";
+import { currentStays, parseStay, placeIdOn, placeList } from "./places.ts";
 import { planDue, Planner, targetDate, trainingForDay } from "./planner.ts";
 import { parseCheckIn, parseProfile, ValidationError } from "./profile.ts";
 import { buildShoppingList, DEFAULT_SHOPPING_DAYS, MAX_SHOPPING_DAYS } from "./shopping.ts";
@@ -279,7 +279,7 @@ export function dashboardState(deps: DashboardDeps) {
   const tomorrowTraining = trainingForDay(profile, tomorrow, split, checkIns, plans);
   const pregnancy = flags.includes("pregnancy");
   const todayTargets = targetsForTraining(profile, today, checkIns, todayTraining, pregnancy);
-  const stays = store.stays.filter((stay) => stay.to >= today);
+  const stays = currentStays(store.stays, today);
   const tomorrowTargets = targetsForTraining(
     profile,
     tomorrow,
