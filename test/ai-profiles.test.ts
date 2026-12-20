@@ -7,6 +7,7 @@ import {
   failing,
   fakeProfileService,
   geminiKey,
+  plansToken,
   PROFILE_TOKEN,
 } from "./fake-profiles.ts";
 
@@ -218,4 +219,20 @@ test("it gives up after 3 seconds in all, even when the reply trickles in", asyn
   const took = performance.now() - started;
   assert.ok(took > 2_500 && took < 4_500, `took ${Math.round(took)} ms`);
   assert.deepEqual(logs, Array(2).fill("couldn't read an AI profile: TimeoutError"));
+});
+
+test("the owner's plans come as a token, and only one shaped like ai-profiles makes them", async () => {
+  const plans = { provider: "plans", env: "AI_PLANS_KEY", key: plansToken("owner") };
+  service.broken = (res) =>
+    res.end(
+      JSON.stringify({
+        connections: [
+          { ...plans, env: "OPENAI_API_KEY" },
+          { ...plans, key: "plans.short.abc" },
+          { ...plans, key: `${plansToken("owner")}\n` },
+          plans,
+        ],
+      }),
+    );
+  assert.deepEqual(await client().keysFor(EMAIL), [{ env: "AI_PLANS_KEY", key: plans.key }]);
 });

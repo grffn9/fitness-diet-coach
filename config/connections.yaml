@@ -44,6 +44,10 @@ accounts:
   openrouter-api:
     label: OpenRouter
     kind: api
+  # The owner's own plans, on the server only: AI profiles gives the owner's requests a key for it.
+  plans:
+    label: Your plans
+    kind: subscription
 
 backends:
   - id: copilot-gpt-6-luna
@@ -117,3 +121,13 @@ backends:
     apiKeyEnv: OPENROUTER_API_KEY
     model: openai/gpt-6.2-sol
     price: { input: 2, output: 10 }
+  # The owner's Claude, ChatGPT and Antigravity plans, through the server's ai-plans service. Only
+  # someone AI profiles gives an AI_PLANS_KEY (the server's owner) can use it; it is never the
+  # server's own AI. ai-plans tries Claude, then ChatGPT, then Antigravity.
+  - id: plans
+    label: Your plans
+    account: plans
+    adapter: openai
+    baseUrl: ${AI_PLANS_URL:-http://ai-plans:8092/v1}
+    apiKeyEnv: AI_PLANS_KEY
+    model: plans

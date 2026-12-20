@@ -137,6 +137,8 @@ Who gets which AI:
 
 The coach can use a key for any provider in `config/connections.yaml` that takes one. Of those a profile can hold, that's Anthropic, OpenRouter, OpenAI and Google Gemini in the shipped file. A key a person brings is tried in the order of their profile; the server's own `OPENAI_API_KEY` and `OPENROUTER_API_KEY` come after every other account, so a host that already has an Anthropic or Gemini key keeps using that first. Each person's calls are counted in their own `users/<id>/usage.db`. The caps in `config/connections.yaml` protect your budget, so they don't apply to people's own keys; they can set a limit with their provider.
 
+The server's owner can also sign in to their own Claude, ChatGPT and Antigravity plans on their profile page. The service then hands the coach a `plans` entry with an `AI_PLANS_KEY` token, which opens the `plans` backend: an OpenAI-compatible endpoint at `AI_PLANS_URL` (by default `http://ai-plans:8092/v1`, the server's `ai-plans` service) that runs those plans. Nobody else is ever given one, and the server's own AI never uses it.
+
 Keys are kept in memory only and asked for again after a minute. `npm run plan` follows the same rules as the server.
 
 When a key hits its limit, the coach leaves it alone until the provider says it's over, or for 15 minutes if it doesn't say, and tells the person how long that is. A different key is tried right away. `usage.db` remembers which key a limit belongs to by a hash.
