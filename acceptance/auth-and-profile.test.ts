@@ -96,7 +96,11 @@ describe("Multi-user accounts and expanded profile", () => {
     });
     assert.equal(aliceProfileRes.status, 200);
 
-    const today = new Date().toISOString().slice(0, 10);
+    // The coach goes by the local date. In the evening west of UTC, the UTC date is tomorrow's.
+    const now = new Date();
+    const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+      .map((part) => String(part).padStart(2, "0"))
+      .join("-");
     const aliceCheckIn = await alice.json("POST", "/api/checkin", {
       date: today,
       weightKg: 61.8,
@@ -129,6 +133,15 @@ describe("Multi-user accounts and expanded profile", () => {
       dietStyle: "omnivore",
     });
     assert.equal(bobProfileRes.status, 200);
+
+    // With a profile of his own, Bob's state lists check-ins, and none may be Alice's.
+    const bobWithProfile = await bob.json<{ checkIns?: unknown[] }>("GET", "/api/state");
+    assert.equal(bobWithProfile.status, 200);
+    assert.equal(
+      bobWithProfile.data?.checkIns?.length ?? 0,
+      0,
+      "Bob must not see Alice's check-ins",
+    );
 
     // Alice signs out and cannot access protected state until signing back in
     await signOut(alice);
