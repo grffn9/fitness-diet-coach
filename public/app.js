@@ -329,6 +329,7 @@ function resetUserState() {
   fill($("#meals-card"));
   mealLog = null;
   mealLogReadId += 1;
+  rebalance = null;
   fill($("#weight-chart"));
   fill($("#history"));
   shopping = null;
@@ -1135,6 +1136,14 @@ function renderMeals(plan) {
           "The totals count your logged meals in place of the planned meals they replaced.",
         )
       : null,
+    m.rebalanced
+      ? h(
+          "p",
+          { class: "muted small" },
+          `Rebalanced after a logged meal: ${m.rebalanced.replaced.join(", ")} replanned by ${m.rebalanced.model}.`,
+          m.rebalanced.note ? ` ${m.rebalanced.note}` : null,
+        )
+      : null,
     m.warnings.length
       ? h(
           "div",
@@ -1153,6 +1162,7 @@ function renderMeals(plan) {
       : null,
     mealGuidance(m.guidance),
     m.meals.map((meal, i) => renderMeal(meal, i, intake, canLog)),
+    canLog ? rebalanceSection() : null,
     canLog ? mealLogSection(intake) : null,
     m.groceryList.length
       ? h(
@@ -1492,6 +1502,7 @@ async function approveMealLog() {
     delete next.logged;
     state = next;
     if (mealLog === sent) mealLog = null;
+    rebalance = null;
     afterMealLogChange();
   } catch (error) {
     if (epoch !== sessionEpoch || mealLog !== sent) return;
@@ -1511,6 +1522,7 @@ async function removeMealLog(log) {
     );
     if (epoch !== sessionEpoch) return;
     state = next;
+    rebalance = null;
     afterMealLogChange();
   } catch (error) {
     if (epoch !== sessionEpoch) return;
@@ -1866,6 +1878,182 @@ function mealReview(log, intake) {
       h("button", { type: "button", onclick: closeMealLog }, "Discard"),
     ),
   );
+}
+
+// ---------- Rebalancing the rest of today ----------
+
+/**
+ * A rebalance being asked for or waiting for an answer, or null. Like the meal log it lives outside
+ * the DOM, so a refresh keeps the preview. Nothing is saved until the person accepts it.
+ */
+let rebalance = null;
+
+const titles = (meals) => meals.map((meal) => meal.title).join(", ");
+
+/** Offers to replan the meals still to come once a logged meal changed the day, or shows the preview. */
+function rebalanceSection() {
+  const offer = state.rebalance;
+  if (rebalance?.proposal) return rebalanceReview(rebalance);
+  if (!offer && !rebalance) return null;
+  const toCome = offer?.mealsToCome ?? [];
+  const busy = Boolean(rebalance?.busy);
+  return h(
+    "section",
+    { class: "meal-log rebalance" },
+    h("p", { class: "eyebrow" }, "Rebalance the rest of today"),
+    toCome.length
+      ? h(
+          "p",
+          { class: "muted small" },
+          `What you logged changed today's totals, but ${titles(toCome)} ${toCome.length === 1 ? "was" : "were"} planned before that. The coach can replan ${toCome.length === 1 ? "it" : "them"} toward what's left of today's targets, never below sensible meals. Nothing changes until you accept.`,
+        )
+      : null,
+    rebalance ? rebalanceStatus(rebalance) : null,
+    toCome.length
+      ? h(
+          "div",
+          { class: "actions" },
+          h(
+            "button",
+            { type: "button", class: "primary", disabled: busy, onclick: startRebalance },
+            busy ? "Rebalancing…" : "Rebalance the rest of today",
+          ),
+        )
+      : null,
+  );
+}
+
+function rebalanceStatus(r) {
+  return h("p", { class: r.isError ? "error small" : "muted small", role: "status" }, ...r.message);
+}
+
+/** The rebalanced meals, for the person to accept or discard. */
+function rebalanceReview(r) {
+  const p = r.proposal;
+  const total = (key) => p.meals.reduce((sum, meal) => sum + (meal[key] || 0), 0);
+  const left = {
+    calories: Math.max(0, p.left.calories),
+    proteinG: Math.max(0, p.left.proteinG),
+    carbsG: Math.max(0, p.left.carbsG),
+    fatG: Math.max(0, p.left.fatG),
+  };
+  return h(
+    "section",
+    { class: "meal-log rebalance" },
+    h("p", { class: "eyebrow" }, "Check the rebalanced meals"),
+    h(
+      "p",
+      { class: "muted small" },
+      `In place of ${titles(p.replaces)}. ${
+        p.left.calories >= 0
+          ? `Left of today's targets: ${macroLine(left)}.`
+          : `Today is already ${-p.left.calories} kcal over its target.`
+      } These meals: ${macroLine({
+        calories: total("calories"),
+        proteinG: total("proteinG"),
+        carbsG: total("carbsG"),
+        fatG: total("fatG"),
+      })}.`,
+    ),
+    p.note ? h("p", { class: "why" }, p.note) : null,
+    p.warnings.length
+      ? h(
+          "div",
+          { class: "banner danger" },
+          h("strong", {}, "Check these against your constraints:"),
+          list(p.warnings, "plain"),
+        )
+      : null,
+    p.issues.length
+      ? h(
+          "div",
+          { class: "banner warn" },
+          h("strong", {}, "Check these against your budget, time and drinking limits:"),
+          list(p.issues, "plain"),
+        )
+      : null,
+    ...p.meals.map((meal, i) => renderMeal(meal, i, null, false)),
+    p.rationale ? h("p", { class: "why" }, p.rationale) : null,
+    h("p", { class: "muted small" }, `Written by ${p.model}`),
+    rebalanceStatus(r),
+    h(
+      "div",
+      { class: "actions" },
+      h(
+        "button",
+        { type: "button", class: "primary", disabled: r.busy, onclick: acceptRebalanceMeals },
+        r.busy ? "Saving…" : "Use these meals",
+      ),
+      h(
+        "button",
+        { type: "button", disabled: r.busy, onclick: discardRebalanceMeals },
+        "Keep today's plan",
+      ),
+    ),
+  );
+}
+
+/** Asks the coach to replan the meals still to come. Nothing is saved yet. */
+async function startRebalance() {
+  if (rebalance?.busy) return;
+  const epoch = sessionEpoch;
+  const sent = {
+    busy: true,
+    message: ["Replanning the rest of today…"],
+    isError: false,
+    proposal: null,
+  };
+  rebalance = sent;
+  renderMeals(currentPlan());
+  try {
+    const proposal = await api("POST", "/api/meals/rebalance");
+    if (epoch !== sessionEpoch || rebalance !== sent) return;
+    sent.proposal = proposal;
+    sent.message = [];
+  } catch (error) {
+    if (epoch !== sessionEpoch || rebalance !== sent) return;
+    sent.message = withProfileLink("Couldn't rebalance the meals", error);
+    sent.isError = true;
+  } finally {
+    if (rebalance === sent) sent.busy = false;
+    if (epoch === sessionEpoch) renderMeals(currentPlan());
+  }
+}
+
+/** Saves the rebalanced meals in place of the meals still to come, then shows the day. */
+async function acceptRebalanceMeals() {
+  const sent = rebalance;
+  if (!sent?.proposal || sent.busy) return;
+  const epoch = sessionEpoch;
+  sent.busy = true;
+  sent.message = ["Saving…"];
+  sent.isError = false;
+  renderMeals(currentPlan());
+  try {
+    const next = await api("POST", "/api/meals/rebalance/accept", { id: sent.proposal.id });
+    if (epoch !== sessionEpoch) return;
+    state = next;
+    if (rebalance === sent) rebalance = null;
+    afterMealLogChange();
+  } catch (error) {
+    if (epoch !== sessionEpoch || rebalance !== sent) return;
+    sent.message = [error.message];
+    sent.isError = true;
+    // The day changed or the preview expired: it can't be accepted, so offer a new one.
+    if (error.status === 409) sent.proposal = null;
+  } finally {
+    if (rebalance === sent) sent.busy = false;
+    if (epoch === sessionEpoch) renderMeals(currentPlan());
+  }
+}
+
+/** Drops the rebalanced meals. Today's plan was never changed, so there is nothing to undo. */
+function discardRebalanceMeals() {
+  const sent = rebalance;
+  if (!sent?.proposal || sent.busy) return;
+  rebalance = null;
+  renderMeals(currentPlan());
+  api("DELETE", `/api/meals/rebalance?id=${encodeURIComponent(sent.proposal.id)}`).catch(() => {});
 }
 
 const READINESS_LABELS = {

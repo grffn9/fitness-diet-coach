@@ -224,6 +224,31 @@ export interface DiningContext {
 }
 
 /** Works out remaining daily macros and alcoholic drink allowance for the dining date. */
+/**
+ * Standard drinks still allowed on `date` once `usedToday` were had: what's left of the weekly
+ * amount after the six days before it and today's, within the daily guideline.
+ */
+export function drinksLeftToday(
+  profile: Profile,
+  store: Store,
+  date: string,
+  usedToday: number,
+  pregnancy: boolean,
+): { maxDrinks: number; note: string } {
+  const recentPlanDrinks = drinksBetween(store, addDays(date, -6), addDays(date, -1));
+  const allowance = drinkingAllowance(profile, {
+    pregnancy,
+    recentDrinks: recentPlanDrinks + usedToday,
+  });
+  const dailyCap = profile.sex === "male" ? 2 : 1;
+  const maxDrinks = Math.max(0, Math.min(allowance.maxDrinks, Math.floor(dailyCap - usedToday)));
+  const note =
+    usedToday > 0 && maxDrinks < allowance.maxDrinks
+      ? `Up to ${maxDrinks} standard drink${maxDrinks === 1 ? "" : "s"} left today (${usedToday} already had today).`
+      : allowance.note;
+  return { maxDrinks, note };
+}
+
 export function computeDiningContext(
   profile: Profile,
   store: Store,
@@ -303,20 +328,13 @@ export function computeDiningContext(
   };
 
   const drinksUsedToday = Math.max(0, slotDrinks + (req.eaten.drinks ?? 0));
-  const recentPlanDrinks = drinksBetween(store, addDays(req.date, -6), addDays(req.date, -1));
-  const allowance = drinkingAllowance(profile, {
+  const { maxDrinks: maxDrinksToday, note: drinkingNote } = drinksLeftToday(
+    profile,
+    store,
+    req.date,
+    drinksUsedToday,
     pregnancy,
-    recentDrinks: recentPlanDrinks + drinksUsedToday,
-  });
-  const dailyCap = profile.sex === "male" ? 2 : 1;
-  const maxDrinksToday = Math.max(
-    0,
-    Math.min(allowance.maxDrinks, Math.floor(dailyCap - drinksUsedToday)),
   );
-  const drinkingNote =
-    drinksUsedToday > 0 && maxDrinksToday < allowance.maxDrinks
-      ? `Up to ${maxDrinksToday} standard drink${maxDrinksToday === 1 ? "" : "s"} left today (${drinksUsedToday} already had today).`
-      : allowance.note;
 
   return {
     date: req.date,
