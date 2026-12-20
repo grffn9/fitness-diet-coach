@@ -227,6 +227,11 @@ test("an approved meal keeps the user's numbers, edited or not, and drops anythi
     )[0]!,
     /source/,
   );
+  assert.equal(
+    parseLoggedMeal({ title: "Salmon", calories: 560, source: "menu" }, TODAY, NOW).source,
+    "menu",
+    "a dish ordered from a menu recommendation is its own source",
+  );
 });
 
 test("the store keeps each day's logged meals, removes one by id and caps a day", () => {

@@ -22,6 +22,7 @@ import type {
   Meal,
   MealEstimate,
   MealItem,
+  MealSource,
   Nutrition,
   Profile,
   ReplacedMeal,
@@ -256,6 +257,7 @@ export async function estimateMeal(
 export { dayIntake } from "./intake.ts";
 export { MAX_MEAL_LOGS_PER_DAY } from "./store.ts";
 const MAX_ITEMS = 30;
+const MEAL_SOURCES: readonly MealSource[] = ["photo", "description", "menu"];
 
 const NO_NUTRITION: Nutrition = {
   calories: 0,
@@ -315,8 +317,8 @@ export function parseLoggedMeal(input: unknown, today: string, now: Date): Logge
   if (!title) r.problems.push("title is required");
   const nutrition = readNutrition(r);
   const source = raw.source ?? "photo";
-  if (source !== "photo" && source !== "description") {
-    r.problems.push("source must be photo or description");
+  if (!(MEAL_SOURCES as readonly unknown[]).includes(source)) {
+    r.problems.push("source must be photo, description or menu");
   }
   const replaces = parseReplaces(raw.replaces, r.problems);
   const items: MealItem[] = (Array.isArray(raw.items) ? raw.items : [])

@@ -547,6 +547,12 @@ export interface MealEstimate extends Nutrition {
   model: string;
 }
 
+/**
+ * Where a logged meal's numbers came from: the model's estimate from a photo or a description, or
+ * a dish Going Out to Eat recommended from a menu.
+ */
+export type MealSource = "photo" | "description" | "menu";
+
 /** A meal the user ate and approved, kept in their history. The photo itself is never kept. */
 export interface LoggedMeal extends Nutrition {
   id: string;
@@ -555,8 +561,8 @@ export interface LoggedMeal extends Nutrition {
   replaces: ReplacedMeal | null;
   title: string;
   items: MealItem[];
-  source: "photo" | "description";
-  /** The model that made the estimate the user approved. */
+  source: MealSource;
+  /** The model that made the estimate (or the menu recommendation) the user approved. */
   model: string;
   /** True when the user changed any of the model's numbers before approving. */
   edited: boolean;
