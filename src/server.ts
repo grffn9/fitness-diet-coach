@@ -17,6 +17,7 @@ import {
   TripRequiredError,
 } from "./dining.ts";
 import { dailyTargets, mealDrinks, weightTrend } from "./nutrition.ts";
+import { parseStay, placeIdOn, placeList } from "./places.ts";
 import { planDue, Planner, targetDate, trainingForDay } from "./planner.ts";
 import { parseCheckIn, parseProfile, ValidationError } from "./profile.ts";
 import { buildShoppingList, DEFAULT_SHOPPING_DAYS, MAX_SHOPPING_DAYS } from "./shopping.ts";
@@ -278,6 +279,7 @@ export function dashboardState(deps: DashboardDeps) {
   const tomorrowTraining = trainingForDay(profile, tomorrow, split, checkIns, plans);
   const pregnancy = flags.includes("pregnancy");
   const todayTargets = targetsForTraining(profile, today, checkIns, todayTraining, pregnancy);
+  const stays = store.stays.filter((stay) => stay.to >= today);
   const tomorrowTargets = targetsForTraining(
     profile,
     tomorrow,
@@ -300,6 +302,12 @@ export function dashboardState(deps: DashboardDeps) {
     targets: next === today ? todayTargets : tomorrowTargets,
     targetsByDate: { [today]: todayTargets, [tomorrow]: tomorrowTargets },
     trend: weightTrend(profile, checkIns),
+    places: placeList(profile),
+    stays,
+    placeByDate: {
+      [today]: placeIdOn(profile, stays, today),
+      [tomorrow]: placeIdOn(profile, stays, tomorrow),
+    },
     checkIns,
     history: plans.map((p) => ({
       date: p.date,
@@ -652,7 +660,17 @@ export function createServer(deps: ServerDeps): http.Server {
         }
         case "PUT /api/profile": {
           const { user, store, planner } = requireUserContext(req);
-          store.saveProfile(parseProfile(await readJson(req)));
+          const today = isoDate((deps.now ?? (() => new Date()))());
+          store.saveProfile(parseProfile(await readJson(req)), today);
+          const state = dashboardState({ store, planner, now: deps.now });
+          return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
+        }
+        case "PUT /api/place": {
+          const { user, store, planner } = requireUserContext(req);
+          const profile = store.profile;
+          if (!profile) throw new HttpError(409, "Fill in your profile first");
+          const today = isoDate((deps.now ?? (() => new Date()))());
+          store.setStay(parseStay(await readJson(req), profile, today), today);
           const state = dashboardState({ store, planner, now: deps.now });
           return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
         }

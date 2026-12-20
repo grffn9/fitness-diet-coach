@@ -29,6 +29,7 @@ import type {
   Meal,
   MealLimits,
   MealPlan,
+  PlanPlace,
   Profile,
   Readiness,
   Split,
@@ -191,6 +192,8 @@ export interface ExerciseContext {
   history?: HistoryDay[];
   /** The active trip, when planning in Travel mode. */
   trip?: Trip;
+  /** The place the user trains at that day, when the profile has more than one. */
+  place?: PlanPlace;
 }
 
 /** The profile fields and history the exercise agent needs, as a prompt. */
@@ -241,6 +244,14 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
         goalNotes: profile.goalNotes,
         experience: profile.experience,
         trainingLocation: ctx.trip ? `travelling in ${ctx.trip.location}` : equip.location,
+        ...(ctx.place
+          ? {
+              trainingPlace: {
+                name: ctx.place.name,
+                rule: "The user trains at more than one place, each with its own equipment. Today they are here: use only the equipment listed for this place, even where recent sessions used other equipment.",
+              },
+            }
+          : {}),
         equipment: equip.tier,
         homeEquipment: profile.homeEquipment,
         gymEquipment: profile.gymEquipment,

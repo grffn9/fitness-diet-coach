@@ -1,0 +1,399 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { ROOT } from "../src/app.ts";
+import { AuthStore } from "../src/auth.ts";
+import { formatPlan } from "../src/main.ts";
+import { dailyTargets } from "../src/nutrition.ts";
+import { atPlace, parseStay, placeIdOn, placeList, withStay } from "../src/places.ts";
+import { Planner } from "../src/planner.ts";
+import { ValidationError, withProfileDefaults } from "../src/profile.ts";
+import { createServer } from "../src/server.ts";
+import { Store } from "../src/store.ts";
+import { parseTrip } from "../src/travel.ts";
+import type { DayPlan, Profile, Stay } from "../src/types.ts";
+import { meals, profile, scriptedAsker, WORKOUT } from "./helpers.ts";
+
+// 2026-11-30 is a Monday, a training day for the default profile (Mon/Wed/Fri).
+const TODAY = "2026-11-30";
+const NOW = new Date(`${TODAY}T10:00:00`);
+
+const PARENTS = {
+  id: "parents",
+  name: "Parents' house",
+  trainingLocation: "home",
+  equipment: "dumbbells",
+  homeEquipment: "adjustable dumbbells to 25 kg",
+  gymEquipment: "",
+};
+
+/** A student who trains at a campus gym and, on breaks, with dumbbells at their parents'. */
+const student = (overrides: Record<string, unknown> = {}) =>
+  profile({
+    placeName: "WPI apartment",
+    trainingLocation: "gym",
+    equipment: "full_gym",
+    gymEquipment: "campus rec center",
+    injuries: "avoid overhead press",
+    allergies: "peanuts",
+    otherPlaces: [PARENTS],
+    ...overrides,
+  });
+
+const stay = (placeId: string, from: string, to = from): Stay => ({ placeId, from, to });
+
+function dayPlan(date: string, extra: Partial<DayPlan> = {}): DayPlan {
+  return {
+    date,
+    createdAt: `${date}T06:00:00Z`,
+    split: { id: "full_body", label: "Full body", rotation: ["full_body_a"], why: "" },
+    flags: [],
+    workout: { ...WORKOUT },
+    meals: {
+      ...meals(2500, 150),
+      targets: { calories: 2500, proteinG: 150, carbsG: 300, fatG: 70, why: [] },
+      warnings: [],
+    },
+    models: { exercise: "fake", diet: "fake" },
+    ...extra,
+  } as unknown as DayPlan;
+}
+
+function promptOf(calls: { agent: string; messages: { content: string }[] }[], agent: string) {
+  return JSON.parse(calls.find((c) => c.agent === agent)?.messages[0]?.content ?? "{}");
+}
+
+test("the profile keeps a named main location and other places to train", () => {
+  const p = student({ otherPlaces: [PARENTS, { ...PARENTS, id: "", name: "Grandma's" }] });
+  assert.equal(p.placeName, "WPI apartment");
+  assert.equal(p.otherPlaces.length, 2);
+  assert.deepEqual(p.otherPlaces[0], PARENTS);
+  // A new place gets an id from the server; an id the main place uses is never reused.
+  assert.match(p.otherPlaces[1]?.id ?? "", /^[\w-]{8,}$/);
+  assert.notEqual(
+    student({ otherPlaces: [{ ...PARENTS, id: "main" }] }).otherPlaces[0]?.id,
+    "main",
+  );
+  assert.deepEqual(
+    placeList(p).map((place) => place.name),
+    ["WPI apartment", "Parents' house", "Grandma's"],
+  );
+  assert.equal(placeList(profile())[0]?.name, "Main location");
+
+  const problems = (overrides: Record<string, unknown>) => {
+    try {
+      student(overrides);
+      return [];
+    } catch (error) {
+      assert.ok(error instanceof ValidationError);
+      return error.problems;
+    }
+  };
+  assert.match(problems({ otherPlaces: [{ ...PARENTS, name: " " }] }).join(), /needs a name/);
+  assert.match(
+    problems({ otherPlaces: [{ ...PARENTS, name: "wpi apartment" }] }).join(),
+    /different name/,
+  );
+  assert.match(problems({ otherPlaces: [{ ...PARENTS, equipment: "anvil" }] }).join(), /Equipment/);
+  assert.match(problems({ otherPlaces: "parents" }).join(), /list/);
+  const seven = Array.from({ length: 7 }, (_, i) => ({ ...PARENTS, id: "", name: `Place ${i}` }));
+  assert.match(problems({ otherPlaces: seven }).join(), /up to 6/);
+
+  // Profiles saved before locations have one place, with no name.
+  const plain = profile();
+  assert.equal(plain.placeName, "");
+  assert.deepEqual(plain.otherPlaces, []);
+  const old: Partial<Profile> = profile();
+  delete old.placeName;
+  delete old.otherPlaces;
+  assert.deepEqual(withProfileDefaults({ ...old, age: 30 }).otherPlaces, []);
+});
+
+test("a date range picks the place, and the place swaps only the equipment", () => {
+  const p = student();
+  const stays = [stay("parents", "2026-12-14", "2027-01-12"), stay("gone", "2026-12-01")];
+  assert.equal(placeIdOn(p, stays, "2026-12-13"), "main");
+  assert.equal(placeIdOn(p, stays, "2026-12-14"), "parents");
+  assert.equal(placeIdOn(p, stays, "2027-01-12"), "parents");
+  assert.equal(placeIdOn(p, stays, "2027-01-13"), "main");
+  // A stay at a place the profile no longer has falls back to the main place.
+  assert.equal(placeIdOn(p, stays, "2026-12-01"), "main");
+
+  const home = atPlace(p, "parents");
+  assert.equal(home.trainingLocation, "home");
+  assert.equal(home.equipment, "dumbbells");
+  assert.equal(home.homeEquipment, "adjustable dumbbells to 25 kg");
+  assert.equal(home.injuries, "avoid overhead press");
+  assert.equal(home.allergies, "peanuts");
+  assert.equal(p.equipment, "full_gym", "the saved profile is not changed");
+  assert.equal(atPlace(p, "main"), p);
+});
+
+test("a new date range replaces what it overlaps, and the main place clears a range", () => {
+  const winter = [stay("parents", "2026-12-14", "2027-01-12")];
+  // A day back on campus in the middle of the break splits it.
+  assert.deepEqual(withStay(winter, stay("main", "2026-12-20"), TODAY), [
+    stay("parents", "2026-12-14", "2026-12-19"),
+    stay("parents", "2026-12-21", "2027-01-12"),
+  ]);
+  // Filling the gap joins the ranges again.
+  const split = withStay(winter, stay("main", "2026-12-20"), TODAY);
+  assert.deepEqual(withStay(split, stay("parents", "2026-12-20"), TODAY), winter);
+  // Another place takes over the days it covers.
+  assert.deepEqual(withStay(winter, stay("grandma", "2026-12-24", "2026-12-26"), TODAY), [
+    stay("parents", "2026-12-14", "2026-12-23"),
+    stay("grandma", "2026-12-24", "2026-12-26"),
+    stay("parents", "2026-12-27", "2027-01-12"),
+  ]);
+  // Ranges that ended before today are dropped.
+  assert.deepEqual(
+    withStay([stay("parents", "2026-11-01", "2026-11-29")], stay("main", TODAY), TODAY),
+    [],
+  );
+});
+
+test("a date range is checked against the profile's places and today", () => {
+  const p = student();
+  assert.deepEqual(
+    parseStay({ placeId: "parents", from: TODAY }, p, TODAY),
+    stay("parents", TODAY),
+  );
+  assert.deepEqual(
+    parseStay({ placeId: "main", from: "2026-11-20", to: "2026-12-02" }, p, TODAY),
+    stay("main", "2026-11-20", "2026-12-02"),
+  );
+  for (const [input, message] of [
+    [{ placeId: "mars", from: TODAY }, /one of your locations/],
+    [{ placeId: "parents", from: "2026-13-01" }, /From must be a date/],
+    [{ placeId: "parents", from: TODAY, to: "2026-11-29" }, /on or after/],
+    [{ placeId: "parents", from: "2026-11-01", to: "2026-11-29" }, /already passed/],
+    [{ placeId: "parents", from: TODAY, to: "2028-01-01" }, /366 days/],
+    [[], /must be an object/],
+  ] as const) {
+    assert.throws(
+      () => parseStay(input, p, TODAY),
+      (e: unknown) => e instanceof ValidationError && message.test(e.message),
+    );
+  }
+});
+
+test("changing where you are drops later plans made for the other place", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "fdc-places-"));
+  try {
+    const store = new Store(dir);
+    store.saveProfile(student(), TODAY);
+    const main = { id: "main", name: "WPI apartment" };
+    store.savePlan(dayPlan(TODAY, { place: main }));
+    store.savePlan(dayPlan("2026-12-01", { place: main }));
+    store.savePlan(dayPlan("2026-12-02", { place: main }));
+    store.savePlan(dayPlan("2026-12-03"));
+    store.setStay(stay("parents", TODAY, "2026-12-02"), TODAY);
+
+    const reread = new Store(dir);
+    assert.deepEqual(reread.stays, [stay("parents", TODAY, "2026-12-02")]);
+    const raw = JSON.parse(readFileSync(path.join(dir, "coach.json"), "utf8"));
+    assert.deepEqual(raw.stays, [stay("parents", TODAY, "2026-12-02")]);
+    assert.ok(reread.plan(TODAY), "today's plan is kept, to rebuild by hand");
+    assert.equal(reread.plan("2026-12-01"), null);
+    assert.equal(reread.plan("2026-12-02"), null);
+    assert.ok(reread.plan("2026-12-03"), "a plan with no place was made for the main place");
+
+    // Removing the place from the profile removes its dates and the plans made there.
+    reread.savePlan(dayPlan("2026-12-01", { place: { id: "parents", name: "Parents' house" } }));
+    reread.saveProfile(student({ otherPlaces: [] }), TODAY);
+    assert.deepEqual(reread.stays, []);
+    assert.equal(reread.plan("2026-12-01"), null);
+    assert.ok(reread.plan("2026-12-03"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("plans at another place use its equipment and keep every medical and diet rule", async () => {
+  const store = new Store(":memory:");
+  const p = student();
+  store.saveProfile(p);
+  store.setStay(stay("parents", TODAY), TODAY);
+  const targets = dailyTargets(p, [], { trainingDay: true });
+  const dumbbells = {
+    ...WORKOUT,
+    exercises: [
+      {
+        name: "Dumbbell floor press",
+        sets: 3,
+        reps: "10",
+        rest: "90 s",
+        intensity: "RPE 7",
+        notes: "",
+      },
+    ],
+  };
+  const { asker, calls } = scriptedAsker((agent, attempt) => {
+    if (agent === "diet") return meals(targets.calories, targets.proteinG);
+    // The first answer plans the campus gym's barbell; the equipment check sends it back.
+    return attempt === 1
+      ? { ...WORKOUT, exercises: [{ ...WORKOUT.exercises[0], name: "Barbell bench press" }] }
+      : dumbbells;
+  });
+  const planner = new Planner(asker, store, () => NOW);
+  const plan = await planner.plan(TODAY);
+
+  const exercise = promptOf(calls, "exercise");
+  assert.equal(exercise.athlete.equipment, "dumbbells");
+  assert.equal(exercise.athlete.availableEquipment.location, "home");
+  assert.equal(exercise.athlete.trainingPlace.name, "Parents' house");
+  assert.match(exercise.athlete.trainingPlace.rule, /only/);
+  assert.equal(exercise.medical.injuries, "avoid overhead press");
+  const retry = calls.filter((c) => c.agent === "exercise")[1];
+  assert.match(retry?.messages.at(-1)?.content ?? "", /requires barbell which is unavailable/);
+  assert.equal(promptOf(calls, "diet").hardRules.allergies, "peanuts");
+  assert.deepEqual(plan.place, { id: "parents", name: "Parents' house" });
+  assert.equal(plan.workout.exercises[0]?.name, "Dumbbell floor press");
+  assert.match(formatPlan(plan), /Location: Parents' house/);
+
+  // The next day has no range, so it is back at the main place.
+  const next = scriptedAsker((agent) =>
+    agent === "exercise" ? WORKOUT : meals(targets.calories, targets.proteinG),
+  );
+  const tomorrow = await new Planner(next.asker, store, () => NOW).plan("2026-12-02");
+  assert.equal(promptOf(next.calls, "exercise").athlete.equipment, "full_gym");
+  assert.deepEqual(tomorrow.place, { id: "main", name: "WPI apartment" });
+
+  // Someone with one place gets plans as before, with no place on them.
+  const single = new Store(":memory:");
+  single.saveProfile(profile());
+  const one = scriptedAsker((agent) =>
+    agent === "exercise" ? WORKOUT : meals(targets.calories, targets.proteinG),
+  );
+  const plain = await new Planner(one.asker, single, () => NOW).plan(TODAY);
+  assert.equal(plain.place, undefined);
+  assert.equal(promptOf(one.calls, "exercise").athlete.trainingPlace, undefined);
+  assert.doesNotMatch(formatPlan(plain), /Location:/);
+});
+
+test("a trip wins over the place for the day", async () => {
+  const store = new Store(":memory:");
+  const p = student();
+  store.saveProfile(p);
+  store.setStay(stay("parents", TODAY), TODAY);
+  store.startTrip(
+    parseTrip(
+      {
+        location: "Tokyo",
+        durationDays: 3,
+        equipment: "bands",
+        primaryFoodSource: "full_kitchen",
+      },
+      TODAY,
+      NOW,
+    ),
+    TODAY,
+  );
+  const targets = dailyTargets(p, [], { trainingDay: true });
+  const bands = {
+    ...WORKOUT,
+    exercises: [
+      { name: "Band row", sets: 3, reps: "12", rest: "60 s", intensity: "RPE 7", notes: "" },
+    ],
+  };
+  const { asker, calls } = scriptedAsker((agent) =>
+    agent === "exercise" ? bands : meals(targets.calories, targets.proteinG),
+  );
+  const plan = await new Planner(asker, store, () => NOW).plan(TODAY);
+  assert.equal(promptOf(calls, "exercise").athlete.equipment, "bands");
+  assert.equal(plan.travel?.location, "Tokyo");
+  assert.equal(plan.place, undefined);
+});
+
+test("the place API needs a session, checks the range and keeps each user's places apart", async () => {
+  const auth = new AuthStore(":memory:");
+  const { asker } = scriptedAsker(() => WORKOUT);
+  const server = createServer({
+    app: { status: async () => [] },
+    auth,
+    asker,
+    publicDir: path.join(ROOT, "public"),
+    now: () => NOW,
+    log: () => {},
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  interface Reply {
+    error?: string;
+    places: { id: string; name: string }[];
+    stays: Stay[];
+    placeByDate: Record<string, string>;
+    profile: Profile;
+  }
+  const signUp = async (username: string) => {
+    const res = await fetch(`${base}/api/auth/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username, password: `${username}-password-123` }),
+    });
+    const token = ((await res.json()) as { token: string }).token;
+    return async (method: string, url: string, body?: unknown) => {
+      const r = await fetch(base + url, {
+        method,
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: r.status, data: (await r.json()) as Reply };
+    };
+  };
+  try {
+    const anonymous = await fetch(`${base}/api/place`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(stay("parents", TODAY)),
+    });
+    assert.equal(anonymous.status, 401);
+
+    const alice = await signUp("alice");
+    const bob = await signUp("bob");
+    assert.equal((await alice("PUT", "/api/place", stay("main", TODAY))).status, 409);
+    const body = {
+      name: "A",
+      age: 20,
+      sex: "female",
+      heightCm: 165,
+      weightKg: 60,
+      goal: "strength",
+      experience: "beginner",
+      trainingDays: [1, 3, 5],
+      equipment: "full_gym",
+      placeName: "WPI apartment",
+      otherPlaces: [{ ...PARENTS, id: "" }],
+    };
+    const saved = await alice("PUT", "/api/profile", body);
+    assert.equal(saved.status, 200);
+    const parentsId = saved.data.profile.otherPlaces[0]?.id ?? "";
+    assert.deepEqual(saved.data.places, [
+      { id: "main", name: "WPI apartment" },
+      { id: parentsId, name: "Parents' house" },
+    ]);
+    assert.deepEqual(saved.data.placeByDate, { [TODAY]: "main", "2026-12-01": "main" });
+    assert.equal((await bob("PUT", "/api/profile", { ...body, otherPlaces: [] })).status, 200);
+
+    assert.equal((await alice("PUT", "/api/place", { placeId: "mars", from: TODAY })).status, 400);
+    const moved = await alice("PUT", "/api/place", {
+      placeId: parentsId,
+      from: "2026-12-01",
+      to: "2026-12-05",
+    });
+    assert.equal(moved.status, 200);
+    assert.deepEqual(moved.data.stays, [stay(parentsId, "2026-12-01", "2026-12-05")]);
+    assert.deepEqual(moved.data.placeByDate, { [TODAY]: "main", "2026-12-01": parentsId });
+    const state = await alice("GET", "/api/state");
+    assert.deepEqual(state.data.stays, moved.data.stays);
+
+    // Bob has no other places, and can't use Alice's.
+    assert.equal((await bob("GET", "/api/state")).data.stays.length, 0);
+    assert.equal((await bob("PUT", "/api/place", { placeId: parentsId, from: TODAY })).status, 400);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

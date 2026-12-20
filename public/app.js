@@ -44,6 +44,15 @@ const FOOD_SOURCES = {
   kitchenette: "Kitchenette or microwave",
   full_kitchen: "Full kitchen",
 };
+const LOCATION_TYPES = { gym: "Gym", home: "Home", both: "Both gym and home" };
+const PROFILE_EQUIPMENT = {
+  full_gym: "Full gym",
+  home_barbell: "Home gym with barbell",
+  dumbbells: "Dumbbells",
+  bands: "Resistance bands",
+  bodyweight: "Bodyweight only",
+};
+const MAX_OTHER_PLACES = 6;
 const SERVER_URL_KEY = "fdc_server_url";
 // Switching servers reloads the bundle. Pending requests and their responses stay
 // bound to the server (and storage key) this document started with.
@@ -407,6 +416,77 @@ function chips(container, name, options, selected) {
   );
 }
 
+// ---------- Other places to train ----------
+
+/** The rows for the profile's other places, each with its id and its controls. */
+let placeRows = [];
+
+function selectOf(options, value) {
+  const select = h(
+    "select",
+    {},
+    Object.entries(options).map(([key, text]) => h("option", { value: key }, text)),
+  );
+  select.value = value;
+  return select;
+}
+
+/** Adds a row for another place, filled from `place` or blank for a new one. */
+function addPlaceRow(place) {
+  const entry = {
+    id: place?.id ?? "",
+    legend: h("legend"),
+    // No name attributes: the form already has a "name" field for the person.
+    name: h("input", { maxlength: "60", placeholder: "e.g. Parents' house", required: true }),
+    trainingLocation: selectOf(LOCATION_TYPES, place?.trainingLocation ?? "home"),
+    equipment: selectOf(PROFILE_EQUIPMENT, place?.equipment ?? "bodyweight"),
+    homeEquipment: h("textarea", { rows: "2", placeholder: "e.g. dumbbells to 25 kg, bench" }),
+    gymEquipment: h("textarea", { rows: "2", placeholder: "e.g. hotel gym, cable machine" }),
+  };
+  entry.name.value = place?.name ?? "";
+  entry.homeEquipment.value = place?.homeEquipment ?? "";
+  entry.gymEquipment.value = place?.gymEquipment ?? "";
+  entry.row = h(
+    "fieldset",
+    { class: "place-row" },
+    entry.legend,
+    h(
+      "div",
+      { class: "grid" },
+      h("label", {}, "Name", entry.name),
+      h("label", {}, "Gym or home", entry.trainingLocation),
+      h("label", {}, "Primary equipment", entry.equipment),
+    ),
+    h(
+      "div",
+      { class: "grid" },
+      h("label", {}, "Home equipment", entry.homeEquipment),
+      h("label", {}, "Gym equipment", entry.gymEquipment),
+    ),
+    h("button", { type: "button", onclick: () => removePlaceRow(entry) }, "Remove location"),
+  );
+  placeRows.push(entry);
+  $("#other-places")?.append(entry.row);
+  syncPlaceRows();
+  if (!place) entry.name.focus();
+}
+
+function removePlaceRow(entry) {
+  placeRows = placeRows.filter((row) => row !== entry);
+  entry.row.remove();
+  syncPlaceRows();
+  $("#add-place")?.focus?.();
+}
+
+/** Numbers the rows after the main place, and stops at the most places a profile can have. */
+function syncPlaceRows() {
+  placeRows.forEach((row, i) => {
+    row.legend.textContent = `Location ${i + 2}`;
+  });
+  const add = $("#add-place");
+  if (add) add.disabled = placeRows.length >= MAX_OTHER_PLACES;
+}
+
 /** The weekday chips only matter when the user picks the days. */
 function syncTrainingDays() {
   const coach = $("#profile-form").trainingDaysMode.value === "coach";
@@ -434,6 +514,10 @@ function fillProfile(p) {
   );
   chips($("#conditions"), "conditions", CONDITIONS, p?.conditions ?? []);
   chips($("#constraints"), "constraints", CONSTRAINTS, p?.constraints ?? []);
+  placeRows = [];
+  $("#other-places")?.replaceChildren();
+  for (const place of p?.otherPlaces ?? []) addPlaceRow(place);
+  syncPlaceRows();
   $("#profile-title").textContent = p ? "Your profile" : "Set up your profile";
   if (!p) {
     setUnitLabels();
@@ -450,6 +534,7 @@ function fillProfile(p) {
     "goalNotes",
     "experience",
     "trainingDaysMode",
+    "placeName",
     "trainingLocation",
     "equipment",
     "homeEquipment",
@@ -520,10 +605,19 @@ function readProfile() {
     trainingDaysMode: f.trainingDaysMode.value,
     trainingDays: checked("trainingDays").map(Number),
     sessionMinutes: n(f.sessionMinutes.value),
+    placeName: f.placeName.value,
     trainingLocation: f.trainingLocation.value,
     equipment: f.equipment.value,
     homeEquipment: f.homeEquipment.value,
     gymEquipment: f.gymEquipment.value,
+    otherPlaces: placeRows.map((row) => ({
+      id: row.id,
+      name: row.name.value,
+      trainingLocation: row.trainingLocation.value,
+      equipment: row.equipment.value,
+      homeEquipment: row.homeEquipment.value,
+      gymEquipment: row.gymEquipment.value,
+    })),
     preferredSplit: f.preferredSplit.value,
     activityLevel: f.activityLevel.value,
     conditions: checked("conditions"),
@@ -2046,6 +2140,7 @@ async function start() {
   $("#profile-form").addEventListener("submit", saveProfile);
   $("#profile-form").otPtEnrolled.addEventListener("change", syncOtPtVisibility);
   $("#profile-form").trainingDaysMode.addEventListener("change", syncTrainingDays);
+  $("#add-place").addEventListener("click", () => addPlaceRow());
   $("#profile-form").units.addEventListener("change", () => {
     const f = $("#profile-form");
     const toImp = f.units.value === "imperial";

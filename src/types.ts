@@ -17,10 +17,14 @@ export interface Profile {
   /** Weekdays to train, 0 = Sunday. Kept, but unused, while the coach picks the days. */
   trainingDays: number[];
   sessionMinutes: number;
+  /** The main place's name, such as "WPI apartment". Empty when the user never named it. */
+  placeName: string;
   trainingLocation: TrainingLocation;
   equipment: Equipment;
   homeEquipment: string;
   gymEquipment: string;
+  /** Other places the user trains. Stays say which days they are at one. */
+  otherPlaces: TrainingPlace[];
   /** "auto" lets the exercise agent pick the split. */
   preferredSplit: SplitId | "auto";
   activityLevel: "sedentary" | "light" | "moderate" | "active";
@@ -63,6 +67,34 @@ export const GOALS = [
   "general_health",
 ] as const;
 export type Goal = (typeof GOALS)[number];
+
+/** The id of the profile's own place, whose equipment is the profile's. */
+export const MAIN_PLACE_ID = "main";
+/** What the main place is called until the user names it. */
+export const MAIN_PLACE_LABEL = "Main location";
+
+/** Another place the user trains, such as their parents' house, with the equipment there. */
+export interface TrainingPlace {
+  id: string;
+  name: string;
+  trainingLocation: TrainingLocation;
+  equipment: Equipment;
+  homeEquipment: string;
+  gymEquipment: string;
+}
+
+/** Days, "YYYY-MM-DD" from and to inclusive, at one place. Days no stay covers are at the main place. */
+export interface Stay {
+  placeId: string;
+  from: string;
+  to: string;
+}
+
+/** The place a plan was made for, kept so a later change of place can be spotted. */
+export interface PlanPlace {
+  id: string;
+  name: string;
+}
 
 export const TRAINING_DAYS_MODES = ["fixed", "coach"] as const;
 export type TrainingDaysMode = (typeof TRAINING_DAYS_MODES)[number];
@@ -303,6 +335,8 @@ export interface DayPlan {
   models: { exercise: string; diet: string };
   /** The trip this plan was adapted to. Missing on home plans. */
   travel?: PlanTravel;
+  /** The place it was made for, when the profile has more than one. */
+  place?: PlanPlace;
 }
 
 /** One earlier day's main meals and workout, kept to avoid repeating them. */

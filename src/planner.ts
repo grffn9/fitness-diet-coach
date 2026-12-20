@@ -7,6 +7,7 @@ import {
   mealLimits,
   weightTrend,
 } from "./nutrition.ts";
+import { atPlace, placeIdOn, planPlace } from "./places.ts";
 import { assessReadiness } from "./readiness.ts";
 import type { Store } from "./store.ts";
 import { planTravel, travelProfile } from "./travel.ts";
@@ -146,7 +147,11 @@ export class Planner {
     // While a trip is active, plans use its equipment and food source. The home profile keeps
     // the split, and every medical, injury, OT/PT, allergy and diet rule; it is never saved over.
     const trip = this.store.activeTrip(isoDate(this.now()));
-    const profile = travelProfile(homeProfile, trip);
+    // Away from a trip, the place the user is at that day sets the equipment. A trip wins.
+    const placeId = trip ? null : placeIdOn(homeProfile, this.store.stays, date);
+    const place =
+      placeId && homeProfile.otherPlaces.length ? planPlace(homeProfile, placeId) : undefined;
+    const profile = travelProfile(placeId ? atPlace(homeProfile, placeId) : homeProfile, trip);
     const from = addDays(date, -profile.historyDays);
     const yesterday = addDays(date, -1);
     const checkIns = this.store.checkIns(from, date);
@@ -218,6 +223,7 @@ export class Planner {
           rotationNote,
           history,
           ...(trip ? { trip } : {}),
+          ...(place ? { place } : {}),
         },
         progress,
       ),
@@ -249,6 +255,7 @@ export class Planner {
       meals: diet.meals,
       models: { exercise: exercise.model, diet: diet.model },
       ...(trip ? { travel: planTravel(trip) } : {}),
+      ...(place ? { place } : {}),
     };
     this.store.savePlan(plan);
     return plan;

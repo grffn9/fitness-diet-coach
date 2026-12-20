@@ -203,24 +203,6 @@
                 </select>
               </label>
               <label
-                >Where you train
-                <select name="trainingLocation">
-                  <option value="gym">Gym</option>
-                  <option value="home">Home</option>
-                  <option value="both">Both gym and home</option>
-                </select>
-              </label>
-              <label
-                >Primary equipment
-                <select name="equipment">
-                  <option value="full_gym">Full gym</option>
-                  <option value="home_barbell">Home gym with barbell</option>
-                  <option value="dumbbells">Dumbbells</option>
-                  <option value="bands">Resistance bands</option>
-                  <option value="bodyweight">Bodyweight only</option>
-                </select>
-              </label>
-              <label
                 >Workout time limit (minutes)
                 <input name="sessionMinutes" type="number" min="15" max="180" value="60" />
               </label>
@@ -246,6 +228,53 @@
                 </select>
               </label>
             </div>
+            <div class="field">
+              <label
+                >Training days
+                <select name="trainingDaysMode">
+                  <option value="fixed">I'll pick the days</option>
+                  <option value="coach">Let the coach choose</option>
+                </select>
+              </label>
+              <div class="chips" id="training-days" role="group" aria-label="Days you train"></div>
+              <p id="coach-days-note" class="muted small" hidden>
+                The coach plans 3 to 6 sessions a week from your experience, split and medical
+                notes, with rest days between them. A skipped session moves to the next day.
+              </p>
+            </div>
+          </fieldset>
+
+          <fieldset>
+            <legend>Where you train</legend>
+            <p class="muted small">
+              Train in more than one place, such as a campus gym during the semester and your
+              parents' house on breaks? Add each place. Then tell the coach where you are on the
+              dashboard, for a day or a range of dates, and it plans with the equipment there.
+            </p>
+            <div class="grid">
+              <label
+                >Main location name (optional)
+                <input name="placeName" maxlength="60" placeholder="e.g. WPI apartment" />
+              </label>
+              <label
+                >Gym or home
+                <select name="trainingLocation">
+                  <option value="gym">Gym</option>
+                  <option value="home">Home</option>
+                  <option value="both">Both gym and home</option>
+                </select>
+              </label>
+              <label
+                >Primary equipment
+                <select name="equipment">
+                  <option value="full_gym">Full gym</option>
+                  <option value="home_barbell">Home gym with barbell</option>
+                  <option value="dumbbells">Dumbbells</option>
+                  <option value="bands">Resistance bands</option>
+                  <option value="bodyweight">Bodyweight only</option>
+                </select>
+              </label>
+            </div>
             <div class="grid">
               <label
                 >Home equipment
@@ -264,20 +293,8 @@
                 ></textarea>
               </label>
             </div>
-            <div class="field">
-              <label
-                >Training days
-                <select name="trainingDaysMode">
-                  <option value="fixed">I'll pick the days</option>
-                  <option value="coach">Let the coach choose</option>
-                </select>
-              </label>
-              <div class="chips" id="training-days" role="group" aria-label="Days you train"></div>
-              <p id="coach-days-note" class="muted small" hidden>
-                The coach plans 3 to 6 sessions a week from your experience, split and medical
-                notes, with rest days between them. A skipped session moves to the next day.
-              </p>
-            </div>
+            <div id="other-places"></div>
+            <button type="button" id="add-place">Add another location</button>
           </fieldset>
 
           <fieldset>
