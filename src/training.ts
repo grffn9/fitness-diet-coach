@@ -320,6 +320,26 @@ export function availableEquipment(profile: Profile): EquipmentContext {
   return { location, tier, notes, disallowed };
 }
 
+/** The session length the coach picks when the user leaves workout time to it. */
+export const COACH_SESSION_MINUTES: Record<Profile["experience"], number> = {
+  beginner: 45,
+  intermediate: 60,
+  advanced: 75,
+};
+
+/**
+ * How long today's session may run: the user's own limit, or the coach's pick for their
+ * experience when they left it to the coach. `chosenBy` says which, for the prompt.
+ */
+export function sessionLength(profile: Pick<Profile, "sessionMinutes" | "experience">): {
+  minutes: number;
+  chosenBy: "user" | "coach";
+} {
+  return typeof profile.sessionMinutes === "number"
+    ? { minutes: profile.sessionMinutes, chosenBy: "user" }
+    : { minutes: COACH_SESSION_MINUTES[profile.experience] ?? 60, chosenBy: "coach" };
+}
+
 export interface RecentDay {
   date: string;
   plan?: DayPlan;
@@ -407,7 +427,8 @@ export function workoutGuardrails(
     recovery === "recovery" ? 4 : recovery === "reduced" ? Math.min(6, baseMaxRpe) : baseMaxRpe;
   const maxSetsPerExercise =
     recovery === "recovery" ? 2 : recovery || clearanceHold || deload ? 3 : 6;
-  const timeCapSets = Math.max(4, Math.floor(profile.sessionMinutes / 2));
+  const minutes = sessionLength(profile).minutes;
+  const timeCapSets = Math.max(4, Math.floor(minutes / 2));
   const volumeCap =
     recovery === "recovery" ? 6 : recovery === "reduced" ? 10 : deload ? 12 : timeCapSets;
   const maxTotalSets = Math.min(timeCapSets, volumeCap);
@@ -453,9 +474,7 @@ export function workoutGuardrails(
       } Follow clinician restrictions in all cases.`,
     );
   }
-  rules.push(
-    `Time bound: fit within ${profile.sessionMinutes} minutes (max ${maxTotalSets} total working sets).`,
-  );
+  rules.push(`Time bound: fit within ${minutes} minutes (max ${maxTotalSets} total working sets).`);
 
   return {
     clearanceHold,
@@ -585,15 +604,16 @@ export function checkWorkoutSafety(
   const equip = availableEquipment(profile);
 
   // 1. Time limits
-  if (plan.durationMinutes > profile.sessionMinutes) {
+  const minutes = sessionLength(profile).minutes;
+  if (plan.durationMinutes > minutes) {
     problems.push(
-      `durationMinutes (${plan.durationMinutes} min) exceeds available workout time (${profile.sessionMinutes} min)`,
+      `durationMinutes (${plan.durationMinutes} min) exceeds available workout time (${minutes} min)`,
     );
   }
   const totalSets = plan.exercises.reduce((sum, e) => sum + e.sets, 0);
   if ((ctx.trainingDay || ctx.recovery) && totalSets > guardrails.maxTotalSets) {
     problems.push(
-      `total working sets (${totalSets}) exceeds time/volume limit (${guardrails.maxTotalSets} sets for ${profile.sessionMinutes} min)`,
+      `total working sets (${totalSets}) exceeds time/volume limit (${guardrails.maxTotalSets} sets for ${minutes} min)`,
     );
   }
 

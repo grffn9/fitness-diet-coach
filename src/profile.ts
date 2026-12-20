@@ -1,5 +1,6 @@
 import {
   BUDGET_PERIODS,
+  COACH_DECIDES,
   CONDITIONS,
   CONSTRAINTS,
   DIET_STYLES,
@@ -10,6 +11,7 @@ import {
   SPLITS,
   TRAINING_LOCATIONS,
   type CheckIn,
+  type CoachDecides,
   type ExternalWorkout,
   type OtPtStatus,
   type Profile,
@@ -44,6 +46,23 @@ export class Reader {
     if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) {
       this.problems.push(`${label} must be a number from ${min} to ${max}`);
       return fallback ?? min;
+    }
+    return value;
+  }
+
+  /** A number, or "auto" when the user leaves the value to the coach. */
+  numberOrCoach(
+    key: string,
+    label: string,
+    min: number,
+    max: number,
+    fallback: number,
+  ): number | CoachDecides {
+    if (this.input[key] === COACH_DECIDES) return COACH_DECIDES;
+    const before = this.problems.length;
+    const value = this.number(key, label, min, max, fallback);
+    if (this.problems.length > before) {
+      this.problems[this.problems.length - 1] += ', or "auto" to let the coach decide';
     }
     return value;
   }
@@ -165,7 +184,7 @@ export function parseProfile(input: unknown): Profile {
       "advanced",
     ] as const),
     trainingDays: trainingDays.sort(),
-    sessionMinutes: r.number("sessionMinutes", "Session length", 15, 180, 60),
+    sessionMinutes: r.numberOrCoach("sessionMinutes", "Session length", 15, 180, 60),
     trainingLocation: r.choice("trainingLocation", "Training location", TRAINING_LOCATIONS, "gym"),
     equipment: r.choice("equipment", "Equipment", EQUIPMENT),
     homeEquipment: r.text("homeEquipment", 2000),
@@ -188,9 +207,9 @@ export function parseProfile(input: unknown): Profile {
     allergies: r.text("allergies"),
     dislikes: r.text("dislikes"),
     favoriteMeals: r.text("favoriteMeals"),
-    mealsPerDay: r.number("mealsPerDay", "Meals per day", 2, 6, 3),
-    cookingMinutes: r.number("cookingMinutes", "Cooking time", 5, 240, 45),
-    eatingMinutes: r.number("eatingMinutes", "Eating time", 5, 240, 30),
+    mealsPerDay: r.numberOrCoach("mealsPerDay", "Meals per day", 2, 6, 3),
+    cookingMinutes: r.numberOrCoach("cookingMinutes", "Cooking time", 5, 240, 45),
+    eatingMinutes: r.numberOrCoach("eatingMinutes", "Eating time", 5, 240, 30),
     foodBudgetAmount: r.optionalNumber("foodBudgetAmount", "Food budget", 0, 10000),
     foodBudgetPeriod: r.choice("foodBudgetPeriod", "Food budget period", BUDGET_PERIODS, "weekly"),
     foodBudgetNotes: r.text("foodBudgetNotes", 2000),
