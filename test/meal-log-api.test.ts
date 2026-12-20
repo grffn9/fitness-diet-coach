@@ -121,6 +121,92 @@ test("a photo is estimated, approved with an edit, counted in the day, and can b
   }
 });
 
+test("a logged meal is edited in place without asking the model, and the day follows", async () => {
+  const store = new Store(":memory:");
+  store.saveProfile(profile());
+  store.savePlan(planFor(TODAY));
+  const { asker, tasks } = taskAsker();
+  const { call, close } = await serve({ store, planner: new Planner(asker, store, () => NOW) });
+  try {
+    const latte = (await call("POST", "/api/meal-log", { title: "Latte", calories: 190 })).body
+      .logged as LoggedMeal;
+    const lunch = (
+      await call("POST", "/api/meal-log", {
+        ...burritoEstimate(),
+        replaces: { slot: "Lunch", title: "Lunch bowl" },
+        source: "photo",
+        model: "Vision model",
+      })
+    ).body.logged as LoggedMeal;
+
+    const url = `/api/meal-log?date=${TODAY}&id=${lunch.id}`;
+    const edited = await call("PUT", url, {
+      title: "Chicken burrito bowl, extra rice",
+      calories: 820,
+      proteinG: 52,
+      carbsG: 115,
+      fatG: 15,
+      fiberG: 12,
+      sugarG: 3,
+      sodiumMg: 950,
+      alcoholDrinks: 0,
+    });
+    assert.equal(edited.status, 200);
+    const log = edited.body.logged as LoggedMeal;
+    assert.equal(log.id, lunch.id, "the same meal, not a new one");
+    assert.equal(log.date, TODAY);
+    assert.equal(log.createdAt, lunch.createdAt);
+    assert.equal(log.title, "Chicken burrito bowl, extra rice");
+    assert.equal(log.calories, 820);
+    assert.equal(log.edited, true);
+    assert.deepEqual(log.replaces, lunch.replaces, "what it replaced doesn't change");
+    assert.deepEqual(log.items, lunch.items);
+    assert.equal(log.source, "photo");
+    assert.equal(log.model, "Vision model");
+    assert.deepEqual(tasks, [], "editing never asks the model");
+    assert.deepEqual(
+      store.mealLogs(TODAY).map((m) => [m.id, m.calories]),
+      [
+        [latte.id, 190],
+        [lunch.id, 820],
+      ],
+      "the meal keeps its place in the day",
+    );
+
+    const intake = (edited.body.intake as Record<string, DayIntake>)[TODAY]!;
+    assert.equal(intake.totals.calories, 700 + 700 + 190 + 820);
+    assert.equal(intake.planned[1]!.replacedBy, lunch.id, "it still stands in for the lunch");
+    const day = (
+      edited.body.history as { date: string; eaten: { calories: number } | null }[]
+    ).find((d) => d.date === TODAY);
+    assert.equal(day?.eaten?.calories, 2410, "the history shows the corrected day");
+    const dining = (await call("GET", "/api/dining")).body;
+    assert.equal((dining.loggedToday as { calories: number }).calories, 190 + 820);
+
+    // A field left out keeps its value; a bad one changes nothing.
+    const partial = await call("PUT", url, { fatG: 20 });
+    assert.equal((partial.body.logged as LoggedMeal).calories, 820);
+    assert.equal((partial.body.logged as LoggedMeal).fatG, 20);
+    const bad = await call("PUT", url, { title: "", calories: -5 });
+    assert.equal(bad.status, 400);
+    assert.equal(store.mealLogs(TODAY)[1]!.title, "Chicken burrito bowl, extra rice");
+
+    assert.equal(
+      (await call("PUT", `/api/meal-log?date=${TODAY}&id=nope`, { calories: 1 })).status,
+      404,
+    );
+    assert.equal(
+      (await call("PUT", `/api/meal-log?date=2026-12-19&id=${lunch.id}`, { calories: 1 })).status,
+      404,
+      "a meal is found only on its own date",
+    );
+    assert.equal((await call("PUT", "/api/meal-log?date=bad&id=x", {})).status, 400);
+    assert.deepEqual(tasks, []);
+  } finally {
+    await close();
+  }
+});
+
 test("meal log requests are checked, and a photo with no reader asks for words", async () => {
   const store = new Store(":memory:");
   const { asker } = taskAsker({ photos: false });
@@ -180,6 +266,17 @@ test("each signed-in person sees only their own logged meals", async () => {
     assert.equal(
       (await call("DELETE", `/api/meal-log?date=${TODAY}&id=${id}`, undefined, blair)).status,
       404,
+    );
+    assert.equal(
+      (await call("PUT", `/api/meal-log?date=${TODAY}&id=${id}`, { calories: 1 }, blair)).status,
+      404,
+      "one person can't edit another's meal",
+    );
+    const own = (await call("GET", "/api/state", undefined, alex)).body;
+    assert.equal(
+      (own.intake as Record<string, DayIntake>)[TODAY]!.logged[0]!.calories,
+      900,
+      "and the attempt leaves it as it was",
     );
     assert.equal((await call("POST", "/api/meal-log", { title: "Ramen" })).status, 401);
   } finally {

@@ -299,6 +299,20 @@ export class Store {
     return meal;
   }
 
+  /**
+   * Puts a changed meal in place of the logged one with its id on its date, keeping its place in
+   * the day. Returns false when there was no such meal.
+   */
+  replaceMealLog(meal: LoggedMeal): boolean {
+    let found = false;
+    this.update((data) => {
+      const day = data.mealLogs[meal.date] ?? [];
+      found = day.some((m) => m.id === meal.id);
+      if (found) data.mealLogs[meal.date] = day.map((m) => (m.id === meal.id ? meal : m));
+    });
+    return found;
+  }
+
   /** Removes one logged meal. Returns false when there was no such meal. */
   deleteMealLog(date: string, id: string): boolean {
     let found = false;

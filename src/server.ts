@@ -23,6 +23,7 @@ import {
   MealNotFoundError,
   MealTextRequiredError,
   parseLoggedMeal,
+  parseMealEdit,
   parseMealEstimateRequest,
 } from "./meal-log.ts";
 import { dailyTargets, weightTrend } from "./nutrition.ts";
@@ -863,6 +864,24 @@ export function createServer(deps: ServerDeps): http.Server {
           if (!store.profile) throw new HttpError(409, "Fill in your profile first");
           const now = (deps.now ?? (() => new Date()))();
           const logged = store.saveMealLog(parseLoggedMeal(await readJson(req), isoDate(now), now));
+          const state = dashboardState({ store, planner, now: deps.now });
+          return sendJson(
+            res,
+            200,
+            { ...state, ...(user ? { authenticated: true, user } : {}), logged },
+            cors,
+          );
+        }
+        case "PUT /api/meal-log": {
+          // Changes the numbers of a meal already logged. No model is asked.
+          const { user, store, planner } = requireUserContext(req);
+          const date = url.searchParams.get("date") ?? "";
+          const id = url.searchParams.get("id") ?? "";
+          if (!DATE.test(date)) throw new HttpError(400, "date must be YYYY-MM-DD");
+          const saved = store.mealLogs(date).find((meal) => meal.id === id);
+          if (!saved) throw new HttpError(404, "No such logged meal");
+          const logged = parseMealEdit(await readJson(req), saved);
+          if (!store.replaceMealLog(logged)) throw new HttpError(404, "No such logged meal");
           const state = dashboardState({ store, planner, now: deps.now });
           return sendJson(
             res,
