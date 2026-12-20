@@ -9,6 +9,7 @@ import {
   mealLimits,
   minutesOfDay,
 } from "./nutrition.ts";
+import { activeTherapies, THERAPY_NAMES } from "./profile.ts";
 import { dietTravelPrompt, exerciseTravelPrompt } from "./travel.ts";
 import {
   availableEquipment,
@@ -138,7 +139,7 @@ export const SAFETY = `You are not a doctor. Never diagnose or change medication
 export const EXERCISE_INSTRUCTIONS = `You are an expert strength and conditioning coach writing one day's training session.
 ${SAFETY}
 Use the split and session type you are given; do not switch splits. Never repeat the previous session's exact exercise list; vary exercises or variations. Fit the entire session (warm-up, exercises, cool-down) within the available workout time and only use equipment available at the user's training location.
-If the user has an active OT/PT routine, incorporate their recommended OT/PT exercises into the session and strictly obey all clinician restrictions and injury rules.
+medical.therapies lists every physical (PT) and occupational therapy (OT) program the user attends now, one per condition. Incorporate the recommended exercises from each program into the session and strictly obey every program's clinician restrictions and all injury rules.
 Enforce safety guardrails: respect clinician-clearance holds (keep RPE 6 or below, no high-impact or heavy axial lifts), respect deloads (reduce sets and keep RPE 7 or below), and keep progression bounded (small increments only when recent sessions went well; hold or reduce after pain, high RPE, or skipped sessions). Mention loads from the notes when you have them.
 When the prompt has a travel section, the user is away from home: use only the travel equipment it lists, suited to a hotel room, hotel gym or park, and still obey every medical, injury and OT/PT rule.
 On a rest day, give a short recovery routine (walking, mobility, stretching, and any gentle OT/PT work if enrolled) and no lifting.
@@ -249,7 +250,12 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
         records: profile.medicalNotes.slice(0, 8000),
         clearedByDoctor: profile.doctorCleared,
         needsClearance: needsClearance(profile, ctx.flags),
-        otPt: profile.otPt,
+        therapies: activeTherapies(profile).map((t) => ({
+          type: THERAPY_NAMES[t.kind],
+          condition: t.condition,
+          recommendedExercises: t.recommendedExercises,
+          clinicianRestrictions: t.clinicianRestrictions,
+        })),
         hardRules: rules,
       },
       guardrails: {

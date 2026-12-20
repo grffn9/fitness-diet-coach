@@ -10,6 +10,7 @@ import type {
   TrainingLocation,
   WorkoutPlan,
 } from "./types.ts";
+import { activeTherapies, THERAPY_SHORT_NAMES } from "./profile.ts";
 
 const SPLIT_TABLE: Record<SplitId, Omit<Split, "why">> = {
   full_body: { id: "full_body", label: "Full body", rotation: ["full_body_a", "full_body_b"] },
@@ -98,14 +99,13 @@ export function medicalFlags(profile: Profile): string[] {
   for (const condition of profile.conditions) {
     flags.add(condition.endsWith("_diabetes") ? "diabetes" : condition);
   }
-  const otPtText = profile.otPt?.enrolled
-    ? [profile.otPt.condition, profile.otPt.clinicianRestrictions]
-    : [];
-  const text = [profile.injuries, profile.medications, profile.medicalNotes, ...otPtText].join(
+  const therapies = activeTherapies(profile);
+  const therapyText = therapies.flatMap((t) => [t.condition, t.clinicianRestrictions]);
+  const text = [profile.injuries, profile.medications, profile.medicalNotes, ...therapyText].join(
     "\n",
   );
   for (const [pattern, flag] of TEXT_FLAGS) if (pattern.test(text)) flags.add(flag);
-  if (profile.otPt?.enrolled) flags.add("ot_pt");
+  if (therapies.length) flags.add("ot_pt");
   if (profile.age >= 65) flags.add("older_adult");
   return [...flags].sort();
 }
@@ -611,29 +611,28 @@ export function checkWorkoutSafety(
     }
   }
 
-  // 3. Active OT/PT recommended exercises
-  if (profile.otPt?.enrolled && profile.otPt.recommendedExercises.trim()) {
-    const fullWorkoutText = [
-      ...plan.warmup,
-      ...plan.exercises.map((e) => `${e.name} ${e.notes}`),
-      ...plan.cooldown,
-    ].join("\n");
-    const items = profile.otPt.recommendedExercises
+  // 3. Recommended exercises from every active PT and OT program
+  const therapies = activeTherapies(profile);
+  const fullWorkoutText = [
+    ...plan.warmup,
+    ...plan.exercises.map((e) => `${e.name} ${e.notes}`),
+    ...plan.cooldown,
+  ].join("\n");
+  for (const therapy of therapies) {
+    const items = therapy.recommendedExercises
       .split(/[,;\n]+|\band\b/i)
       .map((s) => s.trim())
       .filter((s) => keywords(s).length > 0);
     for (const item of items) {
       if (!matchesKeywords(fullWorkoutText, keywords(item))) {
-        problems.push(`missing active OT/PT exercise/routine: "${item}"`);
+        const kind = THERAPY_SHORT_NAMES[therapy.kind];
+        problems.push(`missing active ${kind} exercise/routine: "${item}"`);
       }
     }
   }
 
   // 4. Clinician & injury restrictions
-  const restrictionSources = [
-    profile.otPt?.enrolled ? profile.otPt.clinicianRestrictions : "",
-    profile.injuries,
-  ]
+  const restrictionSources = [...therapies.map((t) => t.clinicianRestrictions), profile.injuries]
     .filter(Boolean)
     .join("\n");
   const restrictionPhrases: string[] = [];
