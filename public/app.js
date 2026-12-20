@@ -308,6 +308,7 @@ function resetUserState() {
   const checkInSave = $("#checkin-save");
   if (checkInSave) checkInSave.disabled = false;
   $("#external-workouts")?.replaceChildren();
+  $("#therapies")?.replaceChildren();
   $("#readiness")?.replaceChildren();
   $("#profile-errors").hidden = true;
   $("#checkin-msg").textContent = "";
@@ -416,9 +417,51 @@ function syncCoachChoices() {
   for (const key of COACH_FIELDS) f[key].disabled = f[`${key}Auto`].checked;
 }
 
-function syncOtPtVisibility() {
-  const details = $("#ot-pt-details");
-  if (details) details.style.display = $("#profile-form").otPtEnrolled.checked ? "" : "none";
+/** The most PT and OT programs a profile holds, as the server allows. */
+const MAX_THERAPIES = 20;
+
+function syncTherapyButton() {
+  $("#add-therapy").disabled = $("#therapies").children.length >= MAX_THERAPIES;
+}
+
+/** Adds a PT or OT program to the profile form, blank and attended when none is given. */
+function addTherapyRow(therapy) {
+  const row = $("#therapy-row").content.firstElementChild.cloneNode(true);
+  const field = (name) => row.querySelector(`[name="${name}"]`);
+  if (therapy) {
+    field("therapyKind").value = therapy.kind;
+    field("therapyActive").checked = therapy.active;
+    field("therapyCondition").value = therapy.condition;
+    field("therapyExercises").value = therapy.recommendedExercises;
+    field("therapyRestrictions").value = therapy.clinicianRestrictions;
+  }
+  row.querySelector("[data-remove-therapy]").addEventListener("click", () => {
+    row.remove();
+    syncTherapyButton();
+    $("#add-therapy").focus();
+  });
+  $("#therapies").append(row);
+  syncTherapyButton();
+  if (!therapy) field("therapyKind").focus();
+}
+
+function fillTherapies(therapies) {
+  fill($("#therapies"));
+  for (const therapy of therapies) addTherapyRow(therapy);
+  syncTherapyButton();
+}
+
+function readTherapies() {
+  return Array.from($("#therapies").children, (row) => {
+    const field = (name) => row.querySelector(`[name="${name}"]`);
+    return {
+      kind: field("therapyKind").value,
+      active: field("therapyActive").checked,
+      condition: field("therapyCondition").value,
+      recommendedExercises: field("therapyExercises").value,
+      clinicianRestrictions: field("therapyRestrictions").value,
+    };
+  });
 }
 
 function fillProfile(p) {
@@ -435,9 +478,9 @@ function fillProfile(p) {
   chips($("#conditions"), "conditions", CONDITIONS, p?.conditions ?? []);
   chips($("#constraints"), "constraints", CONSTRAINTS, p?.constraints ?? []);
   $("#profile-title").textContent = p ? "Your profile" : "Set up your profile";
+  fillTherapies(p?.therapies ?? []);
   if (!p) {
     setUnitLabels();
-    syncOtPtVisibility();
     syncCoachChoices();
     return;
   }
@@ -489,12 +532,6 @@ function fillProfile(p) {
   f.foodBudgetAmount.value = p.foodBudgetAmount ?? "";
   f.drinksPerWeek.value = p.drinksPerWeek ?? "";
   f.doctorCleared.checked = p.doctorCleared;
-  const otPt = p.otPt ?? {};
-  f.otPtEnrolled.checked = Boolean(otPt.enrolled);
-  f.otPtCondition.value = otPt.condition ?? "";
-  f.otPtRecommendedExercises.value = otPt.recommendedExercises ?? "";
-  f.otPtClinicianRestrictions.value = otPt.clinicianRestrictions ?? "";
-  syncOtPtVisibility();
   setUnitLabels();
 }
 
@@ -532,12 +569,7 @@ function readProfile() {
     medications: f.medications.value,
     medicalNotes: f.medicalNotes.value,
     doctorCleared: f.doctorCleared.checked,
-    otPt: {
-      enrolled: f.otPtEnrolled.checked,
-      condition: f.otPtCondition.value,
-      recommendedExercises: f.otPtRecommendedExercises.value,
-      clinicianRestrictions: f.otPtClinicianRestrictions.value,
-    },
+    therapies: readTherapies(),
     dietStyle: f.dietStyle.value,
     constraints: checked("constraints"),
     allergies: f.allergies.value,
@@ -2049,7 +2081,7 @@ async function start() {
     .forEach((b) => b.addEventListener("click", () => setAuthMode(b.dataset.authMode)));
   $("#sign-out").addEventListener("click", signOutUser);
   $("#profile-form").addEventListener("submit", saveProfile);
-  $("#profile-form").otPtEnrolled.addEventListener("change", syncOtPtVisibility);
+  $("#add-therapy").addEventListener("click", () => addTherapyRow());
   for (const key of COACH_FIELDS) {
     $("#profile-form")[`${key}Auto`].addEventListener("change", syncCoachChoices);
   }

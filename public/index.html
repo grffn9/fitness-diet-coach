@@ -326,37 +326,14 @@
           </fieldset>
 
           <fieldset>
-            <legend>OT / PT care</legend>
-            <label class="check">
-              <input type="checkbox" name="otPtEnrolled" />
-              Currently enrolled in occupational or physical therapy (OT/PT)
-            </label>
-            <div id="ot-pt-details">
-              <label
-                >Condition or reason for OT/PT
-                <textarea
-                  name="otPtCondition"
-                  rows="2"
-                  placeholder="e.g. post-ACL rehab, rotator cuff tendinopathy"
-                ></textarea>
-              </label>
-              <label
-                >Recommended exercises or routines
-                <textarea
-                  name="otPtRecommendedExercises"
-                  rows="2"
-                  placeholder="e.g. terminal knee extensions, band external rotations 3x15"
-                ></textarea>
-              </label>
-              <label
-                >Clinician restrictions
-                <textarea
-                  name="otPtClinicianRestrictions"
-                  rows="2"
-                  placeholder="e.g. no deep squats below 90 degrees, no overhead pressing"
-                ></textarea>
-              </label>
-            </div>
+            <legend>PT and OT</legend>
+            <p class="muted small">
+              Add a program for each thing you see a physical or occupational therapist for.
+              Workouts include the exercises and follow the restrictions of every program you attend
+              now.
+            </p>
+            <div id="therapies"></div>
+            <button type="button" id="add-therapy">Add a PT or OT program</button>
           </fieldset>
 
           <fieldset>
@@ -542,6 +519,51 @@
             <button type="submit" class="primary">Save and go to dashboard</button>
           </div>
         </form>
+        <template id="therapy-row">
+          <fieldset class="therapy">
+            <legend>OT/PT program</legend>
+            <label
+              >Type
+              <select name="therapyKind">
+                <option value="pt">Physical therapy (PT)</option>
+                <option value="ot">Occupational therapy (OT)</option>
+                <option value="unspecified">PT or OT (not recorded)</option>
+              </select>
+            </label>
+            <label class="check">
+              <input type="checkbox" name="therapyActive" checked />
+              I attend this program now
+            </label>
+            <label
+              >Condition or reason
+              <textarea
+                name="therapyCondition"
+                rows="2"
+                maxlength="2000"
+                placeholder="e.g. post-ACL rehab, wrist fracture recovery"
+              ></textarea>
+            </label>
+            <label
+              >Recommended exercises or routines
+              <textarea
+                name="therapyExercises"
+                rows="2"
+                maxlength="4000"
+                placeholder="e.g. terminal knee extensions, putty grip squeezes 3x15"
+              ></textarea>
+            </label>
+            <label
+              >Clinician restrictions
+              <textarea
+                name="therapyRestrictions"
+                rows="2"
+                maxlength="4000"
+                placeholder="e.g. no deep squats below 90 degrees, no heavy gripping"
+              ></textarea>
+            </label>
+            <button type="button" data-remove-therapy>Remove program</button>
+          </fieldset>
+        </template>
       </section>
 
       <!-- Dashboard -->

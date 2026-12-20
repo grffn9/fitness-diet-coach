@@ -651,8 +651,24 @@ details summary:hover {
   padding-top: var(--space-4);
   border-top: 1px solid var(--line);
 }
-#ot-pt-details > :first-child {
-  margin-top: 0;
+/* Numbered like the server's problems ("OT/PT program 2 ..."), so a person can find the one meant. */
+#therapies {
+  counter-reset: therapy;
+}
+#therapies .therapy {
+  counter-increment: therapy;
+  margin-top: var(--space-6);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--control);
+}
+#therapies .therapy legend {
+  font-weight: 600;
+}
+#therapies .therapy legend::after {
+  content: " " counter(therapy);
+}
+#add-therapy {
+  margin-top: var(--space-3);
 }
 #profile-errors ul,
 #auth-error ul {

@@ -29,7 +29,8 @@ export interface Profile {
   medications: string;
   medicalNotes: string;
   doctorCleared: boolean;
-  otPt: OtPtStatus;
+  /** Every PT and OT program, current or past, in the order the person listed them. */
+  therapies: TherapyProgram[];
 
   dietStyle: DietStyle;
   constraints: Constraint[];
@@ -82,8 +83,18 @@ export type BudgetPeriod = (typeof BUDGET_PERIODS)[number];
 export const DRINKING_LEVELS = ["none", "occasional", "moderate", "regular"] as const;
 export type DrinkingLevel = (typeof DRINKING_LEVELS)[number];
 
-export interface OtPtStatus {
-  enrolled: boolean;
+/** "unspecified" is for programs saved before PT and OT were told apart. */
+export const THERAPY_KINDS = ["pt", "ot", "unspecified"] as const;
+export type TherapyKind = (typeof THERAPY_KINDS)[number];
+
+/** The most PT and OT programs one profile can hold. */
+export const MAX_THERAPIES = 20;
+
+/** One physical or occupational therapy program, for one condition. */
+export interface TherapyProgram {
+  kind: TherapyKind;
+  /** Whether the person attends it now. Only active programs shape workouts. */
+  active: boolean;
   condition: string;
   recommendedExercises: string;
   clinicianRestrictions: string;
