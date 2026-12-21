@@ -447,7 +447,7 @@ export function discardRebalance(planner: Planner, id: string): boolean {
   return true;
 }
 
-const limitsOf = (g: MealLimits): MealLimits => ({
+export const limitsOf = (g: MealLimits): MealLimits => ({
   dailyBudget: g.dailyBudget,
   budgetNote: g.budgetNote,
   cookingMinutes: g.cookingMinutes,

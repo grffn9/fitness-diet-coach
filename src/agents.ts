@@ -17,6 +17,7 @@ import {
   availableEquipment,
   checkWorkoutRotation,
   checkWorkoutSafety,
+  extraSessionKeys,
   FLAG_RULES,
   needsClearance,
   sessionLength,
@@ -161,6 +162,7 @@ Use the split and session type you are given; do not switch splits. Never repeat
 medical.therapies lists every physical (PT) and occupational therapy (OT) program the user attends now, one per condition. Strictly obey every program's clinician restrictions and all injury rules.
 Each program's recommendedExercises is the user's note from their clinician, in whatever form they entered it. Infer from it what you can about what belongs in today's sessions, using recentHistory when that depends on earlier days, and include it. Where the note is unclear or says nothing, go on with what it does tell you. When you leave out something the note asks for today, say which and why in cautions; a restriction or injury rule always wins over a recommendation.
 athlete.maxSessionsPerDay is the most sessions the day may hold, this main session included. Below that limit you may add sessions at other times of day in extraSessions. Use one when a program's clinician restrictions keep its exercises apart from the workout (for example OT exercises that must not be part of a workout), or when the goal is better served by a second short session, such as a nightly stretch or an easy run for someone training for a marathon or another endurance event. Most days need no extra session, so never add one just to fill the limit. Every extra session follows the same medical, injury, equipment, time and intensity rules as the main one. When maxSessionsPerDay is 1 there is no room for another session: if a program forbids its exercises in the workout, leave them out and say so in cautions.
+In recentHistory, "planned" and "reported" are about the main session; a day's "extraSessions" lists each extra session's exercises and what the user "reported" for it (done, partial or skipped; missing when they didn't say). Use it to see whether those sessions are getting done.
 Enforce safety guardrails: respect clinician-clearance holds (keep RPE 6 or below, no high-impact or heavy axial lifts), respect deloads (reduce sets and keep RPE 7 or below), and keep progression bounded (small increments only when recent sessions went well; hold or reduce after pain, high RPE, or skipped sessions). Mention loads from the notes when you have them.
 When the prompt has a travel section, the user is away from home: use only the travel equipment it lists, suited to a hotel room, hotel gym or park, and still obey every medical, injury and OT/PT rule.
 On a rest day, give a short recovery routine (walking, mobility, stretching, and any gentle OT/PT work if enrolled) and no lifting.
@@ -225,17 +227,11 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
     planned: plan
       ? {
           sessionType: plan.workout.sessionType,
-          exercises: plan.workout.exercises.map(
-            (e) => `${e.name} ${e.sets}x${e.reps} @ ${e.intensity}`,
-          ),
-          // Therapy work often sits in the warm-up, cool-down or its own session, and the
-          // coach needs it to tell when every-other-day or weekly work is next due.
+          exercises: plan.workout.exercises.map(exerciseLine),
+          // Therapy work often sits in the warm-up or cool-down, and the coach needs it
+          // to tell when work due every few days is next due.
           warmup: plan.workout.warmup,
           cooldown: plan.workout.cooldown,
-          extraSessions: (plan.workout.extraSessions ?? []).map((s) => ({
-            title: s.title,
-            exercises: s.exercises.map((e) => e.name),
-          })),
         }
       : undefined,
     reported: checkIn
@@ -249,6 +245,7 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
           energy: checkIn.energy,
         }
       : undefined,
+    ...extraSessionHistory(plan, checkIn),
   }));
   return JSON.stringify(
     {
@@ -337,6 +334,39 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
     2,
   );
 }
+
+/**
+ * Each of a day's extra sessions with its planned exercises and what the user reported for it,
+ * matched by key. Reports for a session the plan no longer holds (it was rebuilt) keep their
+ * title. Days without extra sessions or reports on them get nothing, so their history reads as
+ * it did before a day could hold more than one session.
+ */
+function extraSessionHistory(plan?: DayPlan, checkIn?: CheckIn) {
+  const sessions = plan?.workout.extraSessions ?? [];
+  const reports = new Map((checkIn?.extraSessions ?? []).map((r) => [r.key, r]));
+  const keys = extraSessionKeys(sessions);
+  const extraSessions: {
+    title: string;
+    timing?: string;
+    exercises?: string[];
+    reported?: string;
+  }[] = sessions.map((s, i) => {
+    const report = reports.get(keys[i]!);
+    reports.delete(keys[i]!);
+    return {
+      title: s.title,
+      timing: s.timing,
+      exercises: s.exercises.map(exerciseLine),
+      reported: report?.status,
+    };
+  });
+  for (const report of reports.values()) {
+    extraSessions.push({ title: report.title, reported: report.status });
+  }
+  return extraSessions.length ? { extraSessions } : {};
+}
+
+const exerciseLine = (e: ExerciseItem): string => `${e.name} ${e.sets}x${e.reps} @ ${e.intensity}`;
 
 /** The named exercises in a model's list, with sets, reps and the rest filled in. */
 function exerciseItems(v: unknown): ExerciseItem[] {

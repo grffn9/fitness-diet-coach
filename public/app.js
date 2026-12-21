@@ -330,6 +330,8 @@ function resetUserState() {
   mealLog = null;
   mealLogReadId += 1;
   rebalance = null;
+  mealSwap = null;
+  mealSwapNotice = "";
   fill($("#weight-chart"));
   fill($("#history"));
   shopping = null;
@@ -1197,6 +1199,8 @@ function renderMeals(plan) {
   }
   const m = plan.meals;
   const hasLogs = Boolean(intake?.logged.length);
+  // Today's and tomorrow's meals can be changed, but not while the coach is still writing them.
+  const canSwap = dayDate() >= state.today && !state.planning?.includes(dayDate());
   // With logged meals, the bars count them in place of the planned meals they replaced.
   const sum = (key) =>
     hasLogs ? intake.totals[key] : m.meals.reduce((s, meal) => s + (meal[key] || 0), 0);
@@ -1255,7 +1259,8 @@ function renderMeals(plan) {
         )
       : null,
     mealGuidance(m.guidance),
-    m.meals.map((meal, i) => renderMeal(meal, i, intake, canLog)),
+    m.meals.map((meal, i) => renderMeal(meal, i, intake, canLog, canSwap)),
+    canSwap ? mealSwapSection(intake) : null,
     canLog ? rebalanceSection() : null,
     canLog ? mealLogSection(intake) : null,
     m.groceryList.length
@@ -1311,15 +1316,17 @@ function mealGuidance(g) {
 
 /**
  * One meal: its eating time, macros, prep, eating time, cost, drink, ingredients and recipe. With
- * `canLog`, it offers to log what was eaten instead; once replaced, it says by what.
+ * `canLog`, it offers to log what was eaten instead; once replaced, it says by what. With
+ * `canSwap`, it offers to change the meal, or to undo a change the person made.
  */
-function renderMeal(meal, index, intake, canLog) {
+function renderMeal(meal, index, intake, canLog, canSwap = false) {
   const replacedBy = intake?.planned?.[index]?.replacedBy ?? null;
   const replacement = replacedBy ? intake.logged.find((log) => log.id === replacedBy) : null;
   const recipe = meal.recipe ?? [];
   const facts = [
     `${meal.calories} kcal · ${meal.proteinG}P ${meal.carbsG}C ${meal.fatG}F`,
-    `${meal.prepMinutes} min prep`,
+    // A meal of the person's own has no prep time unless they say so.
+    meal.prepMinutes || !meal.swap ? `${meal.prepMinutes} min prep` : null,
     meal.eatingMinutes ? `${meal.eatingMinutes} min to eat` : null,
     typeof meal.estimatedCost === "number" ? `about ${money(meal.estimatedCost)}` : null,
   ].filter(Boolean);
@@ -1343,21 +1350,41 @@ function renderMeal(meal, index, intake, canLog) {
       ),
       h("span", { class: "muted small" }, facts.join(" · ")),
     ),
+    meal.swap ? swapNote(meal.swap) : null,
     replacement
       ? h(
           "p",
           { class: "small replaced-by" },
           `Replaced by ${replacement.title} · ${replacement.calories} kcal`,
         )
-      : canLog
+      : canLog || canSwap
         ? h(
             "p",
             { class: "meal-actions" },
-            h(
-              "button",
-              { type: "button", onclick: () => openMealLog(index) },
-              "Ate something else",
-            ),
+            canLog
+              ? h(
+                  "button",
+                  { type: "button", onclick: () => openMealLog(index) },
+                  "Ate something else",
+                )
+              : null,
+            canSwap
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    onclick: () => openMealSwap(mealSwap?.mode ?? "pantry", index),
+                  },
+                  "Change this meal",
+                )
+              : null,
+            canSwap && meal.swap
+              ? h(
+                  "button",
+                  { type: "button", onclick: () => undoMealSwap(index, meal) },
+                  meal.swap.original ? "Undo swap" : "Remove",
+                )
+              : null,
           )
         : null,
     meal.drink
@@ -1367,12 +1394,14 @@ function renderMeal(meal, index, intake, canLog) {
           `Drink: ${meal.drink}${meal.alcoholDrinks ? ` (${meal.alcoholDrinks} standard drink${meal.alcoholDrinks === 1 ? "" : "s"})` : ""}`,
         )
       : null,
-    h(
-      "details",
-      {},
-      h("summary", {}, `${meal.ingredients.length} ingredients`),
-      list(meal.ingredients, "ingredients"),
-    ),
+    meal.ingredients.length
+      ? h(
+          "details",
+          {},
+          h("summary", {}, `${meal.ingredients.length} ingredients`),
+          list(meal.ingredients, "ingredients"),
+        )
+      : null,
     recipe.length
       ? h(
           "details",
@@ -2151,6 +2180,424 @@ function discardRebalanceMeals() {
   api("DELETE", `/api/meals/rebalance?id=${encodeURIComponent(sent.proposal.id)}`).catch(() => {});
 }
 
+// ---------- Changing a planned meal ----------
+
+/**
+ * A meal being changed, or null. Like the meal log it lives outside the DOM, so a refresh keeps
+ * what was typed and a meal waiting to be added. `target` is a planned meal's index, or "extra".
+ */
+let mealSwap = null;
+/** Why the last undo failed, shown in the section until something else changes. */
+let mealSwapNotice = "";
+
+const SWAP_MODES = [
+  ["pantry", "Cook from what I have"],
+  ["own", "Swap in my own meal"],
+];
+/** The numbers of a meal of the person's own: key, label, unit and max. Calories are required. */
+const OWN_MEAL_NUMBERS = [
+  ["calories", "Calories", "kcal", 10000],
+  ["proteinG", "Protein", "g", 1000],
+  ["carbsG", "Carbs", "g", 2000],
+  ["fatG", "Fat", "g", 1000],
+];
+
+function openMealSwap(mode, target = "extra") {
+  if (mealSwap?.busy) return;
+  const keep = mealSwap?.date === dayDate() ? mealSwap : null;
+  mealSwap = {
+    mode,
+    date: dayDate(),
+    target,
+    ingredients: keep?.ingredients ?? "",
+    draft: keep?.draft ?? {
+      title: "",
+      calories: "",
+      proteinG: "",
+      carbsG: "",
+      fatG: "",
+      ingredients: "",
+    },
+    busy: false,
+    message: [],
+    isError: false,
+    proposal: null,
+  };
+  mealSwapNotice = "";
+  renderMeals(currentPlan());
+  $("#meals-card .meal-swap")?.scrollIntoView({ block: "nearest" });
+}
+
+function closeMealSwap() {
+  const sent = mealSwap;
+  if (sent?.busy) return;
+  mealSwap = null;
+  renderMeals(currentPlan());
+  if (sent?.proposal) {
+    api("DELETE", `/api/meals/pantry?id=${encodeURIComponent(sent.proposal.id)}`).catch(() => {});
+  }
+}
+
+/** The planned meal a target names, as the API wants it, or null for an extra meal. */
+function mealRefOf(s) {
+  if (s.target === "extra") return null;
+  const index = Number(s.target);
+  const meal = state.plans?.[s.date]?.meals.meals[index];
+  return meal ? { index, title: meal.title } : null;
+}
+
+/** Says a meal is the person's, and what it took the place of. */
+function swapNote(swap) {
+  const instead = swap.original ? `in place of ${swap.original.title}` : "added as an extra meal";
+  return h(
+    "p",
+    { class: "small swapped" },
+    swap.kind === "own"
+      ? `Your own meal, ${instead}.`
+      : `Cooked from what you had, ${instead}. Written by ${swap.model}.`,
+    swap.kind === "pantry" && swap.alsoNeeds.length
+      ? ` Also needs: ${swap.alsoNeeds.join(", ")}.`
+      : null,
+  );
+}
+
+function mealSwapStatus(s) {
+  return h("p", { class: s.isError ? "error small" : "muted small", role: "status" }, ...s.message);
+}
+
+/** Offers to change a meal, or shows the form or the meal waiting to be added. */
+function mealSwapSection(intake) {
+  const s = mealSwap?.date === dayDate() ? mealSwap : null;
+  if (s?.proposal) return pantryReview(s);
+  return h(
+    "section",
+    { class: "meal-log meal-swap" },
+    h("p", { class: "eyebrow" }, "Change a meal"),
+    mealSwapNotice ? h("p", { class: "error small", role: "status" }, mealSwapNotice) : null,
+    s
+      ? mealSwapForm(s, intake)
+      : [
+          h(
+            "p",
+            { class: "muted small" },
+            "Got other food in? List what you have and the coach writes a meal from it, or put in your own meal with its calories and macros. Either one takes the place of a planned meal or adds an extra one, and you can undo it.",
+          ),
+          h(
+            "div",
+            { class: "actions" },
+            SWAP_MODES.map(([mode, text]) =>
+              h("button", { type: "button", onclick: () => openMealSwap(mode) }, text),
+            ),
+          ),
+        ],
+  );
+}
+
+/** Which planned meal the change takes the place of. A meal already logged over can't be picked. */
+function swapTargetField(s, intake) {
+  const meals = state.plans?.[s.date]?.meals.meals ?? [];
+  const open = meals
+    .map((meal, i) => ({ meal, i }))
+    .filter(({ i }) => !intake?.planned?.[i]?.replacedBy);
+  if (s.target !== "extra" && !open.some(({ i }) => String(i) === String(s.target))) {
+    s.target = "extra";
+  }
+  const select = h(
+    "select",
+    { name: "swapTarget", onchange: (event) => (s.target = event.target.value) },
+    open.map(({ meal, i }) => h("option", { value: String(i) }, `${meal.slot}: ${meal.title}`)),
+    h("option", { value: "extra" }, "Nothing, add it as an extra meal"),
+  );
+  select.value = String(s.target);
+  return h("label", {}, "In place of", select);
+}
+
+function mealSwapForm(s, intake) {
+  const modes = h(
+    "div",
+    { class: "swap-modes", role: "tablist", "aria-label": "How to change the meal" },
+    SWAP_MODES.map(([mode, text]) =>
+      h(
+        "button",
+        {
+          type: "button",
+          role: "tab",
+          "aria-selected": String(s.mode === mode),
+          disabled: s.busy,
+          onclick: () => {
+            s.mode = mode;
+            s.message = [];
+            renderMeals(currentPlan());
+          },
+        },
+        text,
+      ),
+    ),
+  );
+  return h(
+    "div",
+    { class: "meal-log-form" },
+    modes,
+    swapTargetField(s, intake),
+    ...(s.mode === "pantry" ? pantryFields(s) : ownMealFields(s)),
+    mealSwapStatus(s),
+    h(
+      "div",
+      { class: "actions" },
+      s.mode === "pantry"
+        ? h(
+            "button",
+            { type: "button", class: "primary", disabled: s.busy, onclick: writePantryMeal },
+            s.busy ? "Writing…" : "Write a meal",
+          )
+        : h(
+            "button",
+            { type: "button", class: "primary", disabled: s.busy, onclick: saveOwnMeal },
+            s.busy ? "Saving…" : "Save swap",
+          ),
+      h("button", { type: "button", disabled: s.busy, onclick: closeMealSwap }, "Cancel"),
+    ),
+  );
+}
+
+function pantryFields(s) {
+  const have = h("textarea", {
+    name: "pantryIngredients",
+    rows: "3",
+    maxlength: "2000",
+    placeholder: "e.g. 2 chicken thighs, half a bag of spinach, rice, a lemon, feta",
+    oninput: (event) => (s.ingredients = event.target.value),
+  });
+  have.value = s.ingredients;
+  return [
+    h("label", {}, "What do you have?", have),
+    h(
+      "p",
+      { class: "muted small" },
+      "One per line or separated by commas. Salt, pepper, oil and dried spices are assumed. The meal follows your allergies and diet rules, and it's sized to the meal it replaces.",
+    ),
+  ];
+}
+
+function ownMealFields(s) {
+  const { draft } = s;
+  const field = (key, attrs) =>
+    h("input", {
+      name: `own-${key}`,
+      value: draft[key],
+      oninput: (event) => (draft[key] = event.target.value),
+      ...attrs,
+    });
+  const foods = h("textarea", {
+    name: "own-ingredients",
+    rows: "2",
+    maxlength: "2000",
+    placeholder: "e.g. 2 slices sourdough, 2 eggs, 1 avocado",
+    oninput: (event) => (draft.ingredients = event.target.value),
+  });
+  foods.value = draft.ingredients;
+  return [
+    h("label", {}, "Meal", field("title", { type: "text", maxlength: "200", required: true })),
+    h(
+      "div",
+      { class: "grid" },
+      OWN_MEAL_NUMBERS.map(([key, name, unit, max]) =>
+        h(
+          "label",
+          {},
+          `${name} (${unit})`,
+          field(key, {
+            type: "number",
+            min: "0",
+            max: String(max),
+            step: "1",
+            ...(key === "calories" ? { required: true } : {}),
+          }),
+        ),
+      ),
+    ),
+    h("label", {}, "What's in it (optional)", foods),
+  ];
+}
+
+/** The meal written from what the person has, for them to add to the day or discard. */
+function pantryReview(s) {
+  const p = s.proposal;
+  return h(
+    "section",
+    { class: "meal-log meal-swap" },
+    h("p", { class: "eyebrow" }, "Check the meal"),
+    h(
+      "p",
+      { class: "muted small" },
+      `${p.replaces ? `In place of ${p.replaces.title}` : "As an extra meal"}. Aimed at ${macroLine(p.aim)}. This meal: ${macroLine(p.meal)}.`,
+    ),
+    p.note ? h("p", { class: "why" }, p.note) : null,
+    p.warnings.length
+      ? h(
+          "div",
+          { class: "banner danger" },
+          h("strong", {}, "Check these against your constraints:"),
+          list(p.warnings, "plain"),
+        )
+      : null,
+    p.issues.length
+      ? h(
+          "div",
+          { class: "banner warn" },
+          h("strong", {}, "Check these against your time limits:"),
+          list(p.issues, "plain"),
+        )
+      : null,
+    renderMeal(p.meal, -1, null, false),
+    h(
+      "p",
+      { class: "small" },
+      p.alsoNeeds.length
+        ? `Also needs: ${p.alsoNeeds.join(", ")}`
+        : "Needs nothing you didn't list, beyond basic staples.",
+    ),
+    p.notes ? h("p", { class: "why" }, p.notes) : null,
+    h("p", { class: "muted small" }, `Written by ${p.model}`),
+    mealSwapStatus(s),
+    h(
+      "div",
+      { class: "actions" },
+      h(
+        "button",
+        { type: "button", class: "primary", disabled: s.busy, onclick: addPantryMeal },
+        s.busy ? "Saving…" : "Add to my day",
+      ),
+      h("button", { type: "button", disabled: s.busy, onclick: writePantryMeal }, "Try another"),
+      h("button", { type: "button", disabled: s.busy, onclick: closeMealSwap }, "Discard"),
+    ),
+  );
+}
+
+/** Asks the coach for a meal from what the person has. Nothing is saved yet. */
+async function writePantryMeal() {
+  const sent = mealSwap;
+  if (!sent || sent.busy) return;
+  const epoch = sessionEpoch;
+  if (!sent.ingredients.trim()) {
+    sent.message = ["List the ingredients you have."];
+    sent.isError = true;
+    renderMeals(currentPlan());
+    return;
+  }
+  sent.busy = true;
+  sent.message = ["Writing a meal from what you have…"];
+  sent.isError = false;
+  renderMeals(currentPlan());
+  try {
+    const proposal = await api("POST", "/api/meals/pantry", {
+      date: sent.date,
+      replaces: mealRefOf(sent),
+      ingredients: sent.ingredients,
+    });
+    if (epoch !== sessionEpoch || mealSwap !== sent) return;
+    sent.proposal = proposal;
+    sent.message = [];
+  } catch (error) {
+    if (epoch !== sessionEpoch || mealSwap !== sent) return;
+    sent.proposal = null;
+    sent.message = withProfileLink("Couldn't write a meal", error);
+    sent.isError = true;
+  } finally {
+    if (mealSwap === sent) sent.busy = false;
+    if (epoch === sessionEpoch) renderMeals(currentPlan());
+  }
+}
+
+/** Puts the meal the coach wrote into the day, then shows the day. */
+async function addPantryMeal() {
+  const sent = mealSwap;
+  if (!sent?.proposal || sent.busy) return;
+  const epoch = sessionEpoch;
+  sent.busy = true;
+  sent.message = ["Saving…"];
+  sent.isError = false;
+  renderMeals(currentPlan());
+  try {
+    const next = await api("POST", "/api/meals/pantry/accept", { id: sent.proposal.id });
+    if (epoch !== sessionEpoch) return;
+    state = next;
+    if (mealSwap === sent) mealSwap = null;
+    afterMealLogChange();
+  } catch (error) {
+    if (epoch !== sessionEpoch || mealSwap !== sent) return;
+    sent.message = [error.message];
+    sent.isError = true;
+    // The day changed or the meal expired: it can't be added, so go back to the form.
+    if (error.status === 409) sent.proposal = null;
+  } finally {
+    if (mealSwap === sent) sent.busy = false;
+    if (epoch === sessionEpoch) renderMeals(currentPlan());
+  }
+}
+
+/** Saves the person's own meal in place of the planned one. No model is asked. */
+async function saveOwnMeal() {
+  const sent = mealSwap;
+  if (!sent || sent.busy) return;
+  const { draft } = sent;
+  const epoch = sessionEpoch;
+  if (!draft.title.trim() || draft.calories === "") {
+    sent.message = ["Give the meal a name and its calories."];
+    sent.isError = true;
+    renderMeals(currentPlan());
+    return;
+  }
+  sent.busy = true;
+  sent.message = ["Saving…"];
+  sent.isError = false;
+  renderMeals(currentPlan());
+  const number = (v) => (v === "" ? undefined : Number(v));
+  try {
+    const next = await api("POST", "/api/meals/swap", {
+      date: sent.date,
+      replaces: mealRefOf(sent),
+      title: draft.title.trim(),
+      calories: number(draft.calories),
+      proteinG: number(draft.proteinG),
+      carbsG: number(draft.carbsG),
+      fatG: number(draft.fatG),
+      ingredients: draft.ingredients,
+    });
+    if (epoch !== sessionEpoch) return;
+    state = next;
+    if (mealSwap === sent) mealSwap = null;
+    afterMealLogChange();
+  } catch (error) {
+    if (epoch !== sessionEpoch || mealSwap !== sent) return;
+    sent.message = [error.problems?.join("; ") || error.message];
+    sent.isError = true;
+  } finally {
+    if (mealSwap === sent) sent.busy = false;
+    if (epoch === sessionEpoch) renderMeals(currentPlan());
+  }
+}
+
+/** Puts the coach's meal back in place of the person's, or removes an extra they added. */
+async function undoMealSwap(index, meal) {
+  const epoch = sessionEpoch;
+  const date = dayDate();
+  mealSwapNotice = "";
+  try {
+    const next = await api(
+      "DELETE",
+      `/api/meals/swap?date=${encodeURIComponent(date)}&index=${index}&title=${encodeURIComponent(meal.title)}`,
+    );
+    if (epoch !== sessionEpoch) return;
+    state = next;
+    afterMealLogChange();
+  } catch (error) {
+    if (epoch !== sessionEpoch) return;
+    mealSwapNotice = `Couldn't undo the swap: ${error.message}`;
+    renderMeals(currentPlan());
+  }
+}
+
 const READINESS_LABELS = {
   unlogged: "Awaiting sleep or activity logs",
   ready: "No recovery flags",
@@ -2221,10 +2668,74 @@ function renderCheckIn() {
     f[key].value = existing[key] ?? "";
   }
   f.weight.value = existing.weightKg ? round1(showWeight(existing.weightKg)) : "";
+  renderExtraSessionCheckIns(existing);
   fill($("#external-workouts"));
   for (const workout of existing.externalWorkouts ?? []) addExternalWorkoutRow(workout);
   syncExternalWorkoutButton();
   setUnitLabels();
+}
+
+/** The status fields for today's extra sessions, with the key and title each one reports. */
+let extraSessionFields = [];
+
+/**
+ * A key for each extra session, as extraSessionKeys() in src/training.ts makes them: from the
+ * title, with "-2" and so on for a title used twice. Keep the two the same.
+ */
+function extraSessionKeys(sessions) {
+  const used = new Set();
+  return sessions.map(({ title }) => {
+    const base =
+      String(title ?? "")
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, "-")
+        .slice(0, 60)
+        .replace(/^-+|-+$/g, "") || "session";
+    let key = base;
+    for (let n = 2; used.has(key); n++) key = `${base}-${n}`;
+    used.add(key);
+    return key;
+  });
+}
+
+/** One done, partly done or skipped choice per extra session in today's plan; none without. */
+function renderExtraSessionCheckIns(existing) {
+  const sessions = state.plans?.[state.today]?.workout.extraSessions ?? [];
+  const keys = extraSessionKeys(sessions);
+  const reported = new Map((existing.extraSessions ?? []).map((r) => [r.key, r.status]));
+  extraSessionFields = sessions.map((s, i) => {
+    const select = h(
+      "select",
+      {},
+      h("option", { value: "" }, "—"),
+      h("option", { value: "done" }, "Done"),
+      h("option", { value: "partial" }, "Partly done"),
+      h("option", { value: "skipped" }, "Skipped"),
+    );
+    select.value = reported.get(keys[i]) ?? "";
+    const label = h("label", {}, s.timing ? `${s.title} · ${s.timing}` : s.title, select);
+    return { key: keys[i], title: s.title, select, label };
+  });
+  const box = $("#extra-session-checkins");
+  fill(box, ...extraSessionFields.map((field) => field.label));
+  box.hidden = !extraSessionFields.length;
+}
+
+/**
+ * The extra-session statuses to save: today's choices, plus any kept from sessions an earlier
+ * version of today's plan had. Undefined on days without extra sessions, so those save as before.
+ */
+function extraSessionCheckIns() {
+  if (!extraSessionFields.length) return undefined;
+  const keys = new Set(extraSessionFields.map((field) => field.key));
+  const earlier = state.checkIns.find((c) => c.date === state.today)?.extraSessions ?? [];
+  // The server takes up to six reports a day (three sessions now and three kept from before).
+  return [
+    ...extraSessionFields
+      .filter((field) => field.select.value)
+      .map((field) => ({ key: field.key, title: field.title, status: field.select.value })),
+    ...earlier.filter((r) => !keys.has(r.key)),
+  ].slice(0, 6);
 }
 
 async function saveCheckIn(event) {
@@ -2250,6 +2761,8 @@ async function saveCheckIn(event) {
     if (f[key].value !== "") body[key] = Number(f[key].value);
   }
   if (f.weight.value !== "") body.weightKg = round1(toKg(Number(f.weight.value)));
+  const extraSessions = extraSessionCheckIns();
+  if (extraSessions) body.extraSessions = extraSessions;
   button.disabled = true;
   try {
     await api("POST", "/api/checkin", body);
@@ -2355,6 +2868,9 @@ function renderHistory() {
               d.eaten
                 ? h("span", { class: "muted small" }, ` · ${d.eaten.calories} kcal eaten`)
                 : null,
+              (d.extraSessions ?? []).map((s) =>
+                h("span", { class: "muted small" }, ` · ${s.title}: ${s.status ?? "no check-in"}`),
+              ),
             ),
             h("span", { class: `status ${d.status ?? "none"}` }, d.status ?? "no check-in"),
           ),

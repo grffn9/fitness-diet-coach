@@ -260,7 +260,8 @@ button:disabled:hover {
 button.link,
 .auth-tabs button,
 .day-switch button,
-.dash-tabs button {
+.dash-tabs button,
+.swap-modes button {
   padding: 0 var(--space-1);
   border: 0;
   border-bottom: 3px solid transparent;
@@ -272,21 +273,25 @@ button.link,
 button.link:hover,
 .auth-tabs button:hover,
 .day-switch button:hover,
-.dash-tabs button:hover {
+.dash-tabs button:hover,
+.swap-modes button:hover {
   border-bottom-color: var(--line);
   color: var(--pen);
 }
 button.link.active,
 .auth-tabs button[aria-selected="true"],
 .day-switch button[aria-selected="true"],
-.dash-tabs button[aria-selected="true"] {
+.dash-tabs button[aria-selected="true"],
+.swap-modes button[aria-selected="true"] {
   border-bottom-color: var(--pen);
   color: var(--pen);
   font-weight: 700;
 }
 .auth-tabs,
-.day-switch {
+.day-switch,
+.swap-modes {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-4);
 }
 .actions {
@@ -980,7 +985,14 @@ details summary:hover {
   margin-top: var(--space-1);
 }
 .meal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
   margin: var(--space-2) 0 0;
+}
+.swapped {
+  margin-top: var(--space-1);
+  color: var(--muted);
 }
 .meal-log {
   display: grid;

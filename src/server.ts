@@ -38,10 +38,28 @@ import {
   rebalanceOffer,
 } from "./rebalance.ts";
 import { buildShoppingList, DEFAULT_SHOPPING_DAYS, MAX_SHOPPING_DAYS } from "./shopping.ts";
+import {
+  acceptPantryMeal,
+  discardPantryMeal,
+  parseMealRef,
+  parseOwnMeal,
+  parsePantryRequest,
+  proposePantryMeal,
+  SwapError,
+  swapOwnMeal,
+  undoSwap,
+} from "./swap.ts";
 import type { Store } from "./store.ts";
 import { EQUIPMENT_LABELS, FOOD_SOURCE_INFO, MAX_TRIP_DAYS, parseTrip } from "./travel.ts";
 import { EQUIPMENT, FOOD_SOURCES, type CheckIn, type Profile, type PublicUser } from "./types.ts";
-import { addDays, chooseSplit, isoDate, medicalFlags, needsClearance } from "./training.ts";
+import {
+  addDays,
+  chooseSplit,
+  extraSessionKeys,
+  isoDate,
+  medicalFlags,
+  needsClearance,
+} from "./training.ts";
 
 const MAX_BODY_BYTES = 256 * 1024;
 /** Room for a 4 MB photo sent as base64, for menu and meal photos. */
@@ -335,12 +353,24 @@ export function dashboardState(deps: DashboardDeps) {
     checkIns,
     history: plans.map((p) => {
       const logs = store.mealLogs(p.date);
+      const checkIn = store.checkIn(p.date);
+      const extras = p.workout.extraSessions ?? [];
+      const keys = extraSessionKeys(extras);
       return {
         date: p.date,
         title: p.workout.title,
         sessionType: p.workout.sessionType,
         meals: p.meals.meals.map((m) => m.title),
-        status: store.checkIn(p.date)?.workout ?? null,
+        status: checkIn?.workout ?? null,
+        // Each extra session's report, by key; only on days that have extra sessions.
+        ...(extras.length
+          ? {
+              extraSessions: extras.map((s, i) => ({
+                title: s.title,
+                status: checkIn?.extraSessions?.find((r) => r.key === keys[i])?.status ?? null,
+              })),
+            }
+          : {}),
         // What the day added up to with logged meals in place of the planned ones they replaced.
         eaten: logs.length ? dayIntake(p.date, p, logs).totals : null,
       };
@@ -611,9 +641,12 @@ export function createServer(deps: ServerDeps): http.Server {
         const body = await readFile(path.join(deps.publicDir, asset[0]));
         res.writeHead(200, {
           "content-type": asset[1],
-          // The font never changes under its name, and it's the one large file.
+          // The font never changes under its name, and it's the one large file. The rest is never
+          // stored: "no-cache" still lets Firefox restore an old page from its cache (a restored
+          // tab, back and forward) next to a newer app.js, and start() fails on an element the old
+          // page doesn't have.
           "cache-control":
-            asset[1] === "font/woff2" ? "private, max-age=31536000, immutable" : "no-cache",
+            asset[1] === "font/woff2" ? "private, max-age=31536000, immutable" : "no-store",
           ...SECURITY_HEADERS,
           ...cors,
         });
@@ -934,6 +967,60 @@ export function createServer(deps: ServerDeps): http.Server {
           const discarded = discardRebalance(planner, url.searchParams.get("id") ?? "");
           return sendJson(res, 200, { discarded }, cors);
         }
+        case "POST /api/meals/pantry": {
+          // A preview only: nothing changes until the person adds it below.
+          const { store, planner } = requireUserContext(req);
+          if (!store.profile) throw new HttpError(409, "Fill in your profile first");
+          const now = (deps.now ?? (() => new Date()))();
+          const proposal = await proposePantryMeal(
+            planner,
+            store,
+            parsePantryRequest(await readJson(req)),
+            now,
+            { progress: (m) => log(m) },
+          );
+          return sendJson(res, 200, proposal, cors);
+        }
+        case "POST /api/meals/pantry/accept": {
+          const { user, store, planner } = requireUserContext(req);
+          const body = (await readJson(req)) as { id?: unknown };
+          const id = typeof body?.id === "string" ? body.id : "";
+          acceptPantryMeal(planner, store, id, (deps.now ?? (() => new Date()))());
+          const state = dashboardState({ store, planner, now: deps.now });
+          return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
+        }
+        case "DELETE /api/meals/pantry": {
+          const { planner } = requireUserContext(req);
+          const discarded = discardPantryMeal(planner, url.searchParams.get("id") ?? "");
+          return sendJson(res, 200, { discarded }, cors);
+        }
+        case "POST /api/meals/swap": {
+          // The person's own meal and numbers in place of a planned one. No model is asked.
+          const { user, store, planner } = requireUserContext(req);
+          if (!store.profile) throw new HttpError(409, "Fill in your profile first");
+          const now = (deps.now ?? (() => new Date()))();
+          swapOwnMeal(planner, store, parseOwnMeal(await readJson(req)), now);
+          const state = dashboardState({ store, planner, now: deps.now });
+          return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
+        }
+        case "DELETE /api/meals/swap": {
+          // Puts the coach's meal back, or removes an extra meal the person added.
+          const { user, store, planner } = requireUserContext(req);
+          const date = url.searchParams.get("date") ?? "";
+          if (!DATE.test(date)) throw new HttpError(400, "date must be YYYY-MM-DD");
+          const problems: string[] = [];
+          const ref = parseMealRef(
+            {
+              index: url.searchParams.get("index") ?? "",
+              title: url.searchParams.get("title") ?? "",
+            },
+            problems,
+          );
+          if (problems.length || !ref) throw new ValidationError(problems);
+          undoSwap(planner, store, date, ref, (deps.now ?? (() => new Date()))());
+          const state = dashboardState({ store, planner, now: deps.now });
+          return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
+        }
         case "GET /api/models": {
           // The server's list names the owner's accounts, so only people who may use them see it.
           const ai = await aiFor(deps, requireUserContext(req).user);
@@ -993,7 +1080,7 @@ export function createServer(deps: ServerDeps): http.Server {
       if (error instanceof MealNotFoundError) {
         return sendJson(res, error.status, { error: error.message, code: "MEAL_NOT_FOUND" }, cors);
       }
-      if (error instanceof RebalanceError) {
+      if (error instanceof RebalanceError || error instanceof SwapError) {
         return sendJson(res, error.status, { error: error.message }, cors);
       }
       if (error instanceof TripRequiredError) {

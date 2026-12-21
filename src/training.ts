@@ -2,6 +2,7 @@ import type {
   CheckIn,
   DayPlan,
   Equipment,
+  ExtraSession,
   HistoryDay,
   Profile,
   Readiness,
@@ -418,6 +419,27 @@ export function sessionsPerDay(profile: Partial<Pick<Profile, "maxSessionsPerDay
     : { max: MAX_SESSIONS_PER_DAY, chosenBy: "coach" };
 }
 
+/**
+ * A key for each of a day's extra sessions, in order, that check-ins use to say which session
+ * they report on. It comes from the title, so a rebuilt plan that keeps a session's title keeps
+ * its key; a second session with the same title gets "-2", and so on. public/app.js has a copy.
+ */
+export function extraSessionKeys(sessions: Pick<ExtraSession, "title">[]): string[] {
+  const used = new Set<string>();
+  return sessions.map(({ title }) => {
+    const base =
+      String(title ?? "")
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, "-")
+        .slice(0, 60)
+        .replace(/^-+|-+$/g, "") || "session";
+    let key = base;
+    for (let n = 2; used.has(key); n++) key = `${base}-${n}`;
+    used.add(key);
+    return key;
+  });
+}
+
 export interface RecentDay {
   date: string;
   plan?: DayPlan;
@@ -511,10 +533,15 @@ export function workoutGuardrails(
     recovery === "recovery" ? 6 : recovery === "reduced" ? 10 : deload ? 12 : timeCapSets;
   const maxTotalSets = Math.min(timeCapSets, volumeCap);
 
+  // The latest load of each exercise, from main sessions first. Extra sessions fill in only the
+  // exercises no main session had, so a lighter evening variation doesn't cap the next workout.
   const recentLoads = new Map<string, RecentLoad>();
-  for (const day of sorted) {
-    if (!day.plan) continue;
-    for (const ex of day.plan.workout.exercises) {
+  const sessions = [
+    ...sorted.map((day) => day.plan?.workout.exercises ?? []),
+    ...sorted.flatMap((day) => (day.plan?.workout.extraSessions ?? []).map((s) => s.exercises)),
+  ];
+  for (const exercises of sessions) {
+    for (const ex of exercises) {
       const key = normalizeExerciseName(ex.name);
       if (!key || recentLoads.has(key)) continue;
       const load = parseLoad(ex.intensity);
@@ -605,17 +632,32 @@ const STOP_WORDS = new Set([
   "movement",
 ]);
 
+/**
+ * Reduces a lower-case word to the stem restrictions and exercise names are compared by, so
+ * "running" and "run", "cycling" and "cycle", "presses" and "press" meet. After "-ing" comes off,
+ * a doubled final consonant is undoubled ("runn" → "run") unless it is l, s, f or z, which English
+ * doubles in the word itself ("press", "roll"). A final "e" comes off longer stems, because "-ing"
+ * drops it ("cycle" → "cycl").
+ */
+export function restrictionStem(word: string): string {
+  let w = word;
+  if (w.length > 5 && w.endsWith("ing")) {
+    w = w.slice(0, -3);
+    if (/([b-df-hj-np-tv-xz])\1$/.test(w) && !/(ll|ss|ff|zz)$/.test(w)) w = w.slice(0, -1);
+  } else if (w.length > 3 && w.endsWith("s")) {
+    w = w.slice(0, -1);
+  }
+  if (w.length > 4 && w.endsWith("e")) w = w.slice(0, -1);
+  return w;
+}
+
 function keywords(text: string): string[] {
   return text
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, " ")
     .split(/\s+/)
     .filter((w) => w.length >= 3 && !/\d/.test(w) && !STOP_WORDS.has(w))
-    .map((w) => {
-      if (w.length > 5 && w.endsWith("ing")) return w.slice(0, -3);
-      if (w.length > 3 && w.endsWith("s")) return w.slice(0, -1);
-      return w;
-    })
+    .map(restrictionStem)
     .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
 }
 
@@ -626,8 +668,12 @@ const TIMING_RESTRICTION =
 function matchesKeywords(haystack: string, targetWords: string[]): boolean {
   if (!targetWords.length) return false;
   const hayWords = new Set(keywords(haystack));
-  const hayNorm = haystack.toLowerCase();
-  const hits = targetWords.filter((w) => hayWords.has(w) || hayNorm.includes(w)).length;
+  // A stem also matches the start of a longer word ("press" in "presses"), but never the middle
+  // of one, so "run" doesn't match "crunch" or "row" match "throw".
+  const rawWords = haystack.toLowerCase().split(/[^a-z0-9]+/);
+  const hits = targetWords.filter(
+    (w) => hayWords.has(w) || rawWords.some((h) => h.startsWith(w)),
+  ).length;
   return hits >= Math.min(2, targetWords.length);
 }
 
