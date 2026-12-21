@@ -10,6 +10,7 @@ import type {
   TrainingLocation,
   WorkoutPlan,
 } from "./types.ts";
+import { MAX_SESSIONS_PER_DAY } from "./types.ts";
 import { activeTherapies, THERAPY_SHORT_NAMES } from "./profile.ts";
 
 const SPLIT_TABLE: Record<SplitId, Omit<Split, "why">> = {
@@ -404,6 +405,19 @@ export function sessionLength(profile: Pick<Profile, "sessionMinutes" | "experie
     : { minutes: COACH_SESSION_MINUTES[profile.experience] ?? 60, chosenBy: "coach" };
 }
 
+/**
+ * How many sessions a day may hold, the main workout included: the user's own limit, or
+ * MAX_SESSIONS_PER_DAY when they left it to the coach. `chosenBy` says which, for the prompt.
+ */
+export function sessionsPerDay(profile: Partial<Pick<Profile, "maxSessionsPerDay">>): {
+  max: number;
+  chosenBy: "user" | "coach";
+} {
+  return typeof profile.maxSessionsPerDay === "number"
+    ? { max: profile.maxSessionsPerDay, chosenBy: "user" }
+    : { max: MAX_SESSIONS_PER_DAY, chosenBy: "coach" };
+}
+
 export interface RecentDay {
   date: string;
   plan?: DayPlan;
@@ -666,13 +680,23 @@ export function checkWorkoutSafety(
   const problems: string[] = [];
   const guardrails = workoutGuardrails(profile, ctx.flags, ctx.recent, ctx.recovery);
   const equip = availableEquipment(profile);
+  // Extra sessions at other times of day follow the same rules as the main one.
+  const extras = plan.extraSessions ?? [];
+  const allExercises = [...plan.exercises, ...extras.flatMap((s) => s.exercises)];
 
-  // 1. Time limits
+  // 1. Time limits, per session
   const minutes = sessionLength(profile).minutes;
   if (plan.durationMinutes > minutes) {
     problems.push(
       `durationMinutes (${plan.durationMinutes} min) exceeds available workout time (${minutes} min)`,
     );
+  }
+  for (const extra of extras) {
+    if (extra.durationMinutes > minutes) {
+      problems.push(
+        `"${extra.title}" session (${extra.durationMinutes} min) exceeds available workout time (${minutes} min)`,
+      );
+    }
   }
   const totalSets = plan.exercises.reduce((sum, e) => sum + e.sets, 0);
   if ((ctx.trainingDay || ctx.recovery) && totalSets > guardrails.maxTotalSets) {
@@ -682,7 +706,7 @@ export function checkWorkoutSafety(
   }
 
   // 2. Equipment constraints
-  for (const ex of plan.exercises) {
+  for (const ex of allExercises) {
     const isBand = /\bband(ed)?\b/i.test(ex.name);
     for (const [category, pattern] of EXERCISE_EQUIPMENT_PATTERNS) {
       if (!equip.disallowed.has(category)) continue;
@@ -695,11 +719,11 @@ export function checkWorkoutSafety(
     }
   }
 
-  // 3. Recommended exercises from every active PT and OT program
+  // 3. Recommended exercises from every active PT and OT program, in any of the day's sessions
   const therapies = activeTherapies(profile);
   const fullWorkoutText = [
     ...plan.warmup,
-    ...plan.exercises.map((e) => `${e.name} ${e.notes}`),
+    ...allExercises.map((e) => `${e.name} ${e.notes}`),
     ...plan.cooldown,
   ].join("\n");
   for (const therapy of therapies) {
@@ -726,7 +750,7 @@ export function checkWorkoutSafety(
     if (m[1]?.trim()) restrictionPhrases.push(m[1].trim());
   }
 
-  const movementNames = [...plan.exercises.map((e) => e.name), ...plan.warmup, ...plan.cooldown];
+  const movementNames = [...allExercises.map((e) => e.name), ...plan.warmup, ...plan.cooldown];
   for (const name of movementNames) {
     for (const phrase of restrictionPhrases) {
       const words = keywords(phrase);
@@ -759,9 +783,10 @@ export function checkWorkoutSafety(
   }
 
   // 5. Safety guardrails: progression bounds, deloads, clearance holds
-  for (const ex of plan.exercises) {
+  const main = new Set(plan.exercises);
+  for (const ex of allExercises) {
     const rpe = parseRpe(ex.intensity);
-    if (ctx.recovery === "reduced" && ctx.trainingDay && rpe === null) {
+    if (ctx.recovery === "reduced" && ctx.trainingDay && main.has(ex) && rpe === null) {
       problems.push(`"${ex.name}" needs an RPE to check the readiness limit`);
     }
     if (rpe !== null && rpe > guardrails.maxRpe) {

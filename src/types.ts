@@ -18,6 +18,11 @@ export interface Profile {
   trainingDays: number[];
   /** "auto" lets the coach pick the length from experience (see sessionLength in training.ts). */
   sessionMinutes: number | CoachDecides;
+  /**
+   * The most training sessions in one day, the main workout included, from 1 to
+   * MAX_SESSIONS_PER_DAY; "auto" lets the coach add sessions (a separate OT block, a nightly stretch).
+   */
+  maxSessionsPerDay: number | CoachDecides;
   /** The main place's name, such as "WPI apartment". Empty when the user never named it. */
   placeName: string;
   trainingLocation: TrainingLocation;
@@ -129,6 +134,9 @@ export type BudgetPeriod = (typeof BUDGET_PERIODS)[number];
 
 export const DRINKING_LEVELS = ["none", "occasional", "moderate", "regular"] as const;
 export type DrinkingLevel = (typeof DRINKING_LEVELS)[number];
+
+/** The most training sessions one day can hold, the main workout included. */
+export const MAX_SESSIONS_PER_DAY = 4;
 
 /** "unspecified" is for programs saved before PT and OT were told apart. */
 export const THERAPY_KINDS = ["pt", "ot", "unspecified"] as const;
@@ -264,6 +272,21 @@ export interface WorkoutPlan {
   cooldown: string[];
   cautions: string[];
   rationale: string;
+  /**
+   * Sessions besides the main one, such as OT exercises kept apart from the workout or a nightly
+   * stretch. Missing on plans made before a day could hold more than one session.
+   */
+  extraSessions?: ExtraSession[];
+}
+
+/** A training session on the same day as the main workout, at another time. */
+export interface ExtraSession {
+  title: string;
+  /** When in the day, such as "Evening" or "Before bed". */
+  timing: string;
+  durationMinutes: number;
+  exercises: ExerciseItem[];
+  notes: string;
 }
 
 export interface Meal {

@@ -13,7 +13,7 @@ import { askerFor, createServer, parseAllowedOrigins, startScheduler } from "./s
 import { Store } from "./store.ts";
 import { EQUIPMENT_LABELS, FOOD_SOURCE_INFO } from "./travel.ts";
 import { addDays, isoDate } from "./training.ts";
-import type { DayPlan, Profile, PublicUser } from "./types.ts";
+import type { DayPlan, ExerciseItem, Profile, PublicUser } from "./types.ts";
 
 const USAGE = `Usage:
   npm start                         serve the profile page and dashboard (same as "serve")
@@ -66,6 +66,14 @@ function printStatus(accounts: AccountStatus[]): void {
   }
 }
 
+function exerciseLines(exercises: ExerciseItem[]): string[] {
+  return exercises.map(
+    (e) =>
+      `- ${e.name}: ${e.sets} × ${e.reps}${e.intensity ? ` @ ${e.intensity}` : ""}` +
+      `${e.rest ? `, rest ${e.rest}` : ""}${e.notes ? ` (${e.notes})` : ""}`,
+  );
+}
+
 export function formatPlan(plan: DayPlan): string {
   const w = plan.workout;
   const m = plan.meals;
@@ -83,15 +91,17 @@ export function formatPlan(plan: DayPlan): string {
     "",
     `## Workout · ${w.sessionType} · ~${w.durationMinutes} min`,
     ...(w.warmup.length ? [`Warm-up: ${w.warmup.join("; ")}`] : []),
-    ...w.exercises.map(
-      (e) =>
-        `- ${e.name}: ${e.sets} × ${e.reps}${e.intensity ? ` @ ${e.intensity}` : ""}` +
-        `${e.rest ? `, rest ${e.rest}` : ""}${e.notes ? ` (${e.notes})` : ""}`,
-    ),
+    ...exerciseLines(w.exercises),
     ...(w.cooldown.length ? [`Cool-down: ${w.cooldown.join("; ")}`] : []),
     ...w.cautions.map((c) => `! ${c}`),
     w.rationale,
     "",
+    ...(w.extraSessions ?? []).flatMap((s) => [
+      `## ${s.timing ? `${s.timing} · ` : ""}${s.title} · ~${s.durationMinutes} min`,
+      ...exerciseLines(s.exercises),
+      ...(s.notes ? [s.notes] : []),
+      "",
+    ]),
     `## Meals · target ${m.targets.calories} kcal, ${m.targets.proteinG} g protein, ` +
       `${m.targets.carbsG} g carbs, ${m.targets.fatG} g fat`,
     ...mealPlanLines(m),
