@@ -2,6 +2,7 @@ import type {
   CheckIn,
   DayPlan,
   Equipment,
+  ExtraSession,
   HistoryDay,
   Profile,
   Readiness,
@@ -418,6 +419,27 @@ export function sessionsPerDay(profile: Partial<Pick<Profile, "maxSessionsPerDay
     : { max: MAX_SESSIONS_PER_DAY, chosenBy: "coach" };
 }
 
+/**
+ * A key for each of a day's extra sessions, in order, that check-ins use to say which session
+ * they report on. It comes from the title, so a rebuilt plan that keeps a session's title keeps
+ * its key; a second session with the same title gets "-2", and so on. public/app.js has a copy.
+ */
+export function extraSessionKeys(sessions: Pick<ExtraSession, "title">[]): string[] {
+  const used = new Set<string>();
+  return sessions.map(({ title }) => {
+    const base =
+      String(title ?? "")
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, "-")
+        .slice(0, 60)
+        .replace(/^-+|-+$/g, "") || "session";
+    let key = base;
+    for (let n = 2; used.has(key); n++) key = `${base}-${n}`;
+    used.add(key);
+    return key;
+  });
+}
+
 export interface RecentDay {
   date: string;
   plan?: DayPlan;
@@ -511,10 +533,15 @@ export function workoutGuardrails(
     recovery === "recovery" ? 6 : recovery === "reduced" ? 10 : deload ? 12 : timeCapSets;
   const maxTotalSets = Math.min(timeCapSets, volumeCap);
 
+  // The latest load of each exercise, from main sessions first. Extra sessions fill in only the
+  // exercises no main session had, so a lighter evening variation doesn't cap the next workout.
   const recentLoads = new Map<string, RecentLoad>();
-  for (const day of sorted) {
-    if (!day.plan) continue;
-    for (const ex of day.plan.workout.exercises) {
+  const sessions = [
+    ...sorted.map((day) => day.plan?.workout.exercises ?? []),
+    ...sorted.flatMap((day) => (day.plan?.workout.extraSessions ?? []).map((s) => s.exercises)),
+  ];
+  for (const exercises of sessions) {
+    for (const ex of exercises) {
       const key = normalizeExerciseName(ex.name);
       if (!key || recentLoads.has(key)) continue;
       const load = parseLoad(ex.intensity);

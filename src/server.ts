@@ -52,7 +52,14 @@ import {
 import type { Store } from "./store.ts";
 import { EQUIPMENT_LABELS, FOOD_SOURCE_INFO, MAX_TRIP_DAYS, parseTrip } from "./travel.ts";
 import { EQUIPMENT, FOOD_SOURCES, type CheckIn, type Profile, type PublicUser } from "./types.ts";
-import { addDays, chooseSplit, isoDate, medicalFlags, needsClearance } from "./training.ts";
+import {
+  addDays,
+  chooseSplit,
+  extraSessionKeys,
+  isoDate,
+  medicalFlags,
+  needsClearance,
+} from "./training.ts";
 
 const MAX_BODY_BYTES = 256 * 1024;
 /** Room for a 4 MB photo sent as base64, for menu and meal photos. */
@@ -346,12 +353,24 @@ export function dashboardState(deps: DashboardDeps) {
     checkIns,
     history: plans.map((p) => {
       const logs = store.mealLogs(p.date);
+      const checkIn = store.checkIn(p.date);
+      const extras = p.workout.extraSessions ?? [];
+      const keys = extraSessionKeys(extras);
       return {
         date: p.date,
         title: p.workout.title,
         sessionType: p.workout.sessionType,
         meals: p.meals.meals.map((m) => m.title),
-        status: store.checkIn(p.date)?.workout ?? null,
+        status: checkIn?.workout ?? null,
+        // Each extra session's report, by key; only on days that have extra sessions.
+        ...(extras.length
+          ? {
+              extraSessions: extras.map((s, i) => ({
+                title: s.title,
+                status: checkIn?.extraSessions?.find((r) => r.key === keys[i])?.status ?? null,
+              })),
+            }
+          : {}),
         // What the day added up to with logged meals in place of the planned ones they replaced.
         eaten: logs.length ? dayIntake(p.date, p, logs).totals : null,
       };

@@ -2668,10 +2668,74 @@ function renderCheckIn() {
     f[key].value = existing[key] ?? "";
   }
   f.weight.value = existing.weightKg ? round1(showWeight(existing.weightKg)) : "";
+  renderExtraSessionCheckIns(existing);
   fill($("#external-workouts"));
   for (const workout of existing.externalWorkouts ?? []) addExternalWorkoutRow(workout);
   syncExternalWorkoutButton();
   setUnitLabels();
+}
+
+/** The status fields for today's extra sessions, with the key and title each one reports. */
+let extraSessionFields = [];
+
+/**
+ * A key for each extra session, as extraSessionKeys() in src/training.ts makes them: from the
+ * title, with "-2" and so on for a title used twice. Keep the two the same.
+ */
+function extraSessionKeys(sessions) {
+  const used = new Set();
+  return sessions.map(({ title }) => {
+    const base =
+      String(title ?? "")
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, "-")
+        .slice(0, 60)
+        .replace(/^-+|-+$/g, "") || "session";
+    let key = base;
+    for (let n = 2; used.has(key); n++) key = `${base}-${n}`;
+    used.add(key);
+    return key;
+  });
+}
+
+/** One done, partly done or skipped choice per extra session in today's plan; none without. */
+function renderExtraSessionCheckIns(existing) {
+  const sessions = state.plans?.[state.today]?.workout.extraSessions ?? [];
+  const keys = extraSessionKeys(sessions);
+  const reported = new Map((existing.extraSessions ?? []).map((r) => [r.key, r.status]));
+  extraSessionFields = sessions.map((s, i) => {
+    const select = h(
+      "select",
+      {},
+      h("option", { value: "" }, "—"),
+      h("option", { value: "done" }, "Done"),
+      h("option", { value: "partial" }, "Partly done"),
+      h("option", { value: "skipped" }, "Skipped"),
+    );
+    select.value = reported.get(keys[i]) ?? "";
+    const label = h("label", {}, s.timing ? `${s.title} · ${s.timing}` : s.title, select);
+    return { key: keys[i], title: s.title, select, label };
+  });
+  const box = $("#extra-session-checkins");
+  fill(box, ...extraSessionFields.map((field) => field.label));
+  box.hidden = !extraSessionFields.length;
+}
+
+/**
+ * The extra-session statuses to save: today's choices, plus any kept from sessions an earlier
+ * version of today's plan had. Undefined on days without extra sessions, so those save as before.
+ */
+function extraSessionCheckIns() {
+  if (!extraSessionFields.length) return undefined;
+  const keys = new Set(extraSessionFields.map((field) => field.key));
+  const earlier = state.checkIns.find((c) => c.date === state.today)?.extraSessions ?? [];
+  // The server takes up to six reports a day (three sessions now and three kept from before).
+  return [
+    ...extraSessionFields
+      .filter((field) => field.select.value)
+      .map((field) => ({ key: field.key, title: field.title, status: field.select.value })),
+    ...earlier.filter((r) => !keys.has(r.key)),
+  ].slice(0, 6);
 }
 
 async function saveCheckIn(event) {
@@ -2697,6 +2761,8 @@ async function saveCheckIn(event) {
     if (f[key].value !== "") body[key] = Number(f[key].value);
   }
   if (f.weight.value !== "") body.weightKg = round1(toKg(Number(f.weight.value)));
+  const extraSessions = extraSessionCheckIns();
+  if (extraSessions) body.extraSessions = extraSessions;
   button.disabled = true;
   try {
     await api("POST", "/api/checkin", body);
@@ -2802,6 +2868,9 @@ function renderHistory() {
               d.eaten
                 ? h("span", { class: "muted small" }, ` · ${d.eaten.calories} kcal eaten`)
                 : null,
+              (d.extraSessions ?? []).map((s) =>
+                h("span", { class: "muted small" }, ` · ${s.title}: ${s.status ?? "no check-in"}`),
+              ),
             ),
             h("span", { class: `status ${d.status ?? "none"}` }, d.status ?? "no check-in"),
           ),
