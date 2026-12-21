@@ -50,6 +50,7 @@ A local exercise and diet coach: an exercise agent and a diet agent plan each da
 - UI changes follow `DESIGN.md`: use the tokens in `public/styles.css`, and pen blue only for what a person taps or fills in.
 - The CSP blocks inline styles: set dynamic styles through `el.style`, not a `style` attribute.
 - Profile, medical notes and check-ins stay in `data/` (gitignored); never log them or put them in test fixtures from a real person.
+- Prompts that read user-entered text (therapy notes, medical notes) tell the model to infer what it can from any format; never describe an expected structure.
 
 <!-- When an agent gets something wrong in this repo, add a one-line rule here so no agent repeats it. -->
 
