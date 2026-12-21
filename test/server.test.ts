@@ -47,10 +47,17 @@ test("serves the page with a strict CSP", async () => {
   assert.match(await res.text(), /Set up your profile/);
 });
 
+test("never lets a browser keep the page, script or styles, so they can't come from two versions", async () => {
+  for (const asset of ["/", "/app.js", "/styles.css"]) {
+    const res = await fetch(base + asset);
+    assert.equal(res.headers.get("cache-control"), "no-store", asset);
+  }
+});
+
 test("serves the page's font from the app itself, with its licence in the repo", async () => {
   const page = await fetch(`${base}/`);
   assert.match(page.headers.get("content-security-policy") ?? "", /font-src 'self'(;|$)/);
-  assert.equal(page.headers.get("cache-control"), "no-cache");
+  assert.equal(page.headers.get("cache-control"), "no-store");
   const css = await (await fetch(`${base}/styles.css`)).text();
   const url = css.match(/url\("([^"]+\.woff2)"\)/)?.[1];
   assert.ok(url, "styles.css names no font file");
