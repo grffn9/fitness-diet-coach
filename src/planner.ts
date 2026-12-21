@@ -31,17 +31,44 @@ export function targetDate(profile: Profile, now: Date): string {
   return profile.planMode === "evening" ? addDays(today, 1) : today;
 }
 
+/** The scheduled run's time on the local day of `day`. */
+function runOn(profile: Profile, day: Date): Date {
+  const [h, m] = profile.planTime.split(":").map(Number);
+  const at = new Date(day);
+  at.setHours(h ?? 20, m ?? 0, 0, 0);
+  return at;
+}
+
 /**
  * True when the scheduled plan is due: planTime has passed today and there is no plan yet for
  * the target date.
  */
 export function planDue(profile: Profile, store: Store, now: Date): string | null {
-  const [h, m] = profile.planTime.split(":").map(Number);
-  const at = new Date(now);
-  at.setHours(h ?? 20, m ?? 0, 0, 0);
-  if (now < at) return null;
+  if (now < runOn(profile, now)) return null;
   const date = targetDate(profile, now);
   return store.plan(date) ? null : date;
+}
+
+/**
+ * The next scheduled run that will build something, and the date it plans. A run whose target
+ * date already has a plan (built by hand, or ahead for shopping) does nothing, so it is skipped.
+ * A run that has passed with nothing built yet (catch-up) comes back as `due`.
+ */
+export function nextScheduledPlan(
+  profile: Profile,
+  store: Store,
+  now: Date,
+): { day: string; date: string; due: boolean } | null {
+  const today = isoDate(now);
+  const due = planDue(profile, store, now);
+  if (due) return { day: today, date: due, due: true };
+  const first = now < runOn(profile, now) ? 0 : 1;
+  for (let i = first; i < 366; i++) {
+    const day = addDays(today, i);
+    const date = targetDate(profile, parseDate(day));
+    if (!store.plan(date)) return { day, date, due: false };
+  }
+  return null;
 }
 
 /**
