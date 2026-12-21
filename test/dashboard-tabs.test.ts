@@ -308,3 +308,24 @@ test("the dates card shows on the profile's locations page once there are two pl
   ui.run('state.places.push({ id: "home", name: "Home" }); state.profile = null');
   assert.equal(on(1), false, "not during first setup");
 });
+
+test("a tab picked from far down the last one opens at its top", async () => {
+  const ui = harness();
+  const jumps: string[] = [];
+  const place = (name: string, top: number) =>
+    Object.assign(ui.$(`#panel-${name}`), {
+      getBoundingClientRect: () => ({ top }),
+      scrollIntoView: () => jumps.push(name),
+    });
+  place("diet", -600);
+  place("checkin", 200);
+  await ui.tabs[1]!.fire("click");
+  await ui.tabs[2]!.fire("click");
+  assert.deepEqual(jumps, ["diet"], "a panel already in view stays put");
+});
+
+test("a split's name reads as words, with its letter as a capital", () => {
+  const ui = harness();
+  assert.equal(ui.run('sessionLabel("full_body_a")'), "full body A");
+  assert.equal(ui.run('sessionLabel("push")'), "push");
+});

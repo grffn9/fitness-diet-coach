@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
-    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#121417" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#16191d" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -28,7 +28,14 @@
   <body>
     <header class="topbar">
       <div class="brand">
-        <span class="logo" aria-hidden="true">◆</span>
+        <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+          <rect class="logo-tile" width="32" height="32" rx="8" />
+          <path
+            class="logo-mark"
+            fill-rule="evenodd"
+            d="M16 6 26 16 16 26 6 16ZM16 11.5 11.5 16 16 20.5 20.5 16Z"
+          />
+        </svg>
         <span>Daily coach</span>
       </div>
       <span id="user-badge" class="user-badge muted small" hidden></span>
@@ -41,7 +48,7 @@
     </header>
 
     <main>
-      <p id="loading" class="muted center">Loading…</p>
+      <p id="loading" class="muted center" role="status">Loading…</p>
 
       <!-- Server URL configuration for sideloaded builds -->
       <section id="server-panel" class="card server-panel" hidden>
@@ -78,6 +85,14 @@
 
       <!-- Sign in / Register -->
       <section id="auth-view" hidden>
+        <div class="auth-pitch">
+          <h2>Training and meals, planned for you every day.</h2>
+          <ul>
+            <li>Each plan builds on your last few weeks of check-ins.</li>
+            <li>Injuries, allergies and therapy restrictions are part of every plan.</li>
+            <li>Meals work toward your own calorie and protein targets.</li>
+          </ul>
+        </div>
         <div class="auth-card card">
           <div class="auth-tabs" role="tablist">
             <button type="button" role="tab" data-auth-mode="login" aria-selected="true">
@@ -702,29 +717,30 @@
 
         <div id="travel-banner" class="banner travel" role="status" hidden></div>
 
-        <div id="place-bar" class="place-bar" hidden>
-          <label id="place-pick"
-            ><span id="place-day">Where you are today</span>
-            <select id="place-select"></select>
-          </label>
-          <label
-            ><span id="training-day">Gym or home today</span>
-            <select id="training-select">
-              <option value="either">Either</option>
-              <option value="gym">Going to the gym</option>
-              <option value="home">Staying home</option>
-            </select>
-          </label>
-          <button type="button" id="places-edit" class="link">Dates at each location</button>
-          <p id="place-msg" class="muted small" role="status"></p>
+        <div class="toolbar">
+          <div id="place-bar" class="place-bar" hidden>
+            <label id="place-pick"
+              ><span id="place-day">Where you are today</span>
+              <select id="place-select"></select>
+            </label>
+            <label
+              ><span id="training-day">Gym or home today</span>
+              <select id="training-select">
+                <option value="either">Either</option>
+                <option value="gym">Going to the gym</option>
+                <option value="home">Staying home</option>
+              </select>
+            </label>
+            <button type="button" id="places-edit" class="link">Dates at each location</button>
+            <p id="place-msg" class="muted small" role="status"></p>
+          </div>
+          <div class="plan-bar">
+            <span id="plan-status" class="muted"></span>
+            <button type="button" id="build-plan" class="primary">Build plan</button>
+          </div>
         </div>
         <div id="place-stale" class="banner warn" role="status" hidden></div>
         <div id="training-stale" class="banner warn" role="status" hidden></div>
-
-        <div class="plan-bar">
-          <span id="plan-status" class="muted"></span>
-          <button type="button" id="build-plan" class="primary">Build plan</button>
-        </div>
 
         <div class="dash-tabs" role="tablist" aria-label="Plan sections">
           <button
@@ -779,7 +795,11 @@
           aria-labelledby="tab-exercise"
           data-panel="exercise"
         >
-          <p id="exercise-link" class="tab-link small"></p>
+          <aside
+            id="exercise-link"
+            class="card tab-link"
+            aria-label="Nutrition for this day"
+          ></aside>
           <article class="card" id="workout-card"></article>
         </div>
 
@@ -791,7 +811,7 @@
           data-panel="diet"
           hidden
         >
-          <p id="diet-link" class="tab-link small"></p>
+          <aside id="diet-link" class="card tab-link" aria-label="Training for this day"></aside>
           <article class="card" id="meals-card"></article>
           <article class="card band" id="shopping-card">
             <div class="band-head">

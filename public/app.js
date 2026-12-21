@@ -236,6 +236,8 @@ const showWeight = (kg) => (imperial() ? kg / KG_PER_LB : kg);
 const toKg = (value) => (imperial() ? value * KG_PER_LB : value);
 const round1 = (n) => Math.round(n * 10) / 10;
 const label = (id) => id.replace(/_/g, " ");
+/** A split's name in words, with its letter as a capital: "full_body_a" is "full body A". */
+const sessionLabel = (id) => label(id).replace(/ [a-z]$/, (letter) => letter.toUpperCase());
 
 function setUnitLabels() {
   const imp = imperial();
@@ -642,6 +644,9 @@ function showProfilePage(index) {
     if (i === profilePage) button.setAttribute("aria-current", "step");
     else button.removeAttribute("aria-current");
   });
+  // On a phone the sections are one row that scrolls sideways, so bring the current one into it.
+  const step = profileStepButtons[profilePage];
+  if (step) $("#profile-steps").scrollLeft = step.offsetLeft - 16;
   $("#profile-step-count").textContent = `Section ${profilePage + 1} of ${total}`;
   const progress = $("#profile-progress");
   progress.setAttribute("aria-valuemin", "0");
@@ -901,6 +906,15 @@ function selectTab(name, focus = false) {
   });
 }
 
+/** Opens a tab someone picked. From far down the last one, the new one starts at its top. */
+function openTab(name, focus = false) {
+  selectTab(name, focus);
+  const panel = $(`#panel-${name}`);
+  if (panel.getBoundingClientRect?.().top < 0) {
+    panel.scrollIntoView({ block: "start", behavior: "instant" });
+  }
+}
+
 const TAB_KEYS = {
   ArrowRight: (i) => i + 1,
   ArrowLeft: (i) => i - 1,
@@ -910,14 +924,14 @@ const TAB_KEYS = {
 
 function setupDashTabs() {
   document.querySelectorAll(".dash-tabs [data-tab]").forEach((tab) => {
-    tab.addEventListener("click", () => selectTab(tab.dataset.tab));
+    tab.addEventListener("click", () => openTab(tab.dataset.tab));
     tab.addEventListener("keydown", (event) => {
       const move = TAB_KEYS[event.key];
       if (!move) return;
       event.preventDefault();
       const n = DASH_TABS.length;
       const i = move(DASH_TABS.indexOf(tab.dataset.tab));
-      selectTab(DASH_TABS[(i + n) % n], true);
+      openTab(DASH_TABS[(i + n) % n], true);
     });
   });
   const saved = readStorage(DASH_TAB_KEY);
@@ -925,24 +939,44 @@ function setupDashTabs() {
 }
 
 const tabLink = (name, text) =>
-  h("button", { type: "button", class: "link", onclick: () => selectTab(name, true) }, text);
+  h("button", { type: "button", class: "link", onclick: () => openTab(name, true) }, text);
+
+/** A large number with its quiet unit, which also names it. */
+const fact = (name, value, unit) =>
+  h(
+    "div",
+    {},
+    h("dt", { class: "sr-only" }, name),
+    h("dd", {}, h("strong", {}, value), h("span", { class: "muted small" }, unit)),
+  );
 
 /** Each coach's tab names what the other planned for the same day, one tap away. */
 function renderTabLinks(plan) {
   const t = plan?.meals.targets ?? state.targetsByDate?.[dayDate()] ?? state.targets;
   fill(
     $("#exercise-link"),
-    `Fuel for it: ${t.calories} kcal · ${t.proteinG} g protein. `,
+    h("h2", {}, "Daily targets"),
+    h(
+      "dl",
+      { class: "facts" },
+      fact("Calories", t.calories, "kcal"),
+      fact("Protein", t.proteinG, "g protein"),
+      fact("Carbs", t.carbsG, "g carbs"),
+      fact("Fat", t.fatG, "g fat"),
+    ),
     tabLink("diet", "See meals →"),
   );
   const w = plan?.workout;
   fill(
     $("#diet-link"),
-    !w
-      ? "No workout planned yet. "
-      : w.rest
-        ? `Rest day: ${w.title}. `
-        : `Training: ${w.title}${w.durationMinutes ? ` · ${w.durationMinutes} min` : ""}. `,
+    h("h2", {}, w?.rest ? "Rest day" : "Workout"),
+    h(
+      "p",
+      { class: w ? "" : "muted" },
+      !w
+        ? "No workout planned yet."
+        : `${w.title}${!w.rest && w.durationMinutes ? ` · ${w.durationMinutes} min` : ""}`,
+    ),
     tabLink("exercise", "See workout →"),
   );
 }
@@ -996,7 +1030,7 @@ function renderPlanStatus() {
   const text = planning
     ? "Planning… the agents are writing this day."
     : plan
-      ? `Planned ${new Date(plan.createdAt).toLocaleString()}${aiOff ? "" : nextAutoPlanText(p)}`
+      ? `Planned ${new Date(plan.createdAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}${aiOff ? "" : nextAutoPlanText(p)}`
       : aiOff
         ? `No plan yet. ${aiOff}`
         : `No plan yet. One is built automatically ${
@@ -1071,7 +1105,15 @@ function list(items, cls) {
 function renderWorkout(plan) {
   const card = $("#workout-card");
   if (!plan) {
-    fill(card, h("h2", {}, "Workout"), h("p", { class: "muted" }, "Your session will show here."));
+    fill(
+      card,
+      h("h2", {}, "Workout"),
+      h(
+        "p",
+        { class: "empty muted" },
+        "No session for this day yet. It shows here once the plan is built.",
+      ),
+    );
     return;
   }
   const w = plan.workout;
@@ -1083,7 +1125,7 @@ function renderWorkout(plan) {
       h(
         "div",
         {},
-        h("p", { class: "eyebrow" }, w.rest ? "Recovery" : label(w.sessionType)),
+        h("p", { class: "eyebrow" }, w.rest ? "Recovery" : sessionLabel(w.sessionType)),
         h("h2", {}, w.title),
       ),
       w.durationMinutes ? h("span", { class: "pill" }, `${w.durationMinutes} min`) : null,
@@ -1343,7 +1385,7 @@ function renderMeal(meal, index, intake, canLog, canSwap = false) {
   const replacement = replacedBy ? intake.logged.find((log) => log.id === replacedBy) : null;
   const recipe = meal.recipe ?? [];
   const facts = [
-    `${meal.calories} kcal · ${meal.proteinG}P ${meal.carbsG}C ${meal.fatG}F`,
+    `${meal.proteinG} g protein · ${meal.carbsG} g carbs · ${meal.fatG} g fat`,
     // A meal of the person's own has no prep time unless they say so.
     meal.prepMinutes || !meal.swap ? `${meal.prepMinutes} min prep` : null,
     meal.eatingMinutes ? `${meal.eatingMinutes} min to eat` : null,
@@ -1367,9 +1409,42 @@ function renderMeal(meal, index, intake, canLog, canSwap = false) {
         ),
         h("h3", {}, meal.title),
       ),
-      h("span", { class: "muted small" }, facts.join(" · ")),
+      h("p", { class: "meal-kcal" }, h("strong", {}, meal.calories), " kcal"),
     ),
+    h("p", { class: "muted small" }, facts.join(" · ")),
     meal.swap ? swapNote(meal.swap) : null,
+    meal.drink
+      ? h(
+          "p",
+          { class: "muted small" },
+          `Drink: ${meal.drink}${meal.alcoholDrinks ? ` (${meal.alcoholDrinks} standard drink${meal.alcoholDrinks === 1 ? "" : "s"})` : ""}`,
+        )
+      : null,
+    meal.ingredients.length
+      ? h(
+          "details",
+          {},
+          h(
+            "summary",
+            {},
+            `${meal.ingredients.length} ingredient${meal.ingredients.length === 1 ? "" : "s"}`,
+          ),
+          list(meal.ingredients, "ingredients"),
+        )
+      : null,
+    recipe.length
+      ? h(
+          "details",
+          { class: "recipe" },
+          h("summary", {}, `Recipe · ${recipe.length} step${recipe.length === 1 ? "" : "s"}`),
+          h(
+            "ol",
+            { class: "recipe-steps" },
+            recipe.map((step) => h("li", {}, step)),
+          ),
+        )
+      : null,
+    meal.instructions && !recipe.length ? h("p", { class: "small" }, meal.instructions) : null,
     replacement
       ? h(
           "p",
@@ -1406,34 +1481,6 @@ function renderMeal(meal, index, intake, canLog, canSwap = false) {
               : null,
           )
         : null,
-    meal.drink
-      ? h(
-          "p",
-          { class: "muted small" },
-          `Drink: ${meal.drink}${meal.alcoholDrinks ? ` (${meal.alcoholDrinks} standard drink${meal.alcoholDrinks === 1 ? "" : "s"})` : ""}`,
-        )
-      : null,
-    meal.ingredients.length
-      ? h(
-          "details",
-          {},
-          h("summary", {}, `${meal.ingredients.length} ingredients`),
-          list(meal.ingredients, "ingredients"),
-        )
-      : null,
-    recipe.length
-      ? h(
-          "details",
-          { class: "recipe" },
-          h("summary", {}, `Recipe · ${recipe.length} steps`),
-          h(
-            "ol",
-            { class: "recipe-steps" },
-            recipe.map((step) => h("li", {}, step)),
-          ),
-        )
-      : null,
-    meal.instructions && !recipe.length ? h("p", { class: "small" }, meal.instructions) : null,
   );
 }
 
@@ -3074,6 +3121,12 @@ function renderWeight() {
           ),
     ),
     svg,
+    h(
+      "p",
+      { class: "spark-range muted small" },
+      h("span", {}, shortDate(points[0].date)),
+      h("span", {}, shortDate(points.at(-1).date)),
+    ),
   );
 }
 
