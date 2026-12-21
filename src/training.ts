@@ -605,25 +605,44 @@ const STOP_WORDS = new Set([
   "movement",
 ]);
 
+/**
+ * Reduces a lower-case word to the stem restrictions and exercise names are compared by, so
+ * "running" and "run", "cycling" and "cycle", "presses" and "press" meet. After "-ing" comes off,
+ * a doubled final consonant is undoubled ("runn" → "run") unless it is l, s, f or z, which English
+ * doubles in the word itself ("press", "roll"). A final "e" comes off longer stems, because "-ing"
+ * drops it ("cycle" → "cycl").
+ */
+export function restrictionStem(word: string): string {
+  let w = word;
+  if (w.length > 5 && w.endsWith("ing")) {
+    w = w.slice(0, -3);
+    if (/([b-df-hj-np-tv-xz])\1$/.test(w) && !/(ll|ss|ff|zz)$/.test(w)) w = w.slice(0, -1);
+  } else if (w.length > 3 && w.endsWith("s")) {
+    w = w.slice(0, -1);
+  }
+  if (w.length > 4 && w.endsWith("e")) w = w.slice(0, -1);
+  return w;
+}
+
 function keywords(text: string): string[] {
   return text
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, " ")
     .split(/\s+/)
     .filter((w) => w.length >= 3 && !/\d/.test(w) && !STOP_WORDS.has(w))
-    .map((w) => {
-      if (w.length > 5 && w.endsWith("ing")) return w.slice(0, -3);
-      if (w.length > 3 && w.endsWith("s")) return w.slice(0, -1);
-      return w;
-    })
+    .map(restrictionStem)
     .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
 }
 
 function matchesKeywords(haystack: string, targetWords: string[]): boolean {
   if (!targetWords.length) return false;
   const hayWords = new Set(keywords(haystack));
-  const hayNorm = haystack.toLowerCase();
-  const hits = targetWords.filter((w) => hayWords.has(w) || hayNorm.includes(w)).length;
+  // A stem also matches the start of a longer word ("press" in "presses"), but never the middle
+  // of one, so "run" doesn't match "crunch" or "row" match "throw".
+  const rawWords = haystack.toLowerCase().split(/[^a-z0-9]+/);
+  const hits = targetWords.filter(
+    (w) => hayWords.has(w) || rawWords.some((h) => h.startsWith(w)),
+  ).length;
   return hits >= Math.min(2, targetWords.length);
 }
 
