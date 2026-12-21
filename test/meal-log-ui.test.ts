@@ -105,6 +105,7 @@ function harness(fetcher: (url: string, body: Record<string, unknown>, method: s
     context: context as unknown as Record<string, unknown> & {
       renderMeals: (plan: DayPlan | null) => void;
       readMealPhoto: (event: unknown) => Promise<void>;
+      readSwapPhoto: (event: unknown) => Promise<void>;
     },
     requests,
     card,
@@ -803,4 +804,151 @@ test("tomorrow's meals can be changed but not logged against", () => {
   const shown = text(ui.card());
   assert.match(shown, /Change this meal/);
   assert.doesNotMatch(shown, /Ate something else/);
+});
+
+test("a photo and what's in it fill in tomorrow's swapped meal, saved only on Save swap", async () => {
+  const tomorrow = "2026-12-21";
+  const plan = planFor(tomorrow);
+  const days = {
+    ...stateWith(planFor(TODAY)),
+    plans: { [TODAY]: planFor(TODAY), [tomorrow]: plan },
+  };
+  const ui = harness((url) =>
+    url === "/api/meals/swap"
+      ? { body: days }
+      : url === "/api/meal-log/estimate"
+        ? {
+            body: {
+              ...burritoEstimate({ calories: 612.6, proteinG: 49.5 }),
+              date: TODAY,
+              replaces: null,
+              warnings: ["This meal: 'guacamole' (dislike: avocado)"],
+              source: "photo",
+              model: "Vision model",
+            },
+          }
+        : { body: {} },
+  );
+  ui.setState(days);
+  vm.runInContext('selectedDay = "tomorrow"; renderMeals(currentPlan())', ui.context);
+
+  const lunch = all(ui.card(), (n) => n.className.split(" ").includes("meal"))[1]!;
+  await ui.button(/change this meal/i, lunch).fire("click");
+  await ui.button(/swap in my own meal/i).fire("click");
+
+  // Nothing to go on yet.
+  await ui.button(/estimate calories and macros/i).fire("click");
+  assert.match(text(ui.card()), /photo of the meal or list what's in it/);
+  assert.equal(ui.requests.length, 0);
+
+  await ui.context.readSwapPhoto({
+    target: { files: [{ name: "IMG_0101.jpg", type: "image/jpeg", size: 300_000 }] },
+  });
+  assert.match(text(ui.card()), /IMG_0101\.jpg/);
+  ui.field("own-ingredients").value = "chicken, rice, black beans, guacamole";
+  await ui.field("own-ingredients").fire("input");
+  await ui.button(/estimate calories and macros/i).fire("click");
+
+  const estimateCall = ui.requests.find((r) => r.url === "/api/meal-log/estimate");
+  assert.ok(estimateCall);
+  assert.equal((estimateCall.body.photo as { mime: string }).mime, "image/jpeg");
+  assert.equal(
+    estimateCall.body.description,
+    "What's in it: chicken, rice, black beans, guacamole",
+  );
+  assert.equal(estimateCall.body.date, undefined, "tomorrow's meal isn't sent as a log date");
+
+  // The form is filled for the person to check, and nothing is saved yet.
+  assert.equal(ui.field("own-title").value, "Chicken burrito bowl");
+  assert.equal(ui.field("own-calories").value, "613");
+  assert.equal(ui.field("own-proteinG").value, "50");
+  assert.equal(ui.field("own-carbsG").value, "70");
+  assert.equal(ui.field("own-fatG").value, "14");
+  assert.equal(
+    ui.field("own-ingredients").value,
+    "chicken, rice, black beans, guacamole",
+    "what the person listed is kept as written",
+  );
+  const shown = text(ui.card());
+  assert.match(shown, /medium confidence, from the photo and your list by Vision model/);
+  assert.match(shown, /avocado/, "rule warnings are shown");
+  assert.match(shown, /Estimate again/);
+  assert.equal(
+    ui.requests.some((r) => r.url === "/api/meals/swap"),
+    false,
+  );
+
+  // The person corrects the calories, then saves.
+  ui.field("own-calories").value = "650";
+  await ui.field("own-calories").fire("input");
+  vm.runInContext("renderMeals(currentPlan())", ui.context); // A refresh keeps the edit.
+  assert.equal(ui.field("own-calories").value, "650");
+  await ui.button(/save swap/i).fire("click");
+  const save = ui.requests.find((r) => r.url === "/api/meals/swap");
+  assert.deepEqual(save?.body, {
+    date: tomorrow,
+    replaces: { index: 1, title: "Lunch bowl" },
+    title: "Chicken burrito bowl",
+    calories: 650,
+    proteinG: 50,
+    carbsG: 70,
+    fatG: 14,
+    ingredients: "chicken, rice, black beans, guacamole",
+  });
+});
+
+test("a photo alone fills the swap's name and foods, and a typed name is kept", async () => {
+  const plan = planFor(TODAY);
+  const ui = harness((url) =>
+    url === "/api/meal-log/estimate"
+      ? { body: { ...burritoEstimate(), warnings: [], source: "photo", model: "Vision model" } }
+      : { body: {} },
+  );
+  ui.setState(stateWith(plan));
+  ui.render();
+  await ui.button(/swap in my own meal/i).fire("click");
+  await ui.context.readSwapPhoto({
+    target: { files: [{ name: "IMG_0102.jpg", type: "image/jpeg", size: 300_000 }] },
+  });
+  await ui.button(/estimate calories and macros/i).fire("click");
+  assert.equal(ui.requests[0]?.body.description, "");
+  assert.equal(ui.field("own-title").value, "Chicken burrito bowl");
+  assert.equal(
+    ui.field("own-ingredients").value,
+    "grilled chicken (150 g)\nwhite rice (1 cup)\nblack beans (1/2 cup)\nguacamole (2 tbsp)",
+  );
+  assert.match(text(ui.card()), /from the photo by Vision model/);
+
+  ui.field("own-title").value = "Gran's burrito bowl";
+  await ui.field("own-title").fire("input");
+  await ui.button(/estimate again/i).fire("click");
+  assert.match(String(ui.requests[1]?.body.description), /^Meal: Gran's burrito bowl\n/);
+  assert.equal(ui.field("own-title").value, "Gran's burrito bowl", "the person's name is kept");
+});
+
+test("with no model that reads photos the swap asks for what's in the meal", async () => {
+  const plan = planFor(TODAY);
+  const ui = harness((url) =>
+    url === "/api/meal-log/estimate"
+      ? {
+          status: 422,
+          body: {
+            error:
+              "No model that can read photos is available. Describe the meal in words instead.",
+            code: "MEAL_TEXT_REQUIRED",
+            requiresDescription: true,
+          },
+        }
+      : { body: {} },
+  );
+  ui.setState(stateWith(plan));
+  ui.render();
+  await ui.button(/swap in my own meal/i).fire("click");
+  await ui.context.readSwapPhoto({
+    target: { files: [{ name: "IMG_0103.jpg", type: "image/jpeg", size: 300_000 }] },
+  });
+  await ui.button(/estimate calories and macros/i).fire("click");
+  assert.match(text(ui.card()), /describe the meal/i);
+  assert.doesNotMatch(text(ui.card()), /IMG_0103/, "the photo no model can read is dropped");
+  assert.equal(ui.field("own-calories").value, "", "nothing is filled in");
 });
