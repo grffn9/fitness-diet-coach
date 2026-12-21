@@ -289,6 +289,52 @@ export interface Meal {
   proteinG: number;
   carbsG: number;
   fatG: number;
+  /** Set when the person put this meal in the plan themselves, in place of the coach's. */
+  swap?: MealSwap;
+}
+
+/** How a planned meal came to be the person's choice rather than the coach's. */
+export interface MealSwap {
+  /** "own": their food and numbers, no model. "pantry": written from ingredients they had. */
+  kind: "own" | "pantry";
+  at: string;
+  /** The coach's meal it took the place of, which undoing the swap puts back. Null for an extra. */
+  original: Meal | null;
+  /** The model that wrote a pantry meal. Empty for their own meal. */
+  model: string;
+  /** The ingredients they said they had, for a pantry meal. */
+  have: string[];
+  /** What a pantry meal needs beyond those ingredients and basic staples. */
+  alsoNeeds: string[];
+}
+
+/** A planned meal named by its place in the day's list and its title, so a stale one is refused. */
+export interface MealRef {
+  index: number;
+  title: string;
+}
+
+/** A meal written from the person's ingredients, waiting for them to add it or discard it. */
+export interface PantryMealProposal {
+  id: string;
+  date: string;
+  createdAt: string;
+  model: string;
+  /** The planned meal it would take the place of, or null when it would be an extra. */
+  replaces: (MealRef & { slot: string }) | null;
+  /** The ingredients they said they had. */
+  have: string[];
+  /** The calories and macros it was aimed at. */
+  aim: Macros;
+  /** Says how the aim was chosen when it's an extra meal on a full day. Empty otherwise. */
+  note: string;
+  meal: Meal;
+  alsoNeeds: string[];
+  notes: string;
+  /** Ingredients that may break a constraint, from the app's own check. */
+  warnings: string[];
+  /** Time or recipe problems the model didn't fix. */
+  issues: string[];
 }
 
 /** The day's food budget, time and drinking limits the meals are planned and checked against. */
