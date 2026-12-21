@@ -12,6 +12,7 @@ import {
   GOALS,
   MAIN_PLACE_ID,
   MAIN_PLACE_LABEL,
+  MAX_SESSIONS_PER_DAY,
   MAX_THERAPIES,
   SPLITS,
   THERAPY_KINDS,
@@ -176,6 +177,7 @@ export function withProfileDefaults(profile: Partial<Profile> & Pick<Profile, "a
     homeEquipment: "",
     gymEquipment: "",
     eatingMinutes: 30,
+    maxSessionsPerDay: COACH_DECIDES,
     foodBudgetAmount: null,
     foodBudgetPeriod: "weekly",
     foodBudgetNotes: "",
@@ -286,6 +288,11 @@ export function parseProfile(input: unknown): Profile {
     trainingDaysMode,
     trainingDays: trainingDays.sort(),
     sessionMinutes: r.numberOrCoach("sessionMinutes", "Session length", 15, 180, 60),
+    // Left out, the coach decides, as it does for profiles saved before the setting.
+    maxSessionsPerDay:
+      (input as Input).maxSessionsPerDay === undefined
+        ? COACH_DECIDES
+        : r.numberOrCoach("maxSessionsPerDay", "Sessions per day", 1, MAX_SESSIONS_PER_DAY, 1),
     placeName,
     trainingLocation: r.choice("trainingLocation", "Training location", TRAINING_LOCATIONS, "gym"),
     equipment: r.choice("equipment", "Equipment", EQUIPMENT),

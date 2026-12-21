@@ -882,6 +882,11 @@ details summary:hover {
   color: var(--muted);
   line-height: 1.6;
 }
+.extra-session {
+  margin-top: var(--space-8);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+}
 .why {
   margin: var(--space-4) 0;
 }
