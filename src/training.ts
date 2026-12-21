@@ -304,7 +304,8 @@ export function recoveryFlags(checkIns: CheckIn[], today: string): string[] {
     .slice(0, 7);
   const flags: string[] = [];
   const last = recent.find(hasWorkoutFeedback);
-  if (last?.pain?.trim()) flags.push(`reported_pain: ${last.pain.trim()}`);
+  const pain = last ? reportedPain(last) : "";
+  if (pain) flags.push(`reported_pain: ${pain}`);
   if (last && (last.soreness ?? 0) >= 3) flags.push("severe_soreness");
   const hard = recent
     .filter((c) => c.rpe !== undefined)
@@ -329,8 +330,24 @@ function hasWorkoutFeedback(checkIn?: CheckIn): boolean {
     (checkIn.workout ||
       checkIn.pain?.trim() ||
       checkIn.soreness !== undefined ||
-      checkIn.rpe !== undefined),
+      checkIn.rpe !== undefined ||
+      checkIn.extraSessions?.length),
   );
+}
+
+/**
+ * The pain a check-in reports across the day's workouts: the main session's, then each extra
+ * session's under its title. Empty when there was none.
+ */
+function reportedPain(checkIn: CheckIn): string {
+  return [
+    checkIn.pain?.trim(),
+    ...(checkIn.extraSessions ?? []).map((s) =>
+      s.pain?.trim() ? `${s.title}: ${s.pain.trim()}` : "",
+    ),
+  ]
+    .filter(Boolean)
+    .join("; ");
 }
 
 export type EquipmentCategory = "barbell" | "dumbbell" | "band" | "cable" | "machine";
@@ -519,7 +536,7 @@ export function workoutGuardrails(
       latestCheckIn.workout === "partial" ||
       (latestCheckIn.rpe ?? 0) >= 9 ||
       (latestCheckIn.soreness ?? 0) >= 3 ||
-      latestCheckIn.pain?.trim()),
+      reportedPain(latestCheckIn)),
   );
   const holdOrReduce =
     recovery !== undefined ||

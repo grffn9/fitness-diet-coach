@@ -222,15 +222,15 @@ test("the exercise agent's recent history reports each extra session and how it 
       title: "Wrist OT",
       timing: "Evening",
       exercises: ["Putty grip squeezes 3x10 @ easy"],
-      reported: "skipped",
+      reported: { status: "skipped" },
     },
     {
       title: "Nightly stretch",
       timing: "Before bed",
       exercises: ["Calf stretch 2x30 s @ easy"],
-      reported: "done",
+      reported: { status: "done" },
     },
-    { title: "Easy run", reported: "partial" },
+    { title: "Easy run", reported: { status: "partial" } },
   ]);
   assert.equal(recentHistory[0].reported.workout, "done", "the main session is reported apart");
 

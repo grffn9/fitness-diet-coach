@@ -482,8 +482,15 @@ function parseExtraSessionCheckIns(raw: unknown, problems: string[]): ExtraSessi
     const title = row.text("title", 200);
     if (!title) row.problems.push("title is required");
     const status = row.choice("status", "status", EXTRA_SESSION_STATUSES);
+    const report: ExtraSessionCheckIn = { key, title, status };
+    const rpe = row.optionalNumber("rpe", "RPE", 1, 10);
+    if (rpe !== null) report.rpe = rpe;
+    for (const field of ["pain", "notes"] as const) {
+      const value = row.text(field, 2000);
+      if (value) report[field] = value;
+    }
     problems.push(...row.problems.map((problem) => `${label}: ${problem}`));
-    return row.problems.length ? [] : [{ key, title, status }];
+    return row.problems.length ? [] : [report];
   });
 }
 

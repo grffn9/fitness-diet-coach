@@ -33,6 +33,7 @@ import type {
   DayPlan,
   ExerciseItem,
   ExtraSession,
+  ExtraSessionCheckIn,
   HistoryDay,
   LoggedMeal,
   Meal,
@@ -162,7 +163,7 @@ Use the split and session type you are given; do not switch splits. Never repeat
 medical.therapies lists every physical (PT) and occupational therapy (OT) program the user attends now, one per condition. Strictly obey every program's clinician restrictions and all injury rules.
 Each program's recommendedExercises is the user's note from their clinician, in whatever form they entered it. Infer from it what you can about what belongs in today's sessions, using recentHistory when that depends on earlier days, and include it. Where the note is unclear or says nothing, go on with what it does tell you. When you leave out something the note asks for today, say which and why in cautions; a restriction or injury rule always wins over a recommendation.
 athlete.maxSessionsPerDay is the most sessions the day may hold, this main session included. Below that limit you may add sessions at other times of day in extraSessions. Use one when a program's clinician restrictions keep its exercises apart from the workout (for example OT exercises that must not be part of a workout), or when the goal is better served by a second short session, such as a nightly stretch or an easy run for someone training for a marathon or another endurance event. Most days need no extra session, so never add one just to fill the limit. Every extra session follows the same medical, injury, equipment, time and intensity rules as the main one. When maxSessionsPerDay is 1 there is no room for another session: if a program forbids its exercises in the workout, leave them out and say so in cautions.
-In recentHistory, "planned" and "reported" are about the main session; a day's "extraSessions" lists each extra session's exercises and what the user "reported" for it (done, partial or skipped; missing when they didn't say). Use it to see whether those sessions are getting done.
+In recentHistory, "planned" and "reported" are about the main session; a day's "extraSessions" lists each extra session's exercises and what the user "reported" for it: its status (done, partial or skipped) and, when they gave them, its rpe, any pain and notes ("reported" is missing when they said nothing). Use it to see whether those sessions are getting done and how they went, and treat pain reported in an extra session as you would pain in the main one.
 Enforce safety guardrails: respect clinician-clearance holds (keep RPE 6 or below, no high-impact or heavy axial lifts), respect deloads (reduce sets and keep RPE 7 or below), and keep progression bounded (small increments only when recent sessions went well; hold or reduce after pain, high RPE, or skipped sessions). Mention loads from the notes when you have them.
 When athlete.trainingPreference is present, the user chose between going to the gym and staying home today; follow its rule.
 When the prompt has a travel section, the user is away from home: use only the travel equipment it lists, suited to a hotel room, hotel gym or park, and still obey every medical, injury and OT/PT rule.
@@ -380,7 +381,7 @@ function extraSessionHistory(plan?: DayPlan, checkIn?: CheckIn) {
     title: string;
     timing?: string;
     exercises?: string[];
-    reported?: string;
+    reported?: ReturnType<typeof extraSessionReport>;
   }[] = sessions.map((s, i) => {
     const report = reports.get(keys[i]!);
     reports.delete(keys[i]!);
@@ -388,14 +389,22 @@ function extraSessionHistory(plan?: DayPlan, checkIn?: CheckIn) {
       title: s.title,
       timing: s.timing,
       exercises: s.exercises.map(exerciseLine),
-      reported: report?.status,
+      reported: report && extraSessionReport(report),
     };
   });
   for (const report of reports.values()) {
-    extraSessions.push({ title: report.title, reported: report.status });
+    extraSessions.push({ title: report.title, reported: extraSessionReport(report) });
   }
   return extraSessions.length ? { extraSessions } : {};
 }
+
+/** What the user said about one extra session, leaving out what they didn't say. */
+const extraSessionReport = ({ status, rpe, pain, notes }: ExtraSessionCheckIn) => ({
+  status,
+  rpe,
+  pain,
+  notes,
+});
 
 const exerciseLine = (e: ExerciseItem): string => `${e.name} ${e.sets}x${e.reps} @ ${e.intensity}`;
 
