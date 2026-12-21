@@ -40,6 +40,11 @@ export interface CoachData {
   stays: Stay[];
   /** Gym-or-home choices by date, from today on. A day with none is as its location is set. */
   trainingChoices: Record<string, TrainingChoice>;
+  /**
+   * Plans dropped only because the day's gym-or-home choice changed, by date. Where the workout
+   * happens doesn't touch the diet, so the rebuild keeps their meals.
+   */
+  choiceReplaced: Record<string, DayPlan>;
   /** Meals the user ate and approved, by date, in the order they were logged. */
   mealLogs: Record<string, LoggedMeal[]>;
   /** First-run setup saved page by page, until the last page makes it the profile. */
@@ -63,6 +68,7 @@ export const emptyCoachData = (): CoachData => ({
   diningRecords: [],
   stays: [],
   trainingChoices: {},
+  choiceReplaced: {},
   mealLogs: {},
   profileDraft: null,
 });
@@ -146,7 +152,8 @@ export class Store {
   /**
    * Sets or clears the gym-or-home choice for a day, and forgets choices for days before `today`.
    * Plans for days after `today` made for another choice are dropped, so they are rebuilt; today's
-   * plan is kept, to rebuild by hand, as when the location changes.
+   * plan is kept, to rebuild by hand, as when the location changes. A dropped plan is remembered
+   * until its day is planned again, so the rebuild changes the workout and keeps the meals.
    */
   setTrainingChoice({ date, choice }: TrainingChoiceDay, today: string): void {
     this.update((data) => {
@@ -154,14 +161,31 @@ export class Store {
       data.trainingChoices = Object.fromEntries(kept);
       if (choice) data.trainingChoices[date] = choice;
       else delete data.trainingChoices[date];
-      dropPlans(
-        data,
-        (plan) =>
+      const replaced = Object.entries(data.choiceReplaced).filter(([day]) => day >= today);
+      data.choiceReplaced = Object.fromEntries(replaced);
+      dropPlans(data, (plan) => {
+        const drop =
           plan.date > today &&
           !plan.travel &&
-          (plan.trainingChoice ?? null) !== (data.trainingChoices[plan.date] ?? null),
-      );
+          (plan.trainingChoice ?? null) !== (data.trainingChoices[plan.date] ?? null);
+        if (drop) data.choiceReplaced[plan.date] = plan;
+        return drop;
+      });
     });
+  }
+
+  /**
+   * The plan whose meals a new plan for `date` keeps, because only the gym-or-home choice has
+   * changed since it was made: the day's plan when it was made for another choice, else the one
+   * that choice dropped. Null when there is none. The caller checks it still fits the day.
+   */
+  choiceReplacedPlan(date: string): DayPlan | null {
+    const plan = this.data.plans[date];
+    if (plan) {
+      const choice = this.data.trainingChoices[date] ?? null;
+      return !plan.travel && (plan.trainingChoice ?? null) !== choice ? plan : null;
+    }
+    return this.data.choiceReplaced[date] ?? null;
   }
 
   plan(date: string): DayPlan | null {
@@ -171,6 +195,7 @@ export class Store {
   savePlan(plan: DayPlan): void {
     this.update((data) => {
       data.plans[plan.date] = plan;
+      delete data.choiceReplaced[plan.date];
     });
   }
 
@@ -411,6 +436,7 @@ export function loadCoachData(file: string): CoachData {
     diningRecords: raw.diningRecords ?? [],
     stays: raw.stays ?? [],
     trainingChoices: raw.trainingChoices ?? {},
+    choiceReplaced: raw.choiceReplaced ?? {},
     mealLogs: raw.mealLogs ?? {},
     profileDraft: raw.profileDraft
       ? { ...raw.profileDraft, profile: withProfileDefaults(raw.profileDraft.profile) }

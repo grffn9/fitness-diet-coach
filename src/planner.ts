@@ -252,8 +252,20 @@ export class Planner {
     const equipment = availableEquipment(profile);
     const guardrails = workoutGuardrails(profile, flags, recent, recovery);
 
+    // Going to the gym or staying home changes only the workout: when that is all that changed,
+    // the day keeps its meals, as long as it is still at the same place and still a training day
+    // (or still a rest day), so the targets the meals were planned for still hold.
+    const replaced = trip ? null : this.store.choiceReplacedPlan(date);
+    const keptMeals =
+      replaced &&
+      !replaced.travel &&
+      replaced.place?.id === place?.id &&
+      !replaced.workout.rest === trainingDay
+        ? { meals: replaced.meals, model: replaced.models.diet }
+        : null;
+
     progress(
-      `planning ${weekday} ${date}: ${split.label}, ${sessionType}${trip ? `, travelling in ${trip.location}` : ""}`,
+      `planning ${weekday} ${date}: ${split.label}, ${sessionType}${trip ? `, travelling in ${trip.location}` : ""}${keptMeals ? ", keeping the meals" : ""}`,
     );
     const [exercise, diet] = await Promise.all([
       runExerciseAgent(
@@ -279,24 +291,27 @@ export class Planner {
         },
         progress,
       ),
-      runDietAgent(
-        this.app,
-        profile,
-        {
-          date,
-          weekday,
-          trainingDay,
-          sessionType,
-          targets,
-          weightKgPerWeek: trend.kgPerWeek,
-          recent: recent.slice(-7).map((day) => ({ ...day, logs: this.store.mealLogs(day.date) })),
-          limits,
-          history,
-          ...(trip ? { trip } : {}),
-          ...(place ? { place } : {}),
-        },
-        progress,
-      ),
+      keptMeals ??
+        runDietAgent(
+          this.app,
+          profile,
+          {
+            date,
+            weekday,
+            trainingDay,
+            sessionType,
+            targets,
+            weightKgPerWeek: trend.kgPerWeek,
+            recent: recent
+              .slice(-7)
+              .map((day) => ({ ...day, logs: this.store.mealLogs(day.date) })),
+            limits,
+            history,
+            ...(trip ? { trip } : {}),
+            ...(place ? { place } : {}),
+          },
+          progress,
+        ),
     ]);
 
     const plan: DayPlan = {
