@@ -231,7 +231,8 @@ test("each workout's check-in saves and reads back apart from the day's", async 
   assert.equal(checkIn.workoutNotes, "Bench 3x8 @ 60 kg");
   assert.equal(checkIn.sleepHours, 7.5);
   assert.deepEqual(state.history.find((d: { date: string }) => d.date === today).extraSessions, [
-    { title: "Wrist OT", status: "done" },
+    // The effort and that it hurt, but never the words about the pain or the notes.
+    { title: "Wrist OT", status: "done", rpe: 3, pain: true },
     { title: "Nightly stretch", status: null },
   ]);
 });

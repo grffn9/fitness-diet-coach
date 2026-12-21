@@ -3077,6 +3077,16 @@ function renderWeight() {
   );
 }
 
+/** How an extra session went: "Wrist OT: partial, RPE 5, pain", or just its status. */
+const extraSessionInWords = (s) =>
+  [
+    `${s.title}: ${s.status ?? "no check-in"}`,
+    s.rpe == null ? null : `RPE ${s.rpe}`,
+    s.pain ? "pain" : null,
+  ]
+    .filter(Boolean)
+    .join(", ");
+
 function renderHistory() {
   const items = [...state.history].reverse().slice(0, 14);
   $("#history").replaceChildren(
@@ -3102,7 +3112,7 @@ function renderHistory() {
                 ? h("span", { class: "muted small" }, ` · ${d.eaten.calories} kcal eaten`)
                 : null,
               (d.extraSessions ?? []).map((s) =>
-                h("span", { class: "muted small" }, ` · ${s.title}: ${s.status ?? "no check-in"}`),
+                h("span", { class: "muted small" }, ` · ${extraSessionInWords(s)}`),
               ),
             ),
             h("span", { class: `status ${d.status ?? "none"}` }, d.status ?? "no check-in"),

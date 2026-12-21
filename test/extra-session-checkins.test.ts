@@ -386,6 +386,25 @@ test("the history list names each extra session's status, and old days read as b
   assert.match(html, /<div id="extra-session-checkins" hidden><\/div>/);
 });
 
+test("the history list adds an extra session's effort and pain when they were given", () => {
+  const ui = checkInHarness(uiState(null));
+  const line = (session: object) => {
+    const day = { date: MONDAY, title: "Pull day", status: "done", meals: [], eaten: null };
+    ui.run(
+      `state.history = ${JSON.stringify([{ ...day, extraSessions: [session] }])}; renderHistory();`,
+    );
+    return text(ui.elements.get("#history")!.childNodes[0]!).replace(/\s+/g, " ");
+  };
+  const ot = { title: "Wrist OT", status: "partial" };
+  assert.match(
+    line({ ...ot, rpe: 5, pain: true }),
+    /Pull day · Wrist OT: partial, RPE 5, pain done$/,
+  );
+  assert.match(line({ ...ot, rpe: 5 }), /Pull day · Wrist OT: partial, RPE 5 done$/);
+  assert.match(line({ ...ot, pain: true }), /Pull day · Wrist OT: partial, pain done$/);
+  assert.match(line(ot), /Pull day · Wrist OT: partial done$/);
+});
+
 test("the page makes the same extra-session keys as the server", () => {
   const source = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
   const context = vm.createContext({
