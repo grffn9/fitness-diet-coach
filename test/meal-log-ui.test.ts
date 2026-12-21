@@ -602,3 +602,205 @@ test("rebalanced meals can be discarded, and a refused rebalance says why", asyn
   await ui.button(/rebalance the rest of today/i).fire("click");
   assert.match(text(ui.card()), /no meals left to rebalance/);
 });
+
+// ---------- Changing a planned meal ----------
+
+/** The plan with `meal` swapped in for the lunch, as the server saves it. */
+function withLunch(plan: DayPlan, meal: Record<string, unknown>): DayPlan {
+  const next = structuredClone(plan);
+  next.meals.meals[1] = { ...next.meals.meals[1]!, ...meal } as DayPlan["meals"]["meals"][number];
+  return next;
+}
+
+test("the person's own meal is swapped in for a planned one and can be undone", async () => {
+  const plan = planFor(TODAY);
+  const swapped = withLunch(plan, {
+    title: "Leftover lasagne",
+    calories: 900,
+    swap: {
+      kind: "own",
+      at: "",
+      original: plan.meals.meals[1],
+      model: "",
+      have: [],
+      alsoNeeds: [],
+    },
+  });
+  const ui = harness((url, _body, method) => {
+    if (url === "/api/meals/swap" && method === "POST") return { body: stateWith(swapped) };
+    if (url.startsWith("/api/meals/swap?")) return { body: stateWith(plan) };
+    return { body: {} };
+  });
+  ui.setState(stateWith(plan));
+  ui.render();
+
+  const lunch = () => all(ui.card(), (n) => n.className.split(" ").includes("meal"))[1]!;
+  await ui.button(/change this meal/i, lunch()).fire("click");
+  await ui.button(/swap in my own meal/i).fire("click");
+  assert.equal(ui.field("swapTarget").value, "1", "the lunch is chosen as the meal to replace");
+
+  // A name and calories are needed before anything is sent.
+  await ui.button(/save swap/i).fire("click");
+  assert.match(text(ui.card()), /name and its calories/);
+  assert.equal(ui.requests.length, 0);
+
+  for (const [name, value] of [
+    ["own-title", "Leftover lasagne"],
+    ["own-calories", "900"],
+    ["own-proteinG", "40"],
+    ["own-ingredients", "lasagne, salad"],
+  ]) {
+    ui.field(name!).value = value!;
+    await ui.field(name!).fire("input");
+  }
+  ui.render(); // A refresh keeps what was typed.
+  assert.equal(ui.field("own-title").value, "Leftover lasagne");
+  await ui.button(/save swap/i).fire("click");
+
+  const save = ui.requests.find((r) => r.url === "/api/meals/swap");
+  assert.deepEqual(save?.body, {
+    date: TODAY,
+    replaces: { index: 1, title: "Lunch bowl" },
+    title: "Leftover lasagne",
+    calories: 900,
+    proteinG: 40,
+    ingredients: "lasagne, salad",
+  });
+  assert.match(text(lunch()), /Your own meal, in place of Lunch bowl/);
+  assert.doesNotMatch(text(ui.card()), /Save swap/, "the form closes");
+
+  await ui.button(/undo swap/i, lunch()).fire("click");
+  const undo = ui.requests.find((r) => r.method === "DELETE");
+  assert.equal(undo?.url, `/api/meals/swap?date=${TODAY}&index=1&title=Leftover%20lasagne`);
+  assert.match(text(lunch()), /Lunch bowl/);
+});
+
+test("a meal from what the person has is previewed, then added to the day only when they say so", async () => {
+  const plan = planFor(TODAY);
+  const meal = {
+    ...plan.meals.meals[1]!,
+    title: "Spinach and feta chicken rice",
+    ingredients: ["150 g chicken thighs", "1 cup cooked rice", "2 handfuls spinach"],
+  };
+  const proposal = {
+    id: "pm-1",
+    date: TODAY,
+    createdAt: "",
+    model: "Diet model",
+    replaces: { index: 1, title: "Lunch bowl", slot: "Lunch" },
+    have: ["chicken thighs", "spinach", "rice"],
+    aim: { calories: 700, proteinG: 50, carbsG: 76, fatG: 22 },
+    note: "",
+    meal,
+    alsoNeeds: ["1 lemon"],
+    notes: "Uses the chicken, spinach and rice you have.",
+    warnings: ["Lunch: 'feta' (dislike: feta)"],
+    issues: [],
+  };
+  const added = withLunch(plan, {
+    ...meal,
+    swap: {
+      kind: "pantry",
+      at: "",
+      original: plan.meals.meals[1],
+      model: "Diet model",
+      have: proposal.have,
+      alsoNeeds: ["1 lemon"],
+    },
+  });
+  const ui = harness((url) => {
+    if (url === "/api/meals/pantry") return { body: proposal };
+    if (url === "/api/meals/pantry/accept") return { body: stateWith(added) };
+    return { body: {} };
+  });
+  ui.setState(stateWith(plan));
+  ui.render();
+
+  await ui.button(/cook from what i have/i).fire("click");
+  assert.equal(ui.field("swapTarget").value, "extra", "opened from the section, it's an extra");
+  ui.field("swapTarget").value = "1";
+  await ui.field("swapTarget").fire("change");
+  await ui.button(/write a meal/i).fire("click");
+  assert.match(text(ui.card()), /List the ingredients/);
+  ui.field("pantryIngredients").value = "chicken thighs\nspinach, rice";
+  await ui.field("pantryIngredients").fire("input");
+  await ui.button(/write a meal/i).fire("click");
+
+  const ask = ui.requests.find((r) => r.url === "/api/meals/pantry");
+  assert.deepEqual(ask?.body, {
+    date: TODAY,
+    replaces: { index: 1, title: "Lunch bowl" },
+    ingredients: "chicken thighs\nspinach, rice",
+  });
+  const shown = text(ui.card());
+  assert.match(shown, /Check the meal/);
+  assert.match(shown, /In place of Lunch bowl/);
+  assert.match(shown, /Also needs: 1 lemon/);
+  assert.match(shown, /dislike: feta/, "rule warnings are shown before it's added");
+  assert.equal(
+    ui.requests.some((r) => r.url === "/api/meals/pantry/accept"),
+    false,
+    "nothing is saved before it's added",
+  );
+
+  await ui.button(/add to my day/i).fire("click");
+  assert.deepEqual(ui.requests.find((r) => r.url === "/api/meals/pantry/accept")?.body, {
+    id: "pm-1",
+  });
+  const after = text(ui.card());
+  assert.doesNotMatch(after, /Check the meal/);
+  assert.match(after, /Cooked from what you had, in place of Lunch bowl\. Written by Diet model\./);
+});
+
+test("a pantry meal can be discarded, and a meal logged over can't be changed", async () => {
+  const plan = planFor(TODAY);
+  const pizza = logged({ title: "Pizza", replaces: { slot: "Lunch", title: "Lunch bowl" } });
+  const ui = harness((url) =>
+    url === "/api/meals/pantry"
+      ? {
+          body: {
+            id: "pm-2",
+            replaces: null,
+            aim: { calories: 200, proteinG: 10, carbsG: 15, fatG: 7 },
+            note: "",
+            meal: plan.meals.meals[0],
+            alsoNeeds: [],
+            notes: "",
+            warnings: [],
+            issues: [],
+            model: "Diet model",
+          },
+        }
+      : { body: { discarded: true } },
+  );
+  ui.setState(stateWith(plan, [pizza]));
+  ui.render();
+  const meals = all(ui.card(), (n) => n.className.split(" ").includes("meal"));
+  assert.doesNotMatch(text(meals[1]!), /change this meal/i, "the lunch was logged over");
+  assert.match(text(meals[2]!), /change this meal/i);
+
+  await ui.button(/cook from what i have/i).fire("click");
+  const options = all(ui.field("swapTarget"), (n) => n.tagName === "OPTION").map(text);
+  assert.ok(!options.some((o) => /Lunch bowl/.test(o)), "the logged-over lunch isn't offered");
+  ui.field("pantryIngredients").value = "apple";
+  await ui.field("pantryIngredients").fire("input");
+  await ui.button(/write a meal/i).fire("click");
+  assert.match(text(ui.card()), /As an extra meal/);
+  assert.match(text(ui.card()), /Needs nothing you didn't list/);
+  await ui.button(/discard/i).fire("click");
+  assert.equal(ui.requests.find((r) => r.method === "DELETE")?.url, "/api/meals/pantry?id=pm-2");
+  assert.doesNotMatch(text(ui.card()), /Check the meal/);
+});
+
+test("tomorrow's meals can be changed but not logged against", () => {
+  const plan = planFor("2026-12-21");
+  const ui = harness(() => ({ body: {} }));
+  ui.setState({
+    ...stateWith(planFor(TODAY)),
+    plans: { [TODAY]: planFor(TODAY), "2026-12-21": plan },
+  });
+  vm.runInContext('selectedDay = "tomorrow"; renderMeals(currentPlan())', ui.context);
+  const shown = text(ui.card());
+  assert.match(shown, /Change this meal/);
+  assert.doesNotMatch(shown, /Ate something else/);
+});
