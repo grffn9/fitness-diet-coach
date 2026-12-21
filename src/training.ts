@@ -605,17 +605,20 @@ const STOP_WORDS = new Set([
   "movement",
 ]);
 
+/** Reduces a lower-case word to the stem restrictions and exercise names are compared by. */
+export function restrictionStem(w: string): string {
+  if (w.length > 5 && w.endsWith("ing")) return w.slice(0, -3);
+  if (w.length > 3 && w.endsWith("s")) return w.slice(0, -1);
+  return w;
+}
+
 function keywords(text: string): string[] {
   return text
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, " ")
     .split(/\s+/)
     .filter((w) => w.length >= 3 && !/\d/.test(w) && !STOP_WORDS.has(w))
-    .map((w) => {
-      if (w.length > 5 && w.endsWith("ing")) return w.slice(0, -3);
-      if (w.length > 3 && w.endsWith("s")) return w.slice(0, -1);
-      return w;
-    })
+    .map(restrictionStem)
     .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
 }
 
