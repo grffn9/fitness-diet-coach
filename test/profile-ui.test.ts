@@ -480,10 +480,16 @@ test("each coach-decides box saves 'auto' and greys out its number", async () =>
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const fields = ["mealsPerDay", "sessionMinutes", "cookingMinutes", "eatingMinutes"] as const;
+  const fields = [
+    "mealsPerDay",
+    "sessionMinutes",
+    "maxSessionsPerDay",
+    "cookingMinutes",
+    "eatingMinutes",
+  ] as const;
   try {
     const { client, controls, context } = profileClient(base);
-    const initial = profile({ mealsPerDay: 4, sessionMinutes: 50 });
+    const initial = profile({ mealsPerDay: 4, sessionMinutes: 50, maxSessionsPerDay: 2 });
     client.fillProfile(initial);
     vm.runInContext(`state = { profile: ${JSON.stringify(initial)} };`, context);
     for (const name of fields) {

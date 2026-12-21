@@ -20,6 +20,7 @@ import {
   FLAG_RULES,
   needsClearance,
   sessionLength,
+  sessionsPerDay,
   sessionsPerWeek,
   workoutGuardrails,
   type EquipmentContext,
@@ -30,6 +31,7 @@ import type {
   CheckIn,
   DayPlan,
   ExerciseItem,
+  ExtraSession,
   HistoryDay,
   LoggedMeal,
   Meal,
@@ -156,15 +158,17 @@ export const SAFETY = `You are not a doctor. Never diagnose or change medication
 export const EXERCISE_INSTRUCTIONS = `You are an expert strength and conditioning coach writing one day's training session.
 ${SAFETY}
 Use the split and session type you are given; do not switch splits. Never repeat the previous session's exact exercise list; vary exercises or variations. Fit the entire session (warm-up, exercises, cool-down) within the available workout time and only use equipment available at the user's training location.
-medical.therapies lists every physical (PT) and occupational therapy (OT) program the user attends now, one per condition. Incorporate the recommended exercises from each program into the session and strictly obey every program's clinician restrictions and all injury rules.
+medical.therapies lists every physical (PT) and occupational therapy (OT) program the user attends now, one per condition. Include the recommended exercises from each program in the day's sessions and strictly obey every program's clinician restrictions and all injury rules.
+athlete.maxSessionsPerDay is the most sessions the day may hold, this main session included. Below that limit you may add sessions at other times of day in extraSessions. Use one when a program's clinician restrictions keep its exercises apart from the workout (for example OT exercises that must not be part of a workout), or when the goal is better served by a second short session, such as a nightly stretch or an easy run for someone training for a marathon or another endurance event. Most days need no extra session, so never add one just to fill the limit. Every extra session follows the same medical, injury, equipment, time and intensity rules as the main one. When maxSessionsPerDay is 1 there is no room for another session: if a program forbids its exercises in the workout, leave them out and say so in cautions.
 Enforce safety guardrails: respect clinician-clearance holds (keep RPE 6 or below, no high-impact or heavy axial lifts), respect deloads (reduce sets and keep RPE 7 or below), and keep progression bounded (small increments only when recent sessions went well; hold or reduce after pain, high RPE, or skipped sessions). Mention loads from the notes when you have them.
 When the prompt has a travel section, the user is away from home: use only the travel equipment it lists, suited to a hotel room, hotel gym or park, and still obey every medical, injury and OT/PT rule.
 On a rest day, give a short recovery routine (walking, mobility, stretching, and any gentle OT/PT work if enrolled) and no lifting.
 Reply with one JSON object only, no prose, in this shape:
 {"title": string, "sessionType": string, "rest": boolean, "durationMinutes": number,
  "warmup": [string], "exercises": [{"name": string, "sets": number, "reps": string, "rest": string, "intensity": string, "notes": string}],
- "cooldown": [string], "cautions": [string], "rationale": string}
-"intensity" is an RPE or a load, such as "RPE 7" or "60 kg". "rationale" is two or three sentences on why this session, today.`;
+ "cooldown": [string], "cautions": [string], "rationale": string,
+ "extraSessions": [{"title": string, "timing": string, "durationMinutes": number, "exercises": [same shape as above], "notes": string}]}
+"intensity" is an RPE or a load, such as "RPE 7" or "60 kg". "rationale" is two or three sentences on why this session, today. "extraSessions" is [] when the day has only the main session; "timing" says when in the day, such as "Evening" or "Before bed", and "notes" says why it is a session of its own.`;
 
 export const DIET_INSTRUCTIONS = `You are a registered-dietitian-level meal planner writing one day of meals.
 ${SAFETY}
@@ -208,6 +212,7 @@ export interface ExerciseContext {
 export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
   const equip = ctx.equipment ?? availableEquipment(profile);
   const session = sessionLength(profile);
+  const perDay = sessionsPerDay(profile);
   const guardrails =
     ctx.guardrails ?? workoutGuardrails(profile, ctx.flags, ctx.recent, ctx.recovery);
   const rules = ctx.flags.flatMap((flag) => {
@@ -276,6 +281,12 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
               sessionLength: `The user left workout time to the coach; ${session.minutes} minutes is the coach's pick for a ${profile.experience} lifter. Shorter is fine when the session needs less.`,
             }
           : {}),
+        maxSessionsPerDay: perDay.max,
+        ...(perDay.chosenBy === "coach"
+          ? {
+              sessionsPerDay: `The user left the number of sessions to the coach; plan up to ${perDay.max} in all, and only as many as the day needs.`,
+            }
+          : {}),
         trainingDaysPerWeek: sessionsPerWeek(profile, ctx.flags),
         trainingDays:
           profile.trainingDaysMode === "coach"
@@ -318,20 +329,9 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
   );
 }
 
-export function checkWorkout(
-  raw: unknown,
-  ctx: {
-    trainingDay: boolean;
-    profile?: Profile;
-    flags?: string[];
-    recent?: { date: string; plan?: DayPlan; checkIn?: CheckIn }[];
-    recovery?: "reduced" | "recovery";
-    date?: string;
-    history?: HistoryDay[];
-  },
-): Check<WorkoutPlan> {
-  const o = obj(raw);
-  const exercises: ExerciseItem[] = (Array.isArray(o.exercises) ? o.exercises : []).flatMap((e) => {
+/** The named exercises in a model's list, with sets, reps and the rest filled in. */
+function exerciseItems(v: unknown): ExerciseItem[] {
+  return (Array.isArray(v) ? v : []).flatMap((e) => {
     const x = obj(e);
     const name = str(x.name);
     if (!name) return [];
@@ -346,6 +346,39 @@ export function checkWorkout(
       },
     ];
   });
+}
+
+export function checkWorkout(
+  raw: unknown,
+  ctx: {
+    trainingDay: boolean;
+    profile?: Profile;
+    flags?: string[];
+    recent?: { date: string; plan?: DayPlan; checkIn?: CheckIn }[];
+    recovery?: "reduced" | "recovery";
+    date?: string;
+    history?: HistoryDay[];
+  },
+): Check<WorkoutPlan> {
+  const o = obj(raw);
+  const exercises = exerciseItems(o.exercises);
+  const extras: ExtraSession[] = (Array.isArray(o.extraSessions) ? o.extraSessions : []).flatMap(
+    (e) => {
+      const x = obj(e);
+      const items = exerciseItems(x.exercises);
+      if (!items.length) return [];
+      return [
+        {
+          title: str(x.title, "Extra session"),
+          timing: str(x.timing),
+          durationMinutes: Math.round(num(x.durationMinutes, 0)),
+          exercises: items,
+          notes: str(x.notes),
+        },
+      ];
+    },
+  );
+  const allowed = sessionsPerDay(ctx.profile ?? {}).max - 1;
   const plan: WorkoutPlan = {
     title: str(o.title, ctx.trainingDay ? "Training session" : "Recovery day"),
     sessionType: str(o.sessionType, ctx.trainingDay ? "session" : "rest"),
@@ -356,8 +389,16 @@ export function checkWorkout(
     cooldown: strings(o.cooldown),
     cautions: strings(o.cautions),
     rationale: str(o.rationale),
+    extraSessions: extras.slice(0, allowed),
   };
   const problems: string[] = [];
+  if (extras.length > allowed) {
+    problems.push(
+      allowed === 0
+        ? `extraSessions has ${extras.length} sessions, but the profile allows only one session a day: fold what belongs in the main session into it, and say in cautions what was left out`
+        : `extraSessions has ${extras.length} sessions; plan at most ${allowed} extra session${allowed === 1 ? "" : "s"} (${allowed + 1} a day in all)`,
+    );
+  }
   if (ctx.trainingDay && exercises.length === 0) problems.push("exercises is empty");
   if (!plan.rationale) problems.push("rationale is missing");
   if (ctx.profile) {

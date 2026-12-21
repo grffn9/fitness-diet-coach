@@ -233,6 +233,25 @@
                   value="60"
                 />
               </div>
+              <div class="coach-choice">
+                <label for="maxSessionsPerDay">Most training sessions per day</label>
+                <label class="check">
+                  <input type="checkbox" name="maxSessionsPerDayAuto" checked />
+                  Let the coach decide
+                </label>
+                <input
+                  id="maxSessionsPerDay"
+                  name="maxSessionsPerDay"
+                  type="number"
+                  min="1"
+                  max="4"
+                  value="1"
+                />
+                <p class="muted small">
+                  A second session keeps work apart from the main workout, such as OT exercises or a
+                  nightly stretch.
+                </p>
+              </div>
               <label
                 >Activity outside training
                 <select name="activityLevel">

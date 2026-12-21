@@ -527,7 +527,13 @@ function syncTrainingDays() {
 }
 
 /** Profile numbers the user can leave to the coach; each has a "<name>Auto" checkbox. */
-const COACH_FIELDS = ["sessionMinutes", "mealsPerDay", "cookingMinutes", "eatingMinutes"];
+const COACH_FIELDS = [
+  "sessionMinutes",
+  "maxSessionsPerDay",
+  "mealsPerDay",
+  "cookingMinutes",
+  "eatingMinutes",
+];
 
 /** Greys out each number the user has left to the coach. */
 function syncCoachChoices() {
@@ -765,6 +771,7 @@ function readProfile() {
     trainingDaysMode: f.trainingDaysMode.value,
     trainingDays: checked("trainingDays").map(Number),
     sessionMinutes: coach("sessionMinutes"),
+    maxSessionsPerDay: coach("maxSessionsPerDay"),
     placeName: f.placeName.value,
     trainingLocation: f.trainingLocation.value,
     equipment: f.equipment.value,
@@ -1010,53 +1017,73 @@ function renderWorkout(plan) {
     plan.place ? h("p", { class: "muted small" }, `Planned for ${plan.place.name}`) : null,
     w.warmup.length ? h("h3", {}, "Warm-up") : null,
     list(w.warmup, "plain"),
-    w.exercises.length
-      ? h(
-          "div",
-          { class: "table-wrap" },
-          h(
-            "table",
-            { class: "exercises" },
-            h(
-              "thead",
-              {},
-              h(
-                "tr",
-                {},
-                ["Exercise", "Sets × reps", "Intensity", "Rest"].map((t) => h("th", {}, t)),
-              ),
-            ),
-            h(
-              "tbody",
-              {},
-              w.exercises.map((e) =>
-                h(
-                  "tr",
-                  {},
-                  h(
-                    "td",
-                    {},
-                    h("strong", {}, e.name),
-                    e.notes ? h("div", { class: "muted small" }, e.notes) : null,
-                  ),
-                  h(
-                    "td",
-                    { class: String(e.reps).length <= 8 ? "load short" : "load" },
-                    `${e.sets} × ${e.reps}`,
-                  ),
-                  h("td", { class: "quiet" }, e.intensity),
-                  h("td", { class: "quiet" }, e.rest),
-                ),
-              ),
-            ),
-          ),
-        )
-      : null,
+    exerciseTable(w.exercises),
     w.cooldown.length ? h("h3", {}, "Cool-down") : null,
     list(w.cooldown, "plain"),
     w.cautions.length ? h("div", { class: "banner warn" }, list(w.cautions, "plain")) : null,
     w.rationale ? h("p", { class: "why" }, w.rationale) : null,
+    (w.extraSessions ?? []).map(extraSession),
     h("p", { class: "muted small" }, `Written by ${plan.models.exercise}`),
+  );
+}
+
+/** A session at another time of day, such as OT kept apart from the workout or a nightly stretch. */
+function extraSession(s) {
+  return h(
+    "section",
+    { class: "extra-session" },
+    h(
+      "div",
+      { class: "card-head" },
+      h("div", {}, h("p", { class: "eyebrow" }, s.timing || "Later today"), h("h3", {}, s.title)),
+      s.durationMinutes ? h("span", { class: "pill" }, `${s.durationMinutes} min`) : null,
+    ),
+    exerciseTable(s.exercises),
+    s.notes ? h("p", { class: "muted small" }, s.notes) : null,
+  );
+}
+
+function exerciseTable(exercises) {
+  if (!exercises.length) return null;
+  return h(
+    "div",
+    { class: "table-wrap" },
+    h(
+      "table",
+      { class: "exercises" },
+      h(
+        "thead",
+        {},
+        h(
+          "tr",
+          {},
+          ["Exercise", "Sets × reps", "Intensity", "Rest"].map((t) => h("th", {}, t)),
+        ),
+      ),
+      h(
+        "tbody",
+        {},
+        exercises.map((e) =>
+          h(
+            "tr",
+            {},
+            h(
+              "td",
+              {},
+              h("strong", {}, e.name),
+              e.notes ? h("div", { class: "muted small" }, e.notes) : null,
+            ),
+            h(
+              "td",
+              { class: String(e.reps).length <= 8 ? "load short" : "load" },
+              `${e.sets} × ${e.reps}`,
+            ),
+            h("td", { class: "quiet" }, e.intensity),
+            h("td", { class: "quiet" }, e.rest),
+          ),
+        ),
+      ),
+    ),
   );
 }
 
