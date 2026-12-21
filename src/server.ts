@@ -38,6 +38,17 @@ import {
   rebalanceOffer,
 } from "./rebalance.ts";
 import { buildShoppingList, DEFAULT_SHOPPING_DAYS, MAX_SHOPPING_DAYS } from "./shopping.ts";
+import {
+  acceptPantryMeal,
+  discardPantryMeal,
+  parseMealRef,
+  parseOwnMeal,
+  parsePantryRequest,
+  proposePantryMeal,
+  SwapError,
+  swapOwnMeal,
+  undoSwap,
+} from "./swap.ts";
 import type { Store } from "./store.ts";
 import { EQUIPMENT_LABELS, FOOD_SOURCE_INFO, MAX_TRIP_DAYS, parseTrip } from "./travel.ts";
 import { EQUIPMENT, FOOD_SOURCES, type CheckIn, type Profile, type PublicUser } from "./types.ts";
@@ -934,6 +945,60 @@ export function createServer(deps: ServerDeps): http.Server {
           const discarded = discardRebalance(planner, url.searchParams.get("id") ?? "");
           return sendJson(res, 200, { discarded }, cors);
         }
+        case "POST /api/meals/pantry": {
+          // A preview only: nothing changes until the person adds it below.
+          const { store, planner } = requireUserContext(req);
+          if (!store.profile) throw new HttpError(409, "Fill in your profile first");
+          const now = (deps.now ?? (() => new Date()))();
+          const proposal = await proposePantryMeal(
+            planner,
+            store,
+            parsePantryRequest(await readJson(req)),
+            now,
+            { progress: (m) => log(m) },
+          );
+          return sendJson(res, 200, proposal, cors);
+        }
+        case "POST /api/meals/pantry/accept": {
+          const { user, store, planner } = requireUserContext(req);
+          const body = (await readJson(req)) as { id?: unknown };
+          const id = typeof body?.id === "string" ? body.id : "";
+          acceptPantryMeal(planner, store, id, (deps.now ?? (() => new Date()))());
+          const state = dashboardState({ store, planner, now: deps.now });
+          return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
+        }
+        case "DELETE /api/meals/pantry": {
+          const { planner } = requireUserContext(req);
+          const discarded = discardPantryMeal(planner, url.searchParams.get("id") ?? "");
+          return sendJson(res, 200, { discarded }, cors);
+        }
+        case "POST /api/meals/swap": {
+          // The person's own meal and numbers in place of a planned one. No model is asked.
+          const { user, store, planner } = requireUserContext(req);
+          if (!store.profile) throw new HttpError(409, "Fill in your profile first");
+          const now = (deps.now ?? (() => new Date()))();
+          swapOwnMeal(planner, store, parseOwnMeal(await readJson(req)), now);
+          const state = dashboardState({ store, planner, now: deps.now });
+          return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
+        }
+        case "DELETE /api/meals/swap": {
+          // Puts the coach's meal back, or removes an extra meal the person added.
+          const { user, store, planner } = requireUserContext(req);
+          const date = url.searchParams.get("date") ?? "";
+          if (!DATE.test(date)) throw new HttpError(400, "date must be YYYY-MM-DD");
+          const problems: string[] = [];
+          const ref = parseMealRef(
+            {
+              index: url.searchParams.get("index") ?? "",
+              title: url.searchParams.get("title") ?? "",
+            },
+            problems,
+          );
+          if (problems.length || !ref) throw new ValidationError(problems);
+          undoSwap(planner, store, date, ref, (deps.now ?? (() => new Date()))());
+          const state = dashboardState({ store, planner, now: deps.now });
+          return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
+        }
         case "GET /api/models": {
           // The server's list names the owner's accounts, so only people who may use them see it.
           const ai = await aiFor(deps, requireUserContext(req).user);
@@ -993,7 +1058,7 @@ export function createServer(deps: ServerDeps): http.Server {
       if (error instanceof MealNotFoundError) {
         return sendJson(res, error.status, { error: error.message, code: "MEAL_NOT_FOUND" }, cors);
       }
-      if (error instanceof RebalanceError) {
+      if (error instanceof RebalanceError || error instanceof SwapError) {
         return sendJson(res, error.status, { error: error.message }, cors);
       }
       if (error instanceof TripRequiredError) {

@@ -143,7 +143,9 @@ export function aggregateIngredients(
   for (const plan of plans) {
     const place = placeOf?.(plan);
     for (const meal of plan.meals.meals) {
-      for (const raw of meal.ingredients) {
+      // A meal cooked from what the person had only needs buying what they didn't have.
+      const toBuy = meal.swap?.kind === "pantry" ? meal.swap.alsoNeeds : meal.ingredients;
+      for (const raw of toBuy) {
         const parsed = parseIngredient(raw);
         if (!parsed) continue;
         const name = singular(parsed.name);

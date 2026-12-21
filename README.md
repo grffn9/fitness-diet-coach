@@ -231,6 +231,15 @@ A logged meal takes the place of the planned meal it replaced in the day's total
 
 Once you've logged a meal today, the meals card offers to **Rebalance the rest of today**. The diet agent replans only the meals still to come (not the ones you logged in place of, and not the ones whose time has passed, which count as eaten), aiming them at what's left of today's targets, with every allergy, diet rule, budget, cooking-time and drinking limit still applied and the budget, cooking time and drinks you've already used taken off. The day's targets don't change. No meal goes below a sensible minimum (300 kcal for a meal, 100 for a snack) to make up for a big one; when that's what's left, the card says so and how far over the day will end. You see the rebalanced meals first, and nothing changes until you tap **Use these meals**.
 
+### Changing a planned meal
+
+Before you eat, you can change today's or tomorrow's meals from the meals card. Tap **Change this meal** under a meal, or use **Cook from what I have** or **Swap in my own meal** below the meals to add an extra one.
+
+- **Cook from what I have:** list the ingredients you have, one per line or separated by commas. The diet agent writes one meal from them, sized to the meal it replaces (or to what's left of the day, for an extra), with every allergy, diet rule and medical rule applied. Salt, pepper, oil and dried spices are assumed; anything else it needs is listed as "Also needs", and only those items go on the weekly shopping list. You see the meal first, and nothing changes until you tap **Add to my day**.
+- **Swap in my own meal:** type its name, calories, protein, carbs and fat. No model is asked.
+
+A changed meal says it's yours, the day's totals, budget and time are counted again, and **Undo swap** puts the coach's meal back. A meal you've already logged something in place of can't be changed; edit the logged meal instead. Rebuilding the day's plan replaces any changes.
+
 ### Your data
 
 Everything lives in `data/` (gitignored), or in the folder `APP_DATA_DIR` names: accounts in `auth.json`, and each account's profile, medical notes, plans, check-ins, shopping lists, trips and meals out in `users/<id>/coach.json`. No account can read another's. Nothing leaves your machine except the prompts sent to your own model accounts, or to a person's own when they [bring their AI](#ai-profiles). The server answers only on 127.0.0.1 unless you set `HOST` (LAN or Docker), and every API request needs a signed-in session, or a verified Cloudflare Access token, either way. The history window (2–6 weeks, 3 by default) sets how far back the agents look.
