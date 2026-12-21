@@ -212,8 +212,9 @@ test("exercise agent receives every active PT and OT program, equipment, time, a
   assert.equal(JSON.stringify(prompt).includes("wrist curls"), false);
   assert.ok(prompt.guardrails.rules.length >= 1);
   const retry = exerciseCalls[1]?.messages.at(-1)?.content ?? "";
-  assert.match(retry, /missing active PT exercise\/routine: "band external rotations"/);
-  assert.match(retry, /missing active OT exercise\/routine: "putty pinches"/);
+  assert.match(retry, /clinician\/injury restriction/);
+  // Which therapy exercises are due today is the model's call; the code check only enforces restrictions.
+  assert.doesNotMatch(retry, /missing active/);
   assert.deepEqual(plan.workout.cautions, []);
   assert.equal(plan.workout.exercises[0]?.name, "Dumbbell floor press");
 });

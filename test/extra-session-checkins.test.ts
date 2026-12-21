@@ -275,7 +275,12 @@ test("old plans and check-ins without extra sessions give the history they alway
   assert.deepEqual(recentHistory, [
     {
       date: SUNDAY,
-      planned: { sessionType: "push", exercises: ["Bench press 4x6-8 @ RPE 7"] },
+      planned: {
+        sessionType: "push",
+        exercises: ["Bench press 4x6-8 @ RPE 7"],
+        warmup: ["5 min bike"],
+        cooldown: ["Chest stretch"],
+      },
       reported: { workout: "done", rpe: 7 },
     },
     { date: MONDAY, reported: { workout: "skipped" } },

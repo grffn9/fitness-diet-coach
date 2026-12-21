@@ -289,12 +289,13 @@ test("plans during a trip use travel equipment and food source and keep medical 
   assert.ok(exercise.athlete.availableEquipment.unavailable.includes("barbell"));
   assert.equal(exercise.medical.injuries, "avoid overhead press");
   assert.equal(exercise.medical.therapies[0].recommendedExercises, "band pull-aparts");
-  // The retry lists the equipment, injury and OT/PT problems from the first answer.
+  // The retry lists the equipment and injury problems from the first answer. The OT/PT note
+  // reaches the model whole (above); which of its exercises are due is the model's call.
   const exerciseRetry = calls.filter((c) => c.agent === "exercise")[1];
   const problems = exerciseRetry?.messages.at(-1)?.content ?? "";
   assert.match(problems, /requires barbell which is unavailable/);
   assert.match(problems, /overhead press/i);
-  assert.match(problems, /band pull-aparts/);
+  assert.doesNotMatch(problems, /missing active/);
 
   // The diet agent was told the food source; allergies stay hard rules.
   const diet = promptOf(calls, "diet");

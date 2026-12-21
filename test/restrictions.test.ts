@@ -91,7 +91,7 @@ test("restrictions that already worked still do", () => {
   assert.deepEqual(flagged("No kettlebell swinging", ["Kettlebell swing"]), ["Kettlebell swing"]);
 });
 
-test("an active PT or OT routine is still found in the day's plan under the same stems", () => {
+test("an active PT or OT routine in the day's plan raises no problem, and its absence is the model's call", () => {
   const pt = {
     kind: "pt",
     active: true,
@@ -109,6 +109,6 @@ test("an active PT or OT routine is still found in the day's plan under the same
   };
   const p = profile({ therapies: [pt] });
   assert.deepEqual(checkWorkoutSafety(p, plan, CTX), []);
-  const missing = checkWorkoutSafety(p, { ...plan, warmup: ["Crunches"] }, CTX).join("\n");
-  assert.match(missing, /missing active PT exercise\/routine: "Stationary cycling"/);
+  // Whether the cycling is due today is read from the note by the model, not checked here.
+  assert.deepEqual(checkWorkoutSafety(p, { ...plan, warmup: ["Crunches"] }, CTX), []);
 });
