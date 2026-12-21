@@ -1133,6 +1133,28 @@ ol.recipe-steps li + li {
 #checkin-form > fieldset {
   margin-top: var(--space-4);
 }
+/* One block per workout, then the day: each ruled apart, its title a small heading. */
+.workout-checkin,
+#day-checkin {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+}
+#main-workout-checkin {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.workout-checkin > legend,
+#day-checkin > legend {
+  float: left;
+  width: 100%;
+  font-weight: 600;
+}
+.workout-checkin > legend + *,
+#day-checkin > legend + * {
+  clear: both;
+}
 #external-workouts fieldset {
   margin-top: var(--space-3);
   padding-top: var(--space-3);

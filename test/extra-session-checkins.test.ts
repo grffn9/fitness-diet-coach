@@ -310,7 +310,7 @@ test("recent loads come from extra sessions too, with main sessions first", () =
 
 // ---------- The check-in form ----------
 
-test("the check-in form shows one choice per extra session and saves each", async () => {
+test("the check-in form shows one status choice per extra session and saves each", async () => {
   const ui = checkInHarness(
     uiState(withExtras(TODAY, [OT, STRETCH]), {
       date: TODAY,
@@ -322,10 +322,8 @@ test("the check-in form shows one choice per extra session and saves each", asyn
     }),
   );
   assert.equal(ui.box.hidden, false);
-  const labels = all(ui.box, (n) => n.tagName === "LABEL").map(text);
-  assert.equal(labels.length, 2);
-  assert.match(labels[0]!, /^Wrist OT · Evening/);
-  assert.match(labels[1]!, /^Nightly stretch · Before bed/);
+  const legends = all(ui.box, (n) => n.tagName === "LEGEND").map(text);
+  assert.deepEqual(legends, ["Wrist OT · Evening", "Nightly stretch · Before bed"]);
   const [ot, stretch] = ui.selects();
   assert.deepEqual(
     ot!.childNodes.map((o) => [o.value, text(o)]),
@@ -385,7 +383,7 @@ test("the history list names each extra session's status, and old days read as b
   assert.match(monday!, /Pull day · Wrist OT: skipped · Nightly stretch: no check-in partial$/);
   assert.match(sunday!, /Push day done$/);
   const html = readFileSync(path.join(ROOT, "public", "index.html"), "utf8");
-  assert.match(html, /<div id="extra-session-checkins" class="grid two" hidden><\/div>/);
+  assert.match(html, /<div id="extra-session-checkins" hidden><\/div>/);
 });
 
 test("the page makes the same extra-session keys as the server", () => {
