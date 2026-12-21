@@ -259,7 +259,8 @@ button:disabled:hover {
 /* Tabs and nav links: a pen underline marks where you are. */
 button.link,
 .auth-tabs button,
-.day-switch button {
+.day-switch button,
+.dash-tabs button {
   padding: 0 var(--space-1);
   border: 0;
   border-bottom: 3px solid transparent;
@@ -270,13 +271,15 @@ button.link,
 }
 button.link:hover,
 .auth-tabs button:hover,
-.day-switch button:hover {
+.day-switch button:hover,
+.dash-tabs button:hover {
   border-bottom-color: var(--line);
   color: var(--pen);
 }
 button.link.active,
 .auth-tabs button[aria-selected="true"],
-.day-switch button[aria-selected="true"] {
+.day-switch button[aria-selected="true"],
+.dash-tabs button[aria-selected="true"] {
   border-bottom-color: var(--pen);
   color: var(--pen);
   font-weight: 700;
@@ -768,29 +771,47 @@ details summary:hover {
   gap: var(--space-2) var(--space-4);
   margin: var(--space-3) 0 var(--space-6);
 }
-.jump {
+/* Exercise, Diet, Check in, Travel & dining: one day's plan, split by what you're doing. */
+.dash-tabs {
   position: sticky;
   top: 0;
   z-index: 1;
   display: flex;
-  gap: var(--space-4);
+  gap: var(--space-6);
   margin: 0 calc(-1 * var(--space-4)) var(--space-6);
   padding: 0 var(--space-4);
   overflow-x: auto;
   scrollbar-width: none;
   background: var(--bg);
-  border-block: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
 }
-.jump a {
+.dash-tabs button {
   flex: none;
+  margin-bottom: -1px;
+  font-size: var(--text-17);
+}
+.tab-panel {
+  display: grid;
+  gap: var(--space-12);
+  align-content: start;
+}
+.tab-panel > .band {
+  margin-top: 0;
+}
+/* The other coach's plan for the same day, one tap away. */
+.tab-link {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  column-gap: var(--space-2);
+  margin: calc(-1 * var(--space-6)) 0 calc(-1 * var(--space-8));
+  color: var(--muted);
+}
+.tab-link button.link,
+.place-bar button.link {
   min-height: var(--tap);
   font-weight: 600;
-  text-decoration: none;
-}
-.jump a:focus-visible {
-  outline-offset: -2px;
+  color: var(--pen);
 }
 .dash-grid {
   display: grid;
@@ -804,8 +825,8 @@ details summary:hover {
   min-width: 0;
 }
 @media (min-width: 1000px) {
-  .jump {
-    display: none;
+  .dash-tabs {
+    position: static;
   }
   .dash-grid {
     grid-template-columns: minmax(0, 1fr) 340px;
@@ -1028,6 +1049,10 @@ ol.recipe-steps li + li {
 
 /* Where you are: the day's place, picked above the plan. */
 .place-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  column-gap: var(--space-4);
   margin-top: var(--space-4);
 }
 .place-bar label {
@@ -1035,6 +1060,7 @@ ol.recipe-steps li + li {
   margin-top: 0;
 }
 .place-bar p {
+  flex-basis: 100%;
   margin: var(--space-1) 0 0;
 }
 .history.stays li {
@@ -1299,13 +1325,20 @@ ol.recipe-steps li + li {
 }
 
 @media (max-width: 999px) {
-  /* The jump links stick instead, so only one bar follows you down the page. */
+  /* The dashboard's tabs stick instead, so only one bar follows you down the page. */
   .topbar {
     position: static;
   }
 }
 
 @media (max-width: 600px) {
+  /* All four tabs fit at 360 px. */
+  .dash-tabs {
+    gap: var(--space-3);
+  }
+  .dash-tabs button {
+    font-size: var(--text-15);
+  }
   .topbar {
     padding-left: max(var(--space-4), env(safe-area-inset-left));
     padding-right: max(var(--space-4), env(safe-area-inset-right));
