@@ -8,6 +8,7 @@ import {
   DRINKING_LEVELS,
   EQUIPMENT,
   EXTERNAL_WORKOUT_INTENSITIES,
+  EXTRA_SESSION_STATUSES,
   FOOD_SOURCES,
   GOALS,
   MAIN_PLACE_ID,
@@ -21,6 +22,7 @@ import {
   type CheckIn,
   type CoachDecides,
   type ExternalWorkout,
+  type ExtraSessionCheckIn,
   type Profile,
   type TherapyKind,
   type TherapyProgram,
@@ -366,6 +368,9 @@ export function parseCheckIn(input: unknown): CheckIn {
   if (raw.externalWorkouts !== undefined) {
     checkIn.externalWorkouts = parseExternalWorkouts(raw.externalWorkouts, r.problems);
   }
+  if (raw.extraSessions !== undefined) {
+    checkIn.extraSessions = parseExtraSessionCheckIns(raw.extraSessions, r.problems);
+  }
   if (raw.mealAdherence) {
     checkIn.mealAdherence = r.choice("mealAdherence", "Meal adherence", [
       "all",
@@ -438,6 +443,39 @@ function parseOtherPlaces(raw: unknown, mainName: string, problems: string[]): T
     }
     problems.push(...row.problems.map((problem) => `${name || label}: ${problem}`));
     return [place];
+  });
+}
+
+/**
+ * The most extra-session reports one check-in holds: every extra session a day can have, plus as
+ * many kept from before the day's plan was rebuilt.
+ */
+const MAX_EXTRA_SESSION_CHECKINS = (MAX_SESSIONS_PER_DAY - 1) * 2;
+
+/** One status per extra session, each named by its key from extraSessionKeys(). */
+function parseExtraSessionCheckIns(raw: unknown, problems: string[]): ExtraSessionCheckIn[] {
+  if (!Array.isArray(raw) || raw.length > MAX_EXTRA_SESSION_CHECKINS) {
+    problems.push(`Extra sessions must be a list of up to ${MAX_EXTRA_SESSION_CHECKINS} sessions`);
+    return [];
+  }
+  const keys = new Set<string>();
+  return raw.flatMap((entry: unknown, index) => {
+    const label = `Extra session ${index + 1}`;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      problems.push(`${label} must be an object`);
+      return [];
+    }
+    const row = new Reader(entry as Input);
+    const key = row.text("key", 72);
+    if (!/^[\p{L}\p{N}-]{1,72}$/u.test(key)) {
+      row.problems.push("key must be the session's key from the plan");
+    } else if (keys.has(key)) row.problems.push("is listed twice");
+    keys.add(key);
+    const title = row.text("title", 200);
+    if (!title) row.problems.push("title is required");
+    const status = row.choice("status", "status", EXTRA_SESSION_STATUSES);
+    problems.push(...row.problems.map((problem) => `${label}: ${problem}`));
+    return row.problems.length ? [] : [{ key, title, status }];
   });
 }
 

@@ -2,6 +2,7 @@ import type {
   CheckIn,
   DayPlan,
   Equipment,
+  ExtraSession,
   HistoryDay,
   Profile,
   Readiness,
@@ -416,6 +417,27 @@ export function sessionsPerDay(profile: Partial<Pick<Profile, "maxSessionsPerDay
   return typeof profile.maxSessionsPerDay === "number"
     ? { max: profile.maxSessionsPerDay, chosenBy: "user" }
     : { max: MAX_SESSIONS_PER_DAY, chosenBy: "coach" };
+}
+
+/**
+ * A key for each of a day's extra sessions, in order, that check-ins use to say which session
+ * they report on. It comes from the title, so a rebuilt plan that keeps a session's title keeps
+ * its key; a second session with the same title gets "-2", and so on. public/app.js has a copy.
+ */
+export function extraSessionKeys(sessions: Pick<ExtraSession, "title">[]): string[] {
+  const used = new Set<string>();
+  return sessions.map(({ title }) => {
+    const base =
+      String(title ?? "")
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, "-")
+        .slice(0, 60)
+        .replace(/^-+|-+$/g, "") || "session";
+    let key = base;
+    for (let n = 2; used.has(key); n++) key = `${base}-${n}`;
+    used.add(key);
+    return key;
+  });
 }
 
 export interface RecentDay {

@@ -243,6 +243,19 @@ export interface CheckIn {
   energy?: number;
   sleepHours?: number;
   externalWorkouts?: ExternalWorkout[];
+  /** How each of the day's extra sessions went. Missing on check-ins made before they could say. */
+  extraSessions?: ExtraSessionCheckIn[];
+}
+
+export const EXTRA_SESSION_STATUSES = ["done", "partial", "skipped"] as const;
+
+/** What the user reports for one of the day's extra sessions. */
+export interface ExtraSessionCheckIn {
+  /** Which session, from extraSessionKeys(): stable while the plan keeps the session's title. */
+  key: string;
+  /** The session's title when it was reported, kept in case the plan is rebuilt without it. */
+  title: string;
+  status: (typeof EXTRA_SESSION_STATUSES)[number];
 }
 
 export interface Split {
