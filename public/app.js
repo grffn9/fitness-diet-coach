@@ -1231,7 +1231,8 @@ function renderMeal(meal, index, intake, canLog, canSwap = false) {
   const recipe = meal.recipe ?? [];
   const facts = [
     `${meal.calories} kcal · ${meal.proteinG}P ${meal.carbsG}C ${meal.fatG}F`,
-    `${meal.prepMinutes} min prep`,
+    // A meal of the person's own has no prep time unless they say so.
+    meal.prepMinutes || !meal.swap ? `${meal.prepMinutes} min prep` : null,
     meal.eatingMinutes ? `${meal.eatingMinutes} min to eat` : null,
     typeof meal.estimatedCost === "number" ? `about ${money(meal.estimatedCost)}` : null,
   ].filter(Boolean);
@@ -1299,12 +1300,14 @@ function renderMeal(meal, index, intake, canLog, canSwap = false) {
           `Drink: ${meal.drink}${meal.alcoholDrinks ? ` (${meal.alcoholDrinks} standard drink${meal.alcoholDrinks === 1 ? "" : "s"})` : ""}`,
         )
       : null,
-    h(
-      "details",
-      {},
-      h("summary", {}, `${meal.ingredients.length} ingredients`),
-      list(meal.ingredients, "ingredients"),
-    ),
+    meal.ingredients.length
+      ? h(
+          "details",
+          {},
+          h("summary", {}, `${meal.ingredients.length} ingredients`),
+          list(meal.ingredients, "ingredients"),
+        )
+      : null,
     recipe.length
       ? h(
           "details",
