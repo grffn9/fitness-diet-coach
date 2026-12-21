@@ -372,10 +372,16 @@ export function dashboardState(deps: DashboardDeps) {
         // Each extra session's report, by key; only on days that have extra sessions.
         ...(extras.length
           ? {
-              extraSessions: extras.map((s, i) => ({
-                title: s.title,
-                status: checkIn?.extraSessions?.find((r) => r.key === keys[i])?.status ?? null,
-              })),
+              extraSessions: extras.map((s, i) => {
+                const report = checkIn?.extraSessions?.find((r) => r.key === keys[i]);
+                return {
+                  title: s.title,
+                  status: report?.status ?? null,
+                  ...(report?.rpe !== undefined ? { rpe: report.rpe } : {}),
+                  // Only that there was pain: what the user wrote about it can be medical detail.
+                  ...(report?.pain?.trim() ? { pain: true } : {}),
+                };
+              }),
             }
           : {}),
         // What the day added up to with logged meals in place of the planned ones they replaced.
