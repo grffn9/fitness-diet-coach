@@ -996,19 +996,37 @@ function renderPlanStatus() {
   const text = planning
     ? "Planning… the agents are writing this day."
     : plan
-      ? `Planned ${new Date(plan.createdAt).toLocaleString()}${
-          aiOff
-            ? ""
-            : ` · next automatic plan ${
-                p.planMode === "evening" ? "tonight" : "tomorrow morning"
-              } at ${p.planTime}`
-        }`
+      ? `Planned ${new Date(plan.createdAt).toLocaleString()}${aiOff ? "" : nextAutoPlanText(p)}`
       : aiOff
         ? `No plan yet. ${aiOff}`
         : `No plan yet. One is built automatically ${
             p.planMode === "evening" ? "each evening for the next day" : "each morning"
           } at ${p.planTime}, or build it now.`;
   fill($("#plan-status"), text, aiOff && !plan && !planning && profileLink());
+}
+
+/**
+ * When the scheduler next builds a plan. A day that already has a plan, built by hand or ahead,
+ * is skipped by the scheduler, so this names the first run that will build something.
+ */
+function nextAutoPlanText(p) {
+  const next = state.nextAutoPlan;
+  if (!next) return "";
+  if (next.due) return " · next automatic plan any minute now";
+  const evening = p.planMode === "evening";
+  const when =
+    next.day === state.today
+      ? evening
+        ? "tonight"
+        : "this morning"
+      : next.day === state.tomorrow
+        ? evening
+          ? "tomorrow evening"
+          : "tomorrow morning"
+        : `${new Date(`${next.day}T00:00`).toLocaleDateString(undefined, { weekday: "long" })} ${
+            evening ? "evening" : "morning"
+          }`;
+  return ` · next automatic plan ${when} at ${p.planTime}`;
 }
 
 /** A link to this person's AI profile, with a space before it, or nothing. */
