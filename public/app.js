@@ -1530,6 +1530,23 @@ async function shrinkPhoto(file) {
   }
 }
 
+/**
+ * A chosen meal photo ready to send: `{ photo }` with its mime and base64, or `{ error }` saying
+ * why it can't be used. Shared by the meal log and swapping in your own meal.
+ */
+async function mealPhotoOf(file) {
+  const shrunk = await shrinkPhoto(file);
+  if (shrunk) return { photo: shrunk };
+  const mime = file.type === "image/jpg" ? "image/jpeg" : file.type;
+  if (!MEAL_PHOTO_MIMES.has(mime))
+    return { error: "Please choose a JPEG, PNG, GIF or WebP photo." };
+  if (file.size > MAX_MEAL_PHOTO_BYTES) {
+    return { error: "That photo is over 4 MB. Please use a smaller one." };
+  }
+  const data = await base64Of(file).catch(() => null);
+  return data ? { photo: { mime, data } } : { error: "Could not read that photo." };
+}
+
 async function readMealPhoto(event) {
   const file = event.target.files?.[0];
   if (!mealLog || !file) return;
@@ -1541,20 +1558,8 @@ async function readMealPhoto(event) {
   current.reading = true;
   setMealLogMessage("");
   renderMeals(currentPlan());
-  let photo = await shrinkPhoto(file);
-  if (!photo) {
-    const mime = file.type === "image/jpg" ? "image/jpeg" : file.type;
-    if (!MEAL_PHOTO_MIMES.has(mime)) {
-      setMealLogMessage("Please choose a JPEG, PNG, GIF or WebP photo.", true);
-    } else if (file.size > MAX_MEAL_PHOTO_BYTES) {
-      setMealLogMessage("That photo is over 4 MB. Please use a smaller one.", true);
-    } else {
-      photo = await base64Of(file)
-        .then((data) => ({ mime, data }))
-        .catch(() => null);
-      if (!photo) setMealLogMessage("Could not read that photo.", true);
-    }
-  }
+  const { photo, error } = await mealPhotoOf(file);
+  if (error) setMealLogMessage(error, true);
   if (epoch !== sessionEpoch || readId !== mealLogReadId || mealLog !== current) return;
   current.reading = false;
   current.photo = photo ? { name: file.name, ...photo } : null;
@@ -2208,6 +2213,8 @@ function discardRebalanceMeals() {
 let mealSwap = null;
 /** Why the last undo failed, shown in the section until something else changes. */
 let mealSwapNotice = "";
+/** Bumped when a swap photo is replaced or dropped, so a slow read can't land on the wrong form. */
+let swapPhotoReadId = 0;
 
 const SWAP_MODES = [
   ["pantry", "Cook from what I have"],
@@ -2237,6 +2244,10 @@ function openMealSwap(mode, target = "extra") {
       fatG: "",
       ingredients: "",
     },
+    photo: keep?.photo ?? null,
+    photoName: keep?.photo ? keep.photoName : "",
+    reading: false,
+    estimate: keep?.estimate ?? null,
     busy: false,
     message: [],
     isError: false,
@@ -2251,6 +2262,7 @@ function closeMealSwap() {
   const sent = mealSwap;
   if (sent?.busy) return;
   mealSwap = null;
+  swapPhotoReadId += 1;
   renderMeals(currentPlan());
   if (sent?.proposal) {
     api("DELETE", `/api/meals/pantry?id=${encodeURIComponent(sent.proposal.id)}`).catch(() => {});
@@ -2372,7 +2384,7 @@ function mealSwapForm(s, intake) {
         : h(
             "button",
             { type: "button", class: "primary", disabled: s.busy, onclick: saveOwnMeal },
-            s.busy ? "Saving…" : "Save swap",
+            s.busy === true ? "Saving…" : "Save swap",
           ),
       h("button", { type: "button", disabled: s.busy, onclick: closeMealSwap }, "Cancel"),
     ),
@@ -2415,7 +2427,63 @@ function ownMealFields(s) {
     oninput: (event) => (draft.ingredients = event.target.value),
   });
   foods.value = draft.ingredients;
+  const e = s.estimate;
+  const from =
+    e?.source === "photo" ? (e.listed ? "the photo and your list" : "the photo") : "your list";
   return [
+    h(
+      "label",
+      { class: "file" },
+      "Photo of the meal (optional)",
+      h("input", { type: "file", name: "own-photo", accept: "image/*", onchange: readSwapPhoto }),
+    ),
+    s.photoName
+      ? h(
+          "div",
+          { class: "dining-image-meta" },
+          h("span", { class: "small muted" }, s.photoName),
+          h(
+            "button",
+            { type: "button", disabled: s.busy, onclick: clearSwapPhoto },
+            "Remove photo",
+          ),
+        )
+      : null,
+    h("label", {}, "What's in it", foods),
+    h(
+      "p",
+      { class: "muted small" },
+      "Add a photo, list what's in it, or both, and the coach fills in the name, calories and macros for you to check. Or type them in yourself.",
+    ),
+    h(
+      "div",
+      { class: "actions" },
+      h(
+        "button",
+        { type: "button", disabled: s.busy, onclick: estimateOwnMeal },
+        s.busy === "estimating"
+          ? "Estimating…"
+          : e
+            ? "Estimate again"
+            : "Estimate calories and macros",
+      ),
+    ),
+    e
+      ? h(
+          "p",
+          { class: "muted small" },
+          `${e.confidence} confidence, from ${from} by ${e.model}. Check the numbers below, then save the swap.`,
+        )
+      : null,
+    e?.warnings.length
+      ? h(
+          "div",
+          { class: "banner danger" },
+          h("strong", {}, "Check these against your constraints:"),
+          list(e.warnings, "plain"),
+        )
+      : null,
+    e?.notes ? h("p", { class: "why" }, e.notes) : null,
     h("label", {}, "Meal", field("title", { type: "text", maxlength: "200", required: true })),
     h(
       "div",
@@ -2435,8 +2503,112 @@ function ownMealFields(s) {
         ),
       ),
     ),
-    h("label", {}, "What's in it (optional)", foods),
   ];
+}
+
+async function readSwapPhoto(event) {
+  const file = event.target.files?.[0];
+  const current = mealSwap;
+  if (!current || !file) return;
+  const epoch = sessionEpoch;
+  const readId = ++swapPhotoReadId;
+  current.photo = null;
+  current.photoName = `Loading ${file.name}…`;
+  current.reading = true;
+  current.message = [];
+  current.isError = false;
+  renderMeals(currentPlan());
+  const { photo, error } = await mealPhotoOf(file);
+  if (epoch !== sessionEpoch || readId !== swapPhotoReadId || mealSwap !== current) return;
+  current.reading = false;
+  current.photo = photo ?? null;
+  current.photoName = photo ? file.name : "";
+  if (error) {
+    current.message = [error];
+    current.isError = true;
+  }
+  renderMeals(currentPlan());
+}
+
+function clearSwapPhoto() {
+  if (!mealSwap || mealSwap.busy) return;
+  swapPhotoReadId += 1;
+  mealSwap.photo = null;
+  mealSwap.photoName = "";
+  mealSwap.reading = false;
+  renderMeals(currentPlan());
+}
+
+/**
+ * Asks the model to estimate the person's own meal from its photo and what's in it, and fills the
+ * form with the answer. Nothing is saved: the person checks the numbers and saves the swap.
+ */
+async function estimateOwnMeal() {
+  const sent = mealSwap;
+  if (!sent || sent.busy) return;
+  const say = (message, isError = false) => {
+    sent.message = [message].flat();
+    sent.isError = isError;
+  };
+  if (sent.reading) {
+    say("Still loading the photo. Try again in a moment.");
+    renderMeals(currentPlan());
+    return;
+  }
+  const { draft } = sent;
+  const listed = draft.ingredients.trim();
+  if (!sent.photo && !listed) {
+    say("Take a photo of the meal or list what's in it first.", true);
+    renderMeals(currentPlan());
+    return;
+  }
+  const epoch = sessionEpoch;
+  sent.busy = "estimating";
+  say(sent.photo ? "Looking at the photo…" : "Estimating…");
+  renderMeals(currentPlan());
+  const named = draft.title.trim();
+  try {
+    // The date is left out: the estimate is the same for tomorrow's meal, and the meal log's
+    // endpoint only takes today or earlier.
+    const estimate = await api("POST", "/api/meal-log/estimate", {
+      description: [named ? `Meal: ${named}` : "", listed ? `What's in it: ${listed}` : ""]
+        .filter(Boolean)
+        .join("\n"),
+      ...(sent.photo ? { photo: sent.photo } : {}),
+    });
+    if (epoch !== sessionEpoch || mealSwap !== sent) return;
+    sent.estimate = {
+      confidence: estimate.confidence,
+      model: estimate.model,
+      source: estimate.source,
+      listed: Boolean(listed),
+      warnings: estimate.warnings ?? [],
+      notes: estimate.notes ?? "",
+    };
+    if (!named) draft.title = estimate.title;
+    for (const [key] of OWN_MEAL_NUMBERS) draft[key] = String(Math.round(estimate[key] ?? 0));
+    // What the person listed stays as they wrote it; with only a photo, the foods the model saw
+    // fill the list.
+    if (!listed && estimate.items?.length) {
+      draft.ingredients = estimate.items
+        .map((item) => (item.portion ? `${item.name} (${item.portion})` : item.name))
+        .join("\n");
+    }
+    sent.message = [];
+  } catch (error) {
+    if (epoch !== sessionEpoch || mealSwap !== sent) return;
+    if (error.requiresDescription) {
+      swapPhotoReadId += 1;
+      sent.photo = null;
+      sent.photoName = "";
+      say(error.message, true);
+    } else {
+      say(withProfileLink("Couldn't estimate the meal", error), true);
+    }
+  } finally {
+    if (mealSwap === sent) sent.busy = false;
+    if (epoch === sessionEpoch) renderMeals(currentPlan());
+  }
 }
 
 /** The meal written from what the person has, for them to add to the day or discard. */
