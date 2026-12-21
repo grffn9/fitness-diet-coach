@@ -693,14 +693,12 @@ test("the page has location controls built without innerHTML or style attributes
     "place-stale",
     "stay-form",
     "stay-list",
-    "places-add",
     "places-edit",
   ]) {
     assert.ok(html.includes(`id="${id}"`), `index.html missing #${id}`);
     assert.ok(js.includes(`#${id}`), `app.js doesn't use #${id}`);
   }
   assert.match(html, /id="places-card"/);
-  assert.match(html, /href="#places-card"/);
   assert.match(js, /"\/api\/place"/);
   assert.doesNotMatch(js, /innerHTML/);
   assert.equal(/\sstyle=/.test(html), false);

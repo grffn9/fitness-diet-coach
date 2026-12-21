@@ -654,6 +654,7 @@ function showProfilePage(index) {
       ? "Finish setup"
       : "Save and go to dashboard";
   $("#profile-errors").hidden = true;
+  syncPlacesCard();
 }
 
 /** Saves this page, then opens another; a problem keeps this page open with the reasons. */
@@ -878,6 +879,71 @@ async function saveProfile(event, target) {
 const dayDate = () => (selectedDay === "today" ? state.today : state.tomorrow);
 const currentPlan = () => state.plans?.[dayDate()] ?? null;
 
+// The dashboard's tabs share one day and one plan; only what's shown below them changes.
+const DASH_TABS = ["exercise", "diet", "checkin", "away"];
+const DASH_TAB_KEY = "fdc_dash_tab";
+
+/** Shows one tab's panel and remembers it, so the dashboard reopens there. */
+function selectTab(name, focus = false) {
+  if (!DASH_TABS.includes(name)) return;
+  writeStorage(DASH_TAB_KEY, name);
+  document.querySelectorAll(".dash-tabs [data-tab]").forEach((tab) => {
+    const on = tab.dataset.tab === name;
+    tab.setAttribute("aria-selected", String(on));
+    tab.tabIndex = on ? 0 : -1;
+    if (on && focus) tab.focus();
+  });
+  document.querySelectorAll("[data-panel]").forEach((panel) => {
+    panel.hidden = panel.dataset.panel !== name;
+  });
+}
+
+const TAB_KEYS = {
+  ArrowRight: (i) => i + 1,
+  ArrowLeft: (i) => i - 1,
+  Home: () => 0,
+  End: () => DASH_TABS.length - 1,
+};
+
+function setupDashTabs() {
+  document.querySelectorAll(".dash-tabs [data-tab]").forEach((tab) => {
+    tab.addEventListener("click", () => selectTab(tab.dataset.tab));
+    tab.addEventListener("keydown", (event) => {
+      const move = TAB_KEYS[event.key];
+      if (!move) return;
+      event.preventDefault();
+      const n = DASH_TABS.length;
+      const i = move(DASH_TABS.indexOf(tab.dataset.tab));
+      selectTab(DASH_TABS[(i + n) % n], true);
+    });
+  });
+  const saved = readStorage(DASH_TAB_KEY);
+  selectTab(DASH_TABS.includes(saved) ? saved : "exercise");
+}
+
+const tabLink = (name, text) =>
+  h("button", { type: "button", class: "link", onclick: () => selectTab(name, true) }, text);
+
+/** Each coach's tab names what the other planned for the same day, one tap away. */
+function renderTabLinks(plan) {
+  const t = plan?.meals.targets ?? state.targetsByDate?.[dayDate()] ?? state.targets;
+  fill(
+    $("#exercise-link"),
+    `Fuel for it: ${t.calories} kcal · ${t.proteinG} g protein. `,
+    tabLink("diet", "See meals →"),
+  );
+  const w = plan?.workout;
+  fill(
+    $("#diet-link"),
+    !w
+      ? "No workout planned yet. "
+      : w.rest
+        ? `Rest day: ${w.title}. `
+        : `Training: ${w.title}${w.durationMinutes ? ` · ${w.durationMinutes} min` : ""}. `,
+    tabLink("exercise", "See workout →"),
+  );
+}
+
 function renderDashboard() {
   const p = state.profile;
   const date = new Date(`${dayDate()}T12:00:00`);
@@ -902,6 +968,7 @@ function renderDashboard() {
 
   renderTravel();
   renderPlaces();
+  renderTabLinks(plan);
   renderWorkout(plan);
   renderMeals(plan);
   renderCheckIn();
@@ -1630,6 +1697,7 @@ function orderDiningItem(item, record) {
     selectedDay = "today";
     renderDashboard();
   }
+  selectTab("diet");
   $("#meals-card").scrollIntoView({ block: "start" });
 }
 
@@ -2366,8 +2434,6 @@ function renderPlaces() {
     );
   }
 
-  $("#places-none").hidden = multi;
-  $("#places-active").hidden = !multi;
   if (!multi) return;
   $("#places-intro").textContent =
     `Tell the coach which days you're at another location, such as a school break at home. Any day not listed is at ${placeNamed("main")}.`;
@@ -2448,14 +2514,21 @@ async function saveStay(event) {
   }
 }
 
-/** Opens the profile at its locations, with a blank row when adding one. */
-function openPlacesOnProfile(add) {
+/** Opens the profile at its locations, where the dates at each one are set too. */
+function openPlacesOnProfile() {
   openProfile();
   show("profile");
   const section = $("#other-places").closest("fieldset");
   showProfilePage(profilePages.indexOf(section));
-  if (add) addPlaceRow();
   section.scrollIntoView({ block: "start" });
+}
+
+/** The dates card shows under the locations page once a saved profile has a second place. */
+function syncPlacesCard() {
+  const page = profilePages.indexOf($("#other-places").closest("fieldset"));
+  const on = !settingUp() && hasOtherPlaces() && page >= 0 && profilePage === page;
+  $("#places-card").hidden = !on;
+  if (on) renderPlaces();
 }
 
 // ---------- Travel mode ----------
@@ -3361,6 +3434,7 @@ async function start() {
     .forEach((b) => b.addEventListener("click", () => setAuthMode(b.dataset.authMode)));
   $("#sign-out").addEventListener("click", signOutUser);
   setupProfilePages();
+  setupDashTabs();
   $("#profile-form").addEventListener("submit", (event) => saveProfile(event));
   $("#profile-back").addEventListener("click", profileBack);
   $("#profile-form").trainingDaysMode.addEventListener("change", syncTrainingDays);
@@ -3406,8 +3480,7 @@ async function start() {
   $("#place-select").addEventListener("change", changeDayPlace);
   $("#stay-form").addEventListener("submit", saveStay);
   $("#stay-form").stayOpen.addEventListener("change", syncStayOpen);
-  $("#places-add").addEventListener("click", () => openPlacesOnProfile(true));
-  $("#places-edit").addEventListener("click", () => openPlacesOnProfile(false));
+  $("#places-edit").addEventListener("click", () => openPlacesOnProfile());
   $("#travel-form").addEventListener("submit", startTrip);
   $("#travel-end").addEventListener("click", endTrip);
   $("#travel-plan").addEventListener("click", buildTripPlan);
