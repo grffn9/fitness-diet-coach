@@ -27,7 +27,7 @@ import {
   parseMealEstimateRequest,
 } from "./meal-log.ts";
 import { dailyTargets, weightTrend } from "./nutrition.ts";
-import { currentStays, parseStay, placeIdOn, placeList } from "./places.ts";
+import { currentStays, parseStay, parseTrainingChoice, placeIdOn, placeList } from "./places.ts";
 import { planDue, Planner, targetDate, trainingForDay } from "./planner.ts";
 import { parseCheckIn, parseProfile, ValidationError } from "./profile.ts";
 import {
@@ -349,6 +349,11 @@ export function dashboardState(deps: DashboardDeps) {
     placeByDate: {
       [today]: placeIdOn(profile, stays, today),
       [tomorrow]: placeIdOn(profile, stays, tomorrow),
+    },
+    // Going to the gym or staying home each day; "either" plans as the day's location is set.
+    trainingChoiceByDate: {
+      [today]: store.trainingChoice(today) ?? "either",
+      [tomorrow]: store.trainingChoice(tomorrow) ?? "either",
     },
     checkIns,
     history: plans.map((p) => {
@@ -737,6 +742,14 @@ export function createServer(deps: ServerDeps): http.Server {
           if (!profile) throw new HttpError(409, "Fill in your profile first");
           const today = isoDate((deps.now ?? (() => new Date()))());
           store.setStay(parseStay(await readJson(req), profile, today), today);
+          const state = dashboardState({ store, planner, now: deps.now });
+          return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
+        }
+        case "PUT /api/training-choice": {
+          const { user, store, planner } = requireUserContext(req);
+          if (!store.profile) throw new HttpError(409, "Fill in your profile first");
+          const today = isoDate((deps.now ?? (() => new Date()))());
+          store.setTrainingChoice(parseTrainingChoice(await readJson(req), today), today);
           const state = dashboardState({ store, planner, now: deps.now });
           return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
         }

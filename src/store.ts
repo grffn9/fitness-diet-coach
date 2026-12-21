@@ -13,6 +13,8 @@ import type {
   Profile,
   ShoppingList,
   Stay,
+  TrainingChoice,
+  TrainingChoiceDay,
   Trip,
 } from "./types.ts";
 import { MAIN_PLACE_ID } from "./types.ts";
@@ -36,6 +38,8 @@ export interface CoachData {
   diningRecords: DiningRecord[];
   /** Days at the profile's other places, oldest first, never overlapping. */
   stays: Stay[];
+  /** Gym-or-home choices by date, from today on. A day with none is as its location is set. */
+  trainingChoices: Record<string, TrainingChoice>;
   /** Meals the user ate and approved, by date, in the order they were logged. */
   mealLogs: Record<string, LoggedMeal[]>;
   /** First-run setup saved page by page, until the last page makes it the profile. */
@@ -58,6 +62,7 @@ export const emptyCoachData = (): CoachData => ({
   pastTrips: [],
   diningRecords: [],
   stays: [],
+  trainingChoices: {},
   mealLogs: {},
   profileDraft: null,
 });
@@ -131,6 +136,32 @@ export class Store {
       dropPlansForOtherPlaces(data, today);
     });
     return stays;
+  }
+
+  /** Going to the gym or staying home on `date`, or null when the day has no choice. */
+  trainingChoice(date: string): TrainingChoice | null {
+    return this.data.trainingChoices[date] ?? null;
+  }
+
+  /**
+   * Sets or clears the gym-or-home choice for a day, and forgets choices for days before `today`.
+   * Plans for days after `today` made for another choice are dropped, so they are rebuilt; today's
+   * plan is kept, to rebuild by hand, as when the location changes.
+   */
+  setTrainingChoice({ date, choice }: TrainingChoiceDay, today: string): void {
+    this.update((data) => {
+      const kept = Object.entries(data.trainingChoices).filter(([day]) => day >= today);
+      data.trainingChoices = Object.fromEntries(kept);
+      if (choice) data.trainingChoices[date] = choice;
+      else delete data.trainingChoices[date];
+      dropPlans(
+        data,
+        (plan) =>
+          plan.date > today &&
+          !plan.travel &&
+          (plan.trainingChoice ?? null) !== (data.trainingChoices[plan.date] ?? null),
+      );
+    });
   }
 
   plan(date: string): DayPlan | null {
@@ -379,6 +410,7 @@ export function loadCoachData(file: string): CoachData {
     pastTrips: raw.pastTrips ?? [],
     diningRecords: raw.diningRecords ?? [],
     stays: raw.stays ?? [],
+    trainingChoices: raw.trainingChoices ?? {},
     mealLogs: raw.mealLogs ?? {},
     profileDraft: raw.profileDraft
       ? { ...raw.profileDraft, profile: withProfileDefaults(raw.profileDraft.profile) }

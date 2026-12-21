@@ -88,6 +88,9 @@ export function formatPlan(plan: DayPlan): string {
         ]
       : []),
     ...(plan.place ? [`Location: ${plan.place.name}`] : []),
+    ...(plan.trainingChoice
+      ? [`Training: ${plan.trainingChoice === "gym" ? "at the gym" : "at home"}`]
+      : []),
     "",
     `## Workout · ${w.sessionType} · ~${w.durationMinutes} min`,
     ...(w.warmup.length ? [`Warm-up: ${w.warmup.join("; ")}`] : []),

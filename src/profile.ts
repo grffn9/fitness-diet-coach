@@ -19,7 +19,6 @@ import {
   THERAPY_KINDS,
   TRAINING_DAYS_MODES,
   TRAINING_LOCATIONS,
-  TRAINING_PREFERENCES,
   type CheckIn,
   type CoachDecides,
   type ExternalWorkout,
@@ -172,12 +171,13 @@ export function therapiesFromLegacy(otPt: unknown): TherapyProgram[] {
 /** Fills in defaults for fields added after a profile was originally saved. */
 export function withProfileDefaults(profile: Partial<Profile> & Pick<Profile, "age">): Profile {
   const { otPt, therapies, ...rest } = profile as typeof profile & { otPt?: unknown };
+  // A gym-or-home setting a profile briefly held; the choice is now made per day on the dashboard.
+  delete (rest as { trainingPreference?: unknown }).trainingPreference;
   return {
     trainingDaysMode: "fixed",
     placeName: "",
     otherPlaces: [],
     trainingLocation: "gym",
-    trainingPreference: "either",
     homeEquipment: "",
     gymEquipment: "",
     eatingMinutes: 30,
@@ -299,12 +299,6 @@ export function parseProfile(input: unknown): Profile {
         : r.numberOrCoach("maxSessionsPerDay", "Sessions per day", 1, MAX_SESSIONS_PER_DAY, 1),
     placeName,
     trainingLocation: r.choice("trainingLocation", "Training location", TRAINING_LOCATIONS, "gym"),
-    trainingPreference: r.choice(
-      "trainingPreference",
-      "Gym or stay home",
-      TRAINING_PREFERENCES,
-      "either",
-    ),
     equipment: r.choice("equipment", "Equipment", EQUIPMENT),
     homeEquipment: r.text("homeEquipment", 2000),
     gymEquipment: r.text("gymEquipment", 2000),

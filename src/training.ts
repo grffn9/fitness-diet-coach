@@ -361,21 +361,9 @@ const EQUIPMENT_NOTES_ALLOW: [EquipmentCategory, RegExp][] = [
   ],
 ];
 
-/**
- * Where the user trains: the place's gym or home, or, at a place with both, the one they'd rather
- * go to. With no preference ("either") a place with both stays both.
- */
-export function trainingLocation(
-  profile: Pick<Profile, "trainingLocation" | "trainingPreference">,
-): TrainingLocation {
-  const location = profile.trainingLocation ?? "gym";
-  const preference = profile.trainingPreference ?? "either";
-  return location === "both" && preference !== "either" ? preference : location;
-}
-
 /** Resolves available equipment for the user's training location and equipment tier. */
 export function availableEquipment(profile: Profile): EquipmentContext {
-  const location = trainingLocation(profile);
+  const location = profile.trainingLocation ?? "gym";
   const tier = profile.equipment;
   const rawNotes =
     location === "home"

@@ -41,6 +41,7 @@ import type {
   PlanPlace,
   Profile,
   Readiness,
+  TrainingChoice,
   Split,
   Targets,
   Trip,
@@ -164,7 +165,7 @@ Each program's recommendedExercises is the user's note from their clinician, in 
 athlete.maxSessionsPerDay is the most sessions the day may hold, this main session included. Below that limit you may add sessions at other times of day in extraSessions. Use one when a program's clinician restrictions keep its exercises apart from the workout (for example OT exercises that must not be part of a workout), or when the goal is better served by a second short session, such as a nightly stretch or an easy run for someone training for a marathon or another endurance event. Most days need no extra session, so never add one just to fill the limit. Every extra session follows the same medical, injury, equipment, time and intensity rules as the main one. When maxSessionsPerDay is 1 there is no room for another session: if a program forbids its exercises in the workout, leave them out and say so in cautions.
 In recentHistory, "planned" and "reported" are about the main session; a day's "extraSessions" lists each extra session's exercises and what the user "reported" for it (done, partial or skipped; missing when they didn't say). Use it to see whether those sessions are getting done.
 Enforce safety guardrails: respect clinician-clearance holds (keep RPE 6 or below, no high-impact or heavy axial lifts), respect deloads (reduce sets and keep RPE 7 or below), and keep progression bounded (small increments only when recent sessions went well; hold or reduce after pain, high RPE, or skipped sessions). Mention loads from the notes when you have them.
-When athlete.trainingPreference is present, the user chose between going to the gym and staying home today; follow its rule.
+When athlete.trainingChoice is present, the user chose between going to the gym and staying home today; follow its rule.
 When the prompt has a travel section, the user is away from home: use only the travel equipment it lists, suited to a hotel room, hotel gym or park, and still obey every medical, injury and OT/PT rule.
 On a rest day, give a short recovery routine (walking, mobility, stretching, and any gentle OT/PT work if enrolled) and no lifting.
 Reply with one JSON object only, no prose, in this shape:
@@ -210,39 +211,32 @@ export interface ExerciseContext {
   trip?: Trip;
   /** The place the user trains at that day, when the profile has more than one. */
   place?: PlanPlace;
+  /** Going to the gym or staying home, when the user chose one for the day. */
+  trainingChoice?: TrainingChoice;
 }
 
 /**
- * The exercise agent's note on whether the user chose to go to the gym or stay home. Undefined when
- * they left it to the coach. At a place with only a gym or only home, it says the place wins.
+ * The exercise agent's note on the day's choice to go to the gym or stay home. Home with no home
+ * equipment listed means bodyweight work.
  */
-function trainingPreferencePrompt(profile: Profile) {
-  const choice = profile.trainingPreference ?? "either";
-  if (choice === "either") return undefined;
-  const place = profile.trainingLocation ?? "gym";
-  if (place === "both") {
-    return {
-      choice,
-      rule:
-        choice === "gym"
-          ? "The user chose to go to the gym rather than train at home. Plan only with the gym's equipment in availableEquipment, and leave out anything only their home has."
-          : "The user chose to stay home rather than go to the gym. Plan only with their home equipment in availableEquipment, and leave out anything only a gym has.",
-    };
-  }
-  return {
-    choice,
-    rule:
-      place === "gym"
-        ? "The user would rather stay home, but this place has only a gym listed, so plan for the gym."
-        : "The user would rather go to the gym, but this place has only home equipment listed, so plan for home.",
-  };
+function trainingChoicePrompt(profile: Profile, choice: TrainingChoice) {
+  const rule =
+    choice === "gym"
+      ? "The user chose to go to the gym today rather than train at home. Plan only with the gym's equipment in availableEquipment, and leave out anything only their home has."
+      : "The user chose to stay home today rather than go to the gym. Plan only with their home equipment in availableEquipment, and leave out anything only a gym has.";
+  const noHomeKit =
+    choice === "home" && !profile.homeEquipment.trim()
+      ? " No home equipment is listed, so plan bodyweight work only."
+      : "";
+  return { choice, rule: rule + noHomeKit };
 }
 
 /** The profile fields and history the exercise agent needs, as a prompt. */
 export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
   const equip = ctx.equipment ?? availableEquipment(profile);
   // A trip sets its own equipment, so the gym-or-home choice is for days at one of the user's places.
-  const preference = ctx.trip ? undefined : trainingPreferencePrompt(profile);
+  const choice =
+    ctx.trainingChoice && !ctx.trip ? trainingChoicePrompt(profile, ctx.trainingChoice) : undefined;
   const session = sessionLength(profile);
   const perDay = sessionsPerDay(profile);
   const guardrails =
@@ -301,7 +295,7 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
               },
             }
           : {}),
-        ...(preference ? { trainingPreference: preference } : {}),
+        ...(choice ? { trainingChoice: choice } : {}),
         equipment: equip.tier,
         // Only the lists for where they train today, so the other side's kit isn't planned with.
         ...(equip.location === "gym" ? {} : { homeEquipment: profile.homeEquipment }),
