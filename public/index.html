@@ -313,6 +313,14 @@
                 </select>
               </label>
               <label
+                >Gym or stay home
+                <select name="trainingPreference" aria-describedby="training-preference-note">
+                  <option value="either">Either, the coach picks</option>
+                  <option value="gym">Go to the gym</option>
+                  <option value="home">Stay home</option>
+                </select>
+              </label>
+              <label
                 >Primary equipment
                 <select name="equipment">
                   <option value="full_gym">Full gym</option>
@@ -323,6 +331,10 @@
                 </select>
               </label>
             </div>
+            <p id="training-preference-note" class="muted small">
+              Gym or stay home applies at every location set to both gym and home, so the workout
+              uses only that side's equipment. Rebuild today's plan after you change it.
+            </p>
             <div class="grid">
               <label
                 >Home equipment

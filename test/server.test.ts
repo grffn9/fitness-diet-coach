@@ -220,6 +220,7 @@ test("profile UI renders expanded fields with CSP-safe DOM updates", () => {
   const js = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
   for (const name of [
     "trainingLocation",
+    "trainingPreference",
     "homeEquipment",
     "gymEquipment",
     "eatingMinutes",

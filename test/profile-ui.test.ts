@@ -248,6 +248,7 @@ test("expanded profile controls round trip multiline edits through the API and d
       trainingDaysMode: "coach",
       placeName: "WPI apartment",
       trainingLocation: "both",
+      trainingPreference: "home",
       homeEquipment: "Dumbbells\nPull-up bar",
       gymEquipment: "Rack\nCable machine",
       cookingMinutes: "35.5",
@@ -363,12 +364,14 @@ test("loading a legacy profile resets expanded controls to form defaults", () =>
   client.fillProfile(
     profile({
       homeEquipment: "Old equipment",
+      trainingPreference: "gym",
       drinkingLevel: "regular",
       foodBudgetPeriod: "monthly",
     }),
   );
   client.fillProfile({ age: 30, units: "metric", heightCm: 180, weightKg: 80 });
   assert.equal(controls.homeEquipment!.value, "");
+  assert.equal(controls.trainingPreference!.value, "either");
   assert.equal(controls.drinkingLevel!.value, "none");
   assert.equal(controls.foodBudgetPeriod!.value, "weekly");
   assert.equal(controls.eatingMinutes!.value, "30");
