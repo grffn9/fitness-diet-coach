@@ -641,9 +641,12 @@ export function createServer(deps: ServerDeps): http.Server {
         const body = await readFile(path.join(deps.publicDir, asset[0]));
         res.writeHead(200, {
           "content-type": asset[1],
-          // The font never changes under its name, and it's the one large file.
+          // The font never changes under its name, and it's the one large file. The rest is never
+          // stored: "no-cache" still lets Firefox restore an old page from its cache (a restored
+          // tab, back and forward) next to a newer app.js, and start() fails on an element the old
+          // page doesn't have.
           "cache-control":
-            asset[1] === "font/woff2" ? "private, max-age=31536000, immutable" : "no-cache",
+            asset[1] === "font/woff2" ? "private, max-age=31536000, immutable" : "no-store",
           ...SECURITY_HEADERS,
           ...cors,
         });
