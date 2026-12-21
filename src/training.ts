@@ -533,10 +533,15 @@ export function workoutGuardrails(
     recovery === "recovery" ? 6 : recovery === "reduced" ? 10 : deload ? 12 : timeCapSets;
   const maxTotalSets = Math.min(timeCapSets, volumeCap);
 
+  // The latest load of each exercise, from main sessions first. Extra sessions fill in only the
+  // exercises no main session had, so a lighter evening variation doesn't cap the next workout.
   const recentLoads = new Map<string, RecentLoad>();
-  for (const day of sorted) {
-    if (!day.plan) continue;
-    for (const ex of day.plan.workout.exercises) {
+  const sessions = [
+    ...sorted.map((day) => day.plan?.workout.exercises ?? []),
+    ...sorted.flatMap((day) => (day.plan?.workout.extraSessions ?? []).map((s) => s.exercises)),
+  ];
+  for (const exercises of sessions) {
+    for (const ex of exercises) {
       const key = normalizeExerciseName(ex.name);
       if (!key || recentLoads.has(key)) continue;
       const load = parseLoad(ex.intensity);
