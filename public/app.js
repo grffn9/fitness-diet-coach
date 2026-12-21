@@ -3017,7 +3017,10 @@ function renderTrainingChoice() {
       : choice === "gym"
         ? "for the gym"
         : "for home";
-  fill($("#training-stale"), `This plan was made ${madeFor}. Rebuild it to plan ${rebuild}.`);
+  fill(
+    $("#training-stale"),
+    `This plan was made ${madeFor}. Rebuild it to plan the workout ${rebuild}; the meals stay as they are.`,
+  );
 }
 
 function renderPlaces() {
