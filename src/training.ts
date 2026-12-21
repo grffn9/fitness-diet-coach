@@ -11,7 +11,7 @@ import type {
   WorkoutPlan,
 } from "./types.ts";
 import { MAX_SESSIONS_PER_DAY } from "./types.ts";
-import { activeTherapies, THERAPY_SHORT_NAMES } from "./profile.ts";
+import { activeTherapies } from "./profile.ts";
 
 const SPLIT_TABLE: Record<SplitId, Omit<Split, "why">> = {
   full_body: { id: "full_body", label: "Full body", rotation: ["full_body_a", "full_body_b"] },
@@ -619,6 +619,10 @@ function keywords(text: string): string[] {
     .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
 }
 
+// A restriction about when to train, not which movement, can't be checked against exercise names.
+const TIMING_RESTRICTION =
+  /\b(time|period|hours?|minutes?|before|after|within|until|same day|schedule|separate)\b/i;
+
 function matchesKeywords(haystack: string, targetWords: string[]): boolean {
   if (!targetWords.length) return false;
   const hayWords = new Set(keywords(haystack));
@@ -666,7 +670,7 @@ const FLAG_FORBIDDEN_EXERCISES: [string, RegExp, string][] = [
   ],
 ];
 
-/** Validates a generated workout against OT/PT routines, restrictions, equipment, time, and safety guardrails. */
+/** Validates a generated workout against OT/PT and injury restrictions, equipment, time, and safety guardrails. */
 export function checkWorkoutSafety(
   profile: Profile,
   plan: WorkoutPlan,
@@ -719,27 +723,9 @@ export function checkWorkoutSafety(
     }
   }
 
-  // 3. Recommended exercises from every active PT and OT program, in any of the day's sessions
+  // 3. Clinician & injury restrictions. Which therapy exercises are due today is left to the
+  //    model, which reads each note whole: frequencies, optional sections and phases.
   const therapies = activeTherapies(profile);
-  const fullWorkoutText = [
-    ...plan.warmup,
-    ...allExercises.map((e) => `${e.name} ${e.notes}`),
-    ...plan.cooldown,
-  ].join("\n");
-  for (const therapy of therapies) {
-    const items = therapy.recommendedExercises
-      .split(/[,;\n]+|\band\b/i)
-      .map((s) => s.trim())
-      .filter((s) => keywords(s).length > 0);
-    for (const item of items) {
-      if (!matchesKeywords(fullWorkoutText, keywords(item))) {
-        const kind = THERAPY_SHORT_NAMES[therapy.kind];
-        problems.push(`missing active ${kind} exercise/routine: "${item}"`);
-      }
-    }
-  }
-
-  // 4. Clinician & injury restrictions
   const restrictionSources = [...therapies.map((t) => t.clinicianRestrictions), profile.injuries]
     .filter(Boolean)
     .join("\n");
@@ -747,7 +733,8 @@ export function checkWorkoutSafety(
   const restrictRe = /\b(?:no|avoid|do not|don't|limit|skip|exclude)\s+([^,.;\n]+)/gi;
   let m: RegExpExecArray | null;
   while ((m = restrictRe.exec(restrictionSources)) !== null) {
-    if (m[1]?.trim()) restrictionPhrases.push(m[1].trim());
+    const phrase = m[1]?.trim();
+    if (phrase && !TIMING_RESTRICTION.test(phrase)) restrictionPhrases.push(phrase);
   }
 
   const movementNames = [...allExercises.map((e) => e.name), ...plan.warmup, ...plan.cooldown];
@@ -782,7 +769,7 @@ export function checkWorkoutSafety(
     }
   }
 
-  // 5. Safety guardrails: progression bounds, deloads, clearance holds
+  // 4. Safety guardrails: progression bounds, deloads, clearance holds
   const main = new Set(plan.exercises);
   for (const ex of allExercises) {
     const rpe = parseRpe(ex.intensity);

@@ -225,7 +225,6 @@ test("checkWorkoutSafety validates OT/PT, restrictions, equipment, time, and gua
   );
   assert.ok(bad.some((m) => m.includes("exceeds available workout time")));
   assert.ok(bad.some((m) => m.includes("requires barbell")));
-  assert.ok(bad.some((m) => m.includes("missing active OT/PT")));
   assert.ok(bad.some((m) => m.includes("clinician/injury restriction")));
 
   const good = checkWorkoutSafety(
@@ -365,8 +364,6 @@ test("every active PT and OT program shapes the workout, and past programs do no
     },
     ctx,
   );
-  assert.ok(bad.includes('missing active PT exercise/routine: "Spanish squats"'), bad.join("\n"));
-  assert.ok(bad.includes('missing active OT exercise/routine: "Putty grip squeezes"'));
   assert.ok(bad.some((m) => m.includes('("box jumps")')));
   assert.ok(bad.some((m) => m.includes('("farmer carries")')));
   // The past ankle program asks for nothing and forbids nothing.
@@ -386,4 +383,42 @@ test("every active PT and OT program shapes the workout, and past programs do no
     ctx,
   );
   assert.deepEqual(good, []);
+});
+
+test("checkWorkoutSafety leaves which therapy exercises are due to the model and skips timing restrictions", () => {
+  const p = profile({
+    trainingLocation: "home",
+    equipment: "bodyweight",
+    sessionMinutes: 60,
+    therapies: [
+      {
+        kind: "pt",
+        condition: "Lower back rehab",
+        recommendedExercises:
+          "Program (rest are for back, program time is 1 hour):\nBird Dog on Mat — 2x10reps\nDead Hang (Body Weight) — 3x10reps",
+        clinicianRestrictions: "",
+      },
+      {
+        kind: "ot",
+        condition: "Hand surgery recovery",
+        recommendedExercises: "# Schedule\n## Mirror work (every time)\nHand rub with towel",
+        clinicianRestrictions: "Do not work out in a similar time period to completing OT",
+      },
+    ],
+  });
+  const problems = checkWorkoutSafety(
+    p,
+    {
+      ...WORKOUT,
+      durationMinutes: 40,
+      warmup: ["Bird dog on a mat, 2x10"],
+      exercises: [
+        { name: "Glute bridge", sets: 3, reps: "10", rest: "60s", intensity: "RPE 6", notes: "" },
+      ],
+      cooldown: ["Do the hand rub with a towel later, at a separate time from this workout"],
+    },
+    { trainingDay: true, flags: [], recent: [] },
+  );
+  // The hang is missing, but whether it is due today (or optional) is for the model to read in the note.
+  assert.deepEqual(problems, []);
 });

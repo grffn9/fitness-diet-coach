@@ -158,7 +158,8 @@ export const SAFETY = `You are not a doctor. Never diagnose or change medication
 export const EXERCISE_INSTRUCTIONS = `You are an expert strength and conditioning coach writing one day's training session.
 ${SAFETY}
 Use the split and session type you are given; do not switch splits. Never repeat the previous session's exact exercise list; vary exercises or variations. Fit the entire session (warm-up, exercises, cool-down) within the available workout time and only use equipment available at the user's training location.
-medical.therapies lists every physical (PT) and occupational therapy (OT) program the user attends now, one per condition. Include the recommended exercises from each program in the day's sessions and strictly obey every program's clinician restrictions and all injury rules.
+medical.therapies lists every physical (PT) and occupational therapy (OT) program the user attends now, one per condition. Strictly obey every program's clinician restrictions and all injury rules.
+Each program's recommendedExercises is the user's note from their clinician, in whatever form they entered it. Infer from it what you can about what belongs in today's sessions, using recentHistory when that depends on earlier days, and include it. Where the note is unclear or says nothing, go on with what it does tell you. When you leave out something the note asks for today, say which and why in cautions; a restriction or injury rule always wins over a recommendation.
 athlete.maxSessionsPerDay is the most sessions the day may hold, this main session included. Below that limit you may add sessions at other times of day in extraSessions. Use one when a program's clinician restrictions keep its exercises apart from the workout (for example OT exercises that must not be part of a workout), or when the goal is better served by a second short session, such as a nightly stretch or an easy run for someone training for a marathon or another endurance event. Most days need no extra session, so never add one just to fill the limit. Every extra session follows the same medical, injury, equipment, time and intensity rules as the main one. When maxSessionsPerDay is 1 there is no room for another session: if a program forbids its exercises in the workout, leave them out and say so in cautions.
 Enforce safety guardrails: respect clinician-clearance holds (keep RPE 6 or below, no high-impact or heavy axial lifts), respect deloads (reduce sets and keep RPE 7 or below), and keep progression bounded (small increments only when recent sessions went well; hold or reduce after pain, high RPE, or skipped sessions). Mention loads from the notes when you have them.
 When the prompt has a travel section, the user is away from home: use only the travel equipment it lists, suited to a hotel room, hotel gym or park, and still obey every medical, injury and OT/PT rule.
@@ -227,6 +228,14 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
           exercises: plan.workout.exercises.map(
             (e) => `${e.name} ${e.sets}x${e.reps} @ ${e.intensity}`,
           ),
+          // Therapy work often sits in the warm-up, cool-down or its own session, and the
+          // coach needs it to tell when every-other-day or weekly work is next due.
+          warmup: plan.workout.warmup,
+          cooldown: plan.workout.cooldown,
+          extraSessions: (plan.workout.extraSessions ?? []).map((s) => ({
+            title: s.title,
+            exercises: s.exercises.map((e) => e.name),
+          })),
         }
       : undefined,
     reported: checkIn

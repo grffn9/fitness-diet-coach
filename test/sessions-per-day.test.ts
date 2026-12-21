@@ -3,14 +3,14 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import vm from "node:vm";
-import { checkWorkout, EXERCISE_INSTRUCTIONS } from "../src/agents.ts";
+import { checkWorkout, EXERCISE_INSTRUCTIONS, exercisePrompt } from "../src/agents.ts";
 import { ROOT } from "../src/app.ts";
 import { formatPlan } from "../src/main.ts";
 import { dailyTargets } from "../src/nutrition.ts";
 import { Planner } from "../src/planner.ts";
 import { ValidationError, withProfileDefaults } from "../src/profile.ts";
 import { Store } from "../src/store.ts";
-import { checkWorkoutSafety } from "../src/training.ts";
+import { checkWorkoutSafety, chooseSplit } from "../src/training.ts";
 import type { DayPlan, WorkoutPlan } from "../src/types.ts";
 import { planFor } from "./meal-fixtures.ts";
 import { meals, profile, scriptedAsker, WORKOUT } from "./helpers.ts";
@@ -111,13 +111,32 @@ test("extra sessions past the profile's limit are a problem and are dropped", ()
   assert.match(coach.problems.join("\n"), /at most 3 extra sessions/);
 });
 
-test("OT exercises in their own session count, so the workout need not hold them", () => {
+test("past extra sessions, warm-ups and cool-downs reach the coach, so it knows when therapy work is due", () => {
   const p = profile({ therapies: [OT] });
-  const ctx = { trainingDay: true, flags: [], recent: [] };
-  const plan = (extraSessions: unknown[]) =>
-    checkWorkout({ ...WORKOUT, extraSessions }, { trainingDay: true }).value!;
-  assert.match(checkWorkoutSafety(p, plan([]), ctx).join("\n"), /missing active OT/);
-  assert.deepEqual(checkWorkoutSafety(p, plan([OT_SESSION]), ctx), []);
+  const yesterday = planFor("2026-11-29");
+  yesterday.workout = {
+    ...yesterday.workout,
+    warmup: ["Chin tucks 10 reps"],
+    cooldown: ["Doorway pec stretch"],
+    extraSessions: [OT_SESSION as NonNullable<WorkoutPlan["extraSessions"]>[number]],
+  };
+  const prompt = JSON.parse(
+    exercisePrompt(p, {
+      date: MONDAY,
+      weekday: "Monday",
+      trainingDay: true,
+      split: chooseSplit(p),
+      sessionType: "full_body",
+      flags: [],
+      recent: [{ date: "2026-11-29", plan: yesterday }],
+    }),
+  );
+  const planned = prompt.recentHistory[0].planned;
+  assert.deepEqual(planned.warmup, ["Chin tucks 10 reps"]);
+  assert.deepEqual(planned.cooldown, ["Doorway pec stretch"]);
+  assert.deepEqual(planned.extraSessions, [
+    { title: "Wrist OT", exercises: ["Putty grip squeezes"] },
+  ]);
 });
 
 test("an extra session obeys the same injury, equipment, time and intensity rules", () => {
@@ -175,6 +194,9 @@ test("the exercise agent is told how many sessions it may plan and when to split
   assert.match(EXERCISE_INSTRUCTIONS, /extraSessions/);
   assert.match(EXERCISE_INSTRUCTIONS, /occupational therapy|OT/);
   assert.match(EXERCISE_INSTRUCTIONS, /stretch/);
+  // A therapy note can take any form; the model infers what it can and uses past days for timing.
+  assert.match(EXERCISE_INSTRUCTIONS, /whatever form/);
+  assert.match(EXERCISE_INSTRUCTIONS, /recentHistory/);
 });
 
 test("the printed plan lists each extra session after the workout", () => {
