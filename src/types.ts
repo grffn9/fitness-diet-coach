@@ -258,13 +258,22 @@ export interface CheckIn {
 
 export const EXTRA_SESSION_STATUSES = ["done", "partial", "skipped"] as const;
 
-/** What the user reports for one of the day's extra sessions. */
+/**
+ * What the user reports for one of the day's extra sessions: its own check-in, as the main
+ * session's is the workout, rpe, pain and workoutNotes fields on the CheckIn.
+ */
 export interface ExtraSessionCheckIn {
   /** Which session, from extraSessionKeys(): stable while the plan keeps the session's title. */
   key: string;
   /** The session's title when it was reported, kept in case the plan is rebuilt without it. */
   title: string;
   status: (typeof EXTRA_SESSION_STATUSES)[number];
+  /** 1-10, how hard the session felt. */
+  rpe?: number;
+  /** Any pain during it, especially joint pain. */
+  pain?: string;
+  /** Loads, reps or anything else worth remembering about it. */
+  notes?: string;
 }
 
 export interface Split {

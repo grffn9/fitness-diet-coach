@@ -825,75 +825,83 @@
               <h2>Check in for <span id="checkin-date"></span></h2>
               <div id="readiness" role="status"></div>
               <form id="checkin-form" novalidate>
-                <div class="grid two">
+                <fieldset id="main-workout-checkin" class="workout-checkin">
+                  <legend id="main-workout-title">Workout</legend>
+                  <div class="grid two">
+                    <label
+                      >How did it go?
+                      <select name="workout">
+                        <option value="">—</option>
+                        <option value="done">Done</option>
+                        <option value="partial">Partly done</option>
+                        <option value="skipped">Skipped</option>
+                        <option value="rest">Rest day</option>
+                      </select>
+                    </label>
+                    <label
+                      >How hard (RPE 1-10)
+                      <input name="rpe" type="number" min="1" max="10" />
+                    </label>
+                  </div>
                   <label
-                    >Workout
-                    <select name="workout">
-                      <option value="">—</option>
-                      <option value="done">Done</option>
-                      <option value="partial">Partly done</option>
-                      <option value="skipped">Skipped</option>
-                      <option value="rest">Rest day</option>
-                    </select>
+                    >Any pain? (not soreness)
+                    <input name="pain" placeholder="e.g. right shoulder pinch on overhead press" />
                   </label>
                   <label
-                    >How hard (RPE 1-10)
-                    <input name="rpe" type="number" min="1" max="10" />
+                    >Workout notes (loads, reps)
+                    <textarea
+                      name="workoutNotes"
+                      rows="2"
+                      placeholder="e.g. squat 3x8 @ 80 kg felt easy"
+                    ></textarea>
                   </label>
+                </fieldset>
+                <div id="extra-session-checkins" hidden></div>
+                <fieldset id="day-checkin">
+                  <legend>Your day</legend>
+                  <div class="grid two">
+                    <label
+                      ><span data-unit="weight">Weight (kg)</span>
+                      <input name="weight" type="number" step="0.1" />
+                    </label>
+                    <label
+                      >Sleep (hours)
+                      <input name="sleepHours" type="number" min="0" max="16" step="0.5" />
+                    </label>
+                    <label
+                      >Energy (1-5)
+                      <input name="energy" type="number" min="1" max="5" />
+                    </label>
+                    <label
+                      >Soreness
+                      <select name="soreness">
+                        <option value="">—</option>
+                        <option value="0">None</option>
+                        <option value="1">Mild</option>
+                        <option value="2">Moderate</option>
+                        <option value="3">Severe</option>
+                      </select>
+                    </label>
+                    <label
+                      >Meals followed
+                      <select name="mealAdherence">
+                        <option value="">—</option>
+                        <option value="all">All</option>
+                        <option value="most">Most</option>
+                        <option value="some">Some</option>
+                        <option value="none">None</option>
+                      </select>
+                    </label>
+                  </div>
                   <label
-                    >Soreness
-                    <select name="soreness">
-                      <option value="">—</option>
-                      <option value="0">None</option>
-                      <option value="1">Mild</option>
-                      <option value="2">Moderate</option>
-                      <option value="3">Severe</option>
-                    </select>
+                    >Meal notes
+                    <textarea
+                      name="mealNotes"
+                      rows="2"
+                      placeholder="e.g. loved the curry, lunch was too big"
+                    ></textarea>
                   </label>
-                  <label
-                    ><span data-unit="weight">Weight (kg)</span>
-                    <input name="weight" type="number" step="0.1" />
-                  </label>
-                  <label
-                    >Meals followed
-                    <select name="mealAdherence">
-                      <option value="">—</option>
-                      <option value="all">All</option>
-                      <option value="most">Most</option>
-                      <option value="some">Some</option>
-                      <option value="none">None</option>
-                    </select>
-                  </label>
-                  <label
-                    >Energy (1-5)
-                    <input name="energy" type="number" min="1" max="5" />
-                  </label>
-                  <label
-                    >Sleep (hours)
-                    <input name="sleepHours" type="number" min="0" max="16" step="0.5" />
-                  </label>
-                </div>
-                <div id="extra-session-checkins" class="grid two" hidden></div>
-                <label
-                  >Any pain? (not soreness)
-                  <input name="pain" placeholder="e.g. right shoulder pinch on overhead press" />
-                </label>
-                <label
-                  >Workout notes (loads, reps)
-                  <textarea
-                    name="workoutNotes"
-                    rows="2"
-                    placeholder="e.g. squat 3x8 @ 80 kg felt easy"
-                  ></textarea>
-                </label>
-                <label
-                  >Meal notes
-                  <textarea
-                    name="mealNotes"
-                    rows="2"
-                    placeholder="e.g. loved the curry, lunch was too big"
-                  ></textarea>
-                </label>
+                </fieldset>
                 <fieldset>
                   <legend>External workouts</legend>
                   <div id="external-workouts"></div>
