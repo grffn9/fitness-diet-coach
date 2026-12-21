@@ -28,7 +28,7 @@ import {
 } from "./meal-log.ts";
 import { dailyTargets, weightTrend } from "./nutrition.ts";
 import { currentStays, parseStay, placeIdOn, placeList } from "./places.ts";
-import { planDue, Planner, targetDate, trainingForDay } from "./planner.ts";
+import { nextScheduledPlan, planDue, Planner, targetDate, trainingForDay } from "./planner.ts";
 import { parseCheckIn, parseProfile, ValidationError } from "./profile.ts";
 import {
   acceptRebalance,
@@ -313,6 +313,8 @@ export function dashboardState(deps: DashboardDeps) {
     next,
     plans: { [today]: store.plan(today), [tomorrow]: store.plan(tomorrow) },
     planning: [today, tomorrow].filter((d) => planner.isPlanning(d)),
+    // The day the scheduler next builds a plan, skipping runs whose day already has one.
+    nextAutoPlan: nextScheduledPlan(profile, store, now),
     split,
     medicalFlags: flags,
     needsClearance: needsClearance(profile, flags),

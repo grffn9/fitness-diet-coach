@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { extractJson, normalizeTime, recipeSteps } from "../src/agents.ts";
 import { mealPlanLines } from "../src/app.ts";
-import { planDue, Planner, targetDate } from "../src/planner.ts";
+import { nextScheduledPlan, planDue, Planner, targetDate } from "../src/planner.ts";
+import { planFor } from "./meal-fixtures.ts";
 import { Store } from "../src/store.ts";
 import { dailyTargets } from "../src/nutrition.ts";
 import { meals, profile, scriptedAsker, WORKOUT } from "./helpers.ts";
@@ -124,6 +125,39 @@ test("evening mode plans tomorrow after plan time; morning mode plans today", ()
 
   const morning = profile({ planMode: "morning", planTime: "06:30" });
   assert.equal(planDue(morning, store, new Date(2026, 10, 30, 7, 0)), "2026-11-30");
+});
+
+test("a plan built by hand before plan time stops that evening's scheduled run", () => {
+  const store = new Store(":memory:");
+  const evening = profile({ planMode: "evening", planTime: "20:00" });
+  const afternoon = new Date(2026, 11, 20, 15, 0);
+  const evening805 = new Date(2026, 11, 20, 20, 5);
+  assert.deepEqual(nextScheduledPlan(evening, store, afternoon), {
+    day: "2026-12-20",
+    date: "2026-12-21",
+    due: false,
+  });
+
+  // Tomorrow is planned by hand at 15:00: tonight's run has nothing to do.
+  store.savePlan(planFor("2026-12-21"));
+  assert.equal(planDue(evening, store, evening805), null);
+  assert.deepEqual(nextScheduledPlan(evening, store, afternoon), {
+    day: "2026-12-21",
+    date: "2026-12-22",
+    due: false,
+  });
+
+  // Planned ahead further too: the next run that builds anything is later still.
+  store.savePlan(planFor("2026-12-22"));
+  assert.equal(nextScheduledPlan(evening, store, evening805)?.day, "2026-12-22");
+
+  // A missed run with nothing built is due now (catch-up).
+  const morning = profile({ planMode: "morning", planTime: "06:30" });
+  assert.deepEqual(nextScheduledPlan(morning, store, new Date(2026, 11, 20, 7, 0)), {
+    day: "2026-12-20",
+    date: "2026-12-20",
+    due: true,
+  });
 });
 
 test("exercise agent receives every active PT and OT program, equipment, time, and guardrails and retries violations", async () => {
