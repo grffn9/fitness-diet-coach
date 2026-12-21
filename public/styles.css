@@ -1,5 +1,5 @@
 /*
- * Training sheet: what the coach wrote is ink, what a person taps or fills in is pen blue.
+ * White surfaces on a cool page. Ink is what the coach wrote; pen blue is what a person can act on.
  * Every color, size and space comes from the tokens below. See DESIGN.md.
  */
 
@@ -14,20 +14,26 @@
 :root {
   color-scheme: light dark;
 
-  --bg: #ffffff;
-  --fill: #f1f3f5;
+  --bg: #f4f6f8;
+  --surface: #ffffff;
+  --fill: #eef1f4;
   --ink: #14171a;
   --muted: #59616a;
-  --line: #d5dadf;
+  --line: #dfe3e8;
   --control: #848c95;
   --pen: #1f3fcc;
   --pen-strong: #16309f;
   --pen-soft: #e8ecfc;
+  --on-pen: #ffffff;
+  --brand: #12193a;
+  --on-brand: #ffffff;
+  --on-brand-muted: #b9c3ea;
   --good: #1b6b3a;
   --warn: #8a4b00;
   --warn-soft: #fff1db;
   --bad: #b3261e;
   --bad-soft: #fdecea;
+  --lift: 0 1px 2px rgb(20 23 26 / 5%), 0 4px 16px rgb(20 23 26 / 4%);
 
   --text-13: 0.8125rem;
   --text-15: 0.9375rem;
@@ -44,28 +50,40 @@
   --space-8: 32px;
   --space-12: 48px;
 
-  --radius: 4px;
+  --radius: 8px;
+  --radius-card: 14px;
   --tap: 44px;
+  --topbar: 60px;
+  --tabbar: 64px;
   --condensed: 78%;
   --quick: 120ms ease-out;
+
+  --icon-exercise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M7 6v12M17 6v12M3.5 9v6M20.5 9v6M7 12h10'/%3E%3C/svg%3E");
+  --icon-diet: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 3v5a3 3 0 0 0 6 0V3M8 3v18M18 21V3c-2.5 1.5-4 4.5-4 8v3h4'/%3E%3C/svg%3E");
+  --icon-checkin: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4' y='4' width='16' height='17' rx='2.5'/%3E%3Cpath d='M9 2.5v3M15 2.5v3M8.5 13l2.5 2.5 4.5-5'/%3E%3C/svg%3E");
+  --icon-away: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 21.5s7-6.2 7-11.5a7 7 0 0 0-14 0c0 5.3 7 11.5 7 11.5z'/%3E%3Ccircle cx='12' cy='10' r='2.5'/%3E%3C/svg%3E");
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #121417;
-    --fill: #1d2125;
+    --bg: #0e1013;
+    --surface: #16191d;
+    --fill: #20252a;
     --ink: #eceef0;
     --muted: #a3abb3;
-    --line: #32383e;
+    --line: #2b3137;
     --control: #727b84;
     --pen: #9db1ff;
     --pen-strong: #c0cdff;
     --pen-soft: #1f2747;
+    --on-pen: #0e1013;
+    --brand: #161d3d;
     --good: #7ccb97;
     --warn: #f0b45f;
     --warn-soft: #33260f;
     --bad: #ff9c92;
     --bad-soft: #3d1c19;
+    --lift: none;
   }
 }
 
@@ -83,7 +101,7 @@ body {
   overflow-x: clip;
 }
 html {
-  scroll-padding-top: 72px;
+  scroll-padding-top: calc(var(--topbar) + var(--space-12) + var(--space-6));
 }
 body {
   margin: 0;
@@ -164,6 +182,14 @@ hr {
 .center {
   text-align: center;
 }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .error {
   color: var(--bad);
 }
@@ -183,14 +209,15 @@ ul.plain li + li {
 .topbar {
   position: sticky;
   top: 0;
-  z-index: 2;
+  z-index: 3;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   column-gap: var(--space-4);
-  padding: max(6px, env(safe-area-inset-top)) max(var(--space-6), env(safe-area-inset-right)) 0
+  min-height: var(--topbar);
+  padding: env(safe-area-inset-top) max(var(--space-6), env(safe-area-inset-right)) 0
     max(var(--space-6), env(safe-area-inset-left));
-  background: var(--bg);
+  background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
 .brand {
@@ -202,7 +229,14 @@ ul.plain li + li {
   font-weight: 700;
 }
 .logo {
-  color: var(--pen);
+  width: 28px;
+  height: 28px;
+}
+.logo-tile {
+  fill: var(--pen);
+}
+.logo-mark {
+  fill: var(--on-pen);
 }
 .user-badge {
   max-width: 220px;
@@ -213,7 +247,7 @@ ul.plain li + li {
 .topbar nav {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-4);
+  gap: var(--space-1);
 }
 
 /* ---------- Buttons and tabs ---------- */
@@ -223,8 +257,8 @@ button {
   padding: 0 var(--space-4);
   border: 1px solid var(--control);
   border-radius: var(--radius);
-  background: var(--bg);
-  color: var(--pen);
+  background: var(--surface);
+  color: var(--ink);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
@@ -232,6 +266,7 @@ button {
 button:hover {
   border-color: var(--pen);
   background: var(--pen-soft);
+  color: var(--pen);
 }
 button:active {
   border-color: var(--pen-strong);
@@ -240,13 +275,13 @@ button:active {
 button.primary {
   background: var(--pen);
   border-color: var(--pen);
-  color: var(--bg);
+  color: var(--on-pen);
 }
 button.primary:hover,
 button.primary:active {
   background: var(--pen-strong);
   border-color: var(--pen-strong);
-  color: var(--bg);
+  color: var(--on-pen);
 }
 button:disabled,
 button:disabled:hover {
@@ -256,43 +291,51 @@ button:disabled:hover {
   cursor: progress;
 }
 
-/* Tabs and nav links: a pen underline marks where you are. */
-button.link,
-.auth-tabs button,
-.day-switch button,
-.dash-tabs button,
-.swap-modes button {
-  padding: 0 var(--space-1);
-  border: 0;
-  border-bottom: 3px solid transparent;
-  border-radius: 0;
+/* Links and navigation: no border until they're hovered or current. */
+button.link {
+  padding: 0 var(--space-3);
+  border-color: transparent;
   background: none;
-  color: var(--ink);
   font-weight: 500;
 }
-button.link:hover,
-.auth-tabs button:hover,
-.day-switch button:hover,
-.dash-tabs button:hover,
-.swap-modes button:hover {
-  border-bottom-color: var(--line);
-  color: var(--pen);
+button.link:hover {
+  background: var(--fill);
 }
-button.link.active,
-.auth-tabs button[aria-selected="true"],
-.day-switch button[aria-selected="true"],
-.dash-tabs button[aria-selected="true"],
-.swap-modes button[aria-selected="true"] {
-  border-bottom-color: var(--pen);
+button.link.active {
+  background: var(--pen-soft);
   color: var(--pen);
-  font-weight: 700;
+  font-weight: 600;
 }
+/* A choice between two or three views: one track, with the current one raised. */
 .auth-tabs,
 .day-switch,
 .swap-modes {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-4);
+  gap: 2px;
+  padding: 3px;
+  border-radius: calc(var(--radius) + 3px);
+  background: var(--fill);
+}
+.auth-tabs button,
+.day-switch button,
+.swap-modes button {
+  flex: 1 1 auto;
+  border-color: transparent;
+  background: none;
+  color: var(--muted);
+}
+.auth-tabs button:hover,
+.day-switch button:hover,
+.swap-modes button:hover {
+  color: var(--pen);
+}
+.auth-tabs button[aria-selected="true"],
+.day-switch button[aria-selected="true"],
+.swap-modes button[aria-selected="true"] {
+  border-color: var(--line);
+  background: var(--surface);
+  box-shadow: var(--lift);
+  color: var(--pen);
 }
 .actions {
   display: flex;
@@ -327,12 +370,11 @@ textarea {
   padding: 10px var(--space-3);
   border: 1px solid var(--control);
   border-radius: var(--radius);
-  background: var(--bg);
-  color: var(--pen);
+  background: var(--surface);
+  color: var(--ink);
   accent-color: var(--pen);
   font: inherit;
   font-size: var(--text-15);
-  font-weight: 500;
 }
 input::placeholder,
 textarea::placeholder {
@@ -399,7 +441,7 @@ input::file-selector-button {
   margin-right: var(--space-3);
   padding: 0 var(--space-3);
   border: 0;
-  border-radius: 2px;
+  border-radius: var(--space-1);
   background: var(--pen-soft);
   color: var(--pen);
   font: inherit;
@@ -475,7 +517,7 @@ legend {
   font-weight: 700;
 }
 
-/* ---------- Page frame and ruled sections ---------- */
+/* ---------- Page frame and cards ---------- */
 
 main {
   max-width: 1180px;
@@ -486,6 +528,14 @@ main {
 .card {
   min-width: 0;
   max-width: 100%;
+  padding: var(--space-6);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--lift);
+}
+.card > :last-child {
+  margin-bottom: 0;
 }
 .card-head {
   display: flex;
@@ -503,17 +553,12 @@ main {
 }
 .pill {
   color: var(--muted);
-  font-weight: 500;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-/* A heading column beside its content: shopping, travel, dining and every profile section. */
-.band,
-#profile-form > fieldset {
-  margin-top: var(--space-12);
-  padding-top: var(--space-4);
-  border-top: 3px solid var(--ink);
-}
+/* A heading column beside its content: travel, dining and the dates at each location. */
 .band-head > :last-child {
   margin-bottom: 0;
 }
@@ -525,40 +570,14 @@ main {
 .band-body > form > .grid:first-child {
   margin-top: 0;
 }
-#profile-form > fieldset > legend {
-  /* Floated, so browsers lay it out inside the fieldset like any other child. */
-  float: left;
-  width: 100%;
-  margin-bottom: var(--space-4);
-  font-size: var(--text-20);
-  line-height: 1.2;
-}
-#profile-form > fieldset > legend + * {
-  clear: both;
-}
-#profile-form > fieldset > * + * {
-  margin-top: var(--space-4);
-}
-
 @media (min-width: 900px) {
-  .band,
-  #profile-form > fieldset {
+  .band {
     display: grid;
     grid-template-columns: 240px minmax(0, 1fr);
-    column-gap: var(--space-12);
+    column-gap: var(--space-8);
     align-items: start;
   }
   .band-body {
-    margin-top: 0;
-  }
-  #profile-form > fieldset > legend {
-    grid-row: 1 / span 20;
-    margin-bottom: 0;
-  }
-  #profile-form > fieldset > :not(legend) {
-    grid-column: 2;
-  }
-  #profile-form > fieldset > legend + * {
     margin-top: 0;
   }
 }
@@ -581,13 +600,20 @@ main {
   color: var(--bad);
 }
 .banner.travel {
-  background: var(--fill);
+  border: 1px solid var(--line);
+  background: var(--surface);
   color: var(--ink);
 }
+.card .banner.travel {
+  border: 0;
+  background: var(--fill);
+}
 .bar {
-  height: 4px;
-  margin-top: var(--space-1);
-  background: var(--line);
+  height: 6px;
+  margin-top: var(--space-2);
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--fill);
 }
 .bar span {
   display: block;
@@ -628,29 +654,75 @@ details summary:hover {
 
 /* ---------- Sign in and server ---------- */
 
-#auth-view,
-.server-panel {
+#auth-view {
   max-width: 420px;
   margin: var(--space-8) auto;
 }
-.auth-tabs {
-  margin-bottom: var(--space-8);
-  border-bottom: 1px solid var(--line);
+.auth-pitch {
+  display: none;
 }
-.auth-tabs button {
-  margin-bottom: -1px;
+@media (min-width: 900px) {
+  #auth-view {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    max-width: 960px;
+    margin: var(--space-12) auto;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-card);
+    background: var(--surface);
+    box-shadow: var(--lift);
+  }
+  .auth-pitch {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: var(--space-12);
+    padding: var(--space-12);
+    background: var(--brand);
+    color: var(--on-brand);
+  }
+  .auth-pitch h2 {
+    font-size: var(--text-34);
+    font-stretch: 88%;
+    line-height: 1.12;
+  }
+  .auth-pitch ul {
+    display: grid;
+    gap: var(--space-3);
+    margin: 0;
+    padding: 0;
+    color: var(--on-brand-muted);
+    list-style: none;
+  }
+  .auth-pitch li {
+    padding-top: var(--space-3);
+    border-top: 1px solid rgb(255 255 255 / 16%);
+  }
+  .auth-card {
+    padding: var(--space-12);
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+}
+.auth-tabs {
+  margin-bottom: var(--space-6);
+}
+#auth-title {
+  font-size: var(--text-26);
 }
 #auth-submit {
   width: 100%;
 }
 .server-panel {
-  padding-top: var(--space-4);
-  border-top: 3px solid var(--ink);
+  max-width: 480px;
+  margin: var(--space-8) auto;
 }
 .server-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2) var(--space-4);
+  gap: var(--space-2);
   margin-top: var(--space-4);
 }
 
@@ -658,21 +730,23 @@ details summary:hover {
 
 /* One section per page: where you are, how far along, and the sections you can open. */
 .profile-steps {
-  margin-top: var(--space-8);
+  min-width: 0;
+  margin-top: var(--space-6);
 }
 .profile-steps .eyebrow {
   margin-bottom: var(--space-2);
 }
 .progress {
-  height: 4px;
+  height: 6px;
   overflow: hidden;
-  border-radius: var(--radius);
+  border-radius: 3px;
   background: var(--line);
 }
 .progress > span {
   display: block;
   width: 0;
   height: 100%;
+  border-radius: 3px;
   background: var(--ink);
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -681,51 +755,109 @@ details summary:hover {
   }
 }
 #profile-steps {
+  position: relative;
   display: flex;
-  flex-wrap: wrap;
-  gap: 0 var(--space-4);
-  margin: var(--space-2) 0 0;
-  padding: 0;
+  gap: var(--space-1);
+  margin: var(--space-3) 0 0;
+  padding: 0 0 var(--space-1);
+  overflow-x: auto;
+  scrollbar-width: none;
   list-style: none;
 }
 #profile-steps button {
-  padding: 0 var(--space-1);
-  border: 0;
-  border-bottom: 3px solid transparent;
-  border-radius: 0;
+  border-color: transparent;
   background: none;
-  color: var(--ink);
   font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+#profile-steps button:focus-visible {
+  outline-offset: -2px;
 }
 #profile-steps button:hover {
-  border-bottom-color: var(--line);
+  background: var(--fill);
   color: var(--pen);
 }
 #profile-steps button[aria-current="step"] {
-  border-bottom-color: var(--pen);
+  background: var(--pen-soft);
   color: var(--pen);
-  font-weight: 700;
+  font-weight: 600;
 }
 #profile-steps button:disabled {
-  border-bottom-color: transparent;
+  background: none;
   color: var(--muted);
   cursor: not-allowed;
 }
-#profile-form > fieldset {
-  margin-top: var(--space-8);
+#profile-form {
+  min-width: 0;
+  margin-top: var(--space-4);
+  padding: var(--space-6);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--lift);
 }
-#profile-form > .actions {
-  flex-wrap: wrap;
-  gap: var(--space-3);
+#profile-form > fieldset > legend {
+  /* Floated, so browsers lay it out inside the fieldset like any other child. */
+  float: left;
+  width: 100%;
+  margin-bottom: var(--space-6);
+  font-size: var(--text-20);
+  line-height: 1.2;
 }
-#profile-back {
-  margin-right: auto;
+#profile-form > fieldset > legend + * {
+  clear: both;
+  margin-top: 0;
 }
-
+#profile-form > fieldset > :not(legend) + * {
+  margin-top: var(--space-6);
+}
 #profile-form > .actions {
   margin-top: var(--space-8);
   padding-top: var(--space-4);
   border-top: 1px solid var(--line);
+}
+#profile-back {
+  margin-right: auto;
+}
+#places-card {
+  margin-top: var(--space-6);
+}
+@media (min-width: 900px) {
+  #profile-view {
+    display: grid;
+    grid-template-columns: 232px minmax(0, 1fr);
+    grid-template-rows: auto auto 1fr;
+    column-gap: var(--space-8);
+    align-items: start;
+  }
+  #profile-view > .intro {
+    grid-column: 1 / -1;
+  }
+  .profile-steps {
+    grid-row: 2 / span 2;
+    position: sticky;
+    top: calc(var(--topbar) + var(--space-6));
+  }
+  #profile-steps {
+    flex-direction: column;
+    gap: 2px;
+    overflow: visible;
+  }
+  #profile-steps button {
+    width: 100%;
+  }
+  #profile-form,
+  #places-card {
+    grid-column: 2;
+    margin-top: var(--space-6);
+  }
+  #places-card {
+    display: block;
+  }
+  #places-card .band-body {
+    margin-top: var(--space-4);
+  }
 }
 /* Numbered like the server's problems ("OT/PT program 2 ..."), so a person can find the one meant. */
 #therapies {
@@ -758,15 +890,20 @@ details summary:hover {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  align-items: flex-end;
-  gap: var(--space-2) var(--space-6);
-  border-bottom: 3px solid var(--ink);
-}
-.day-switch {
-  margin-bottom: -3px;
+  align-items: center;
+  gap: var(--space-4) var(--space-6);
 }
 .dash-head p {
-  margin: var(--space-2) 0 var(--space-3);
+  margin: var(--space-2) 0 0;
+}
+/* What shapes the day's plan on the left, the plan's status and its button on the right. */
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-4) var(--space-6);
+  margin-top: var(--space-6);
 }
 .plan-bar {
   display: flex;
@@ -774,68 +911,175 @@ details summary:hover {
   justify-content: space-between;
   align-items: center;
   gap: var(--space-2) var(--space-4);
-  margin: var(--space-3) 0 var(--space-6);
+}
+.toolbar .plan-bar {
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
+  min-height: var(--tap);
+  margin-left: auto;
+  font-size: var(--text-13);
+}
+.toolbar .plan-bar button {
+  flex: none;
+  font-size: var(--text-15);
 }
 /* Exercise, Diet, Check in, Travel & dining: one day's plan, split by what you're doing. */
 .dash-tabs {
   position: sticky;
-  top: 0;
-  z-index: 1;
+  top: calc(var(--topbar) + env(safe-area-inset-top));
+  z-index: 2;
   display: flex;
-  gap: var(--space-6);
-  margin: 0 calc(-1 * var(--space-4)) var(--space-6);
-  padding: 0 var(--space-4);
-  overflow-x: auto;
-  scrollbar-width: none;
+  gap: var(--space-2);
+  margin: var(--space-6) 0;
   background: var(--bg);
   border-bottom: 1px solid var(--line);
 }
 .dash-tabs button {
-  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 52px;
   margin-bottom: -1px;
-  font-size: var(--text-17);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--muted);
 }
-.tab-panel {
+.dash-tabs button::before {
+  content: "";
+  flex: none;
+  width: 20px;
+  height: 20px;
+  background: currentcolor;
+  mask: var(--icon) center / contain no-repeat;
+}
+#tab-exercise {
+  --icon: var(--icon-exercise);
+}
+#tab-diet {
+  --icon: var(--icon-diet);
+}
+#tab-checkin {
+  --icon: var(--icon-checkin);
+}
+#tab-away {
+  --icon: var(--icon-away);
+}
+.dash-tabs button:hover {
+  border-bottom-color: var(--control);
+  color: var(--pen);
+}
+.dash-tabs button[aria-selected="true"] {
+  border-bottom-color: var(--pen);
+  color: var(--pen);
+}
+.tab-panel,
+.sheet,
+.side {
   display: grid;
-  gap: var(--space-12);
+  gap: var(--space-6);
   align-content: start;
-}
-.tab-panel > .band {
-  margin-top: 0;
+  min-width: 0;
 }
 /* The other coach's plan for the same day, one tap away. */
 .tab-link {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  column-gap: var(--space-2);
-  margin: calc(-1 * var(--space-6)) 0 calc(-1 * var(--space-8));
-  color: var(--muted);
+  gap: var(--space-1) var(--space-4);
+  padding: var(--space-3) var(--space-6);
+}
+.tab-link h2 {
+  font-size: var(--text-15);
+}
+.tab-link p {
+  margin: 0;
+}
+.tab-link .facts > :nth-child(n + 3) {
+  display: none;
 }
 .tab-link button.link,
 .place-bar button.link {
-  min-height: var(--tap);
-  font-weight: 600;
   color: var(--pen);
+  font-weight: 600;
 }
-.dash-grid {
-  display: grid;
-  gap: var(--space-12);
+.tab-link button.link {
+  margin: 0 calc(-1 * var(--space-3)) 0 auto;
 }
-.sheet,
-.side {
-  display: grid;
-  gap: var(--space-12);
-  align-content: start;
-  min-width: 0;
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+}
+.facts dd {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  margin: 0;
+}
+.facts strong {
+  font-variant-numeric: tabular-nums;
 }
 @media (min-width: 1000px) {
-  .dash-tabs {
-    position: static;
+  .tab-panel:not([data-panel="away"]) {
+    grid-template-columns: minmax(0, 1fr) 320px;
+    align-items: start;
   }
-  .dash-grid {
-    grid-template-columns: minmax(0, 1fr) 340px;
+  /* The plan leads, and the other coach's summary sits beside it. */
+  #workout-card,
+  #meals-card {
+    grid-area: 1 / 1 / span 2;
   }
+  #panel-exercise,
+  #panel-diet {
+    grid-template-rows: auto 1fr;
+  }
+  .tab-link {
+    display: block;
+    grid-area: 1 / 2;
+    padding: var(--space-6);
+  }
+  .tab-link h2 {
+    margin-bottom: var(--space-3);
+    font-size: var(--text-17);
+  }
+  .tab-link .facts {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--space-3);
+  }
+  .tab-link .facts > :nth-child(n + 3) {
+    display: block;
+  }
+  .tab-link .facts strong {
+    font-size: var(--text-26);
+    font-stretch: var(--condensed);
+    line-height: 1.15;
+  }
+  .tab-link button.link {
+    margin: var(--space-3) 0 calc(-1 * var(--space-3)) calc(-1 * var(--space-3));
+  }
+  #shopping-card {
+    display: block;
+    grid-area: 2 / 2;
+  }
+  #shopping-card .band-body {
+    margin-top: var(--space-4);
+  }
+  #shopping-card .band-body:has(> ul:empty) {
+    display: none;
+  }
+}
+.empty {
+  margin: var(--space-4) 0 0;
+  padding: var(--space-8) var(--space-4);
+  max-width: none;
+  border-radius: var(--radius);
+  background: var(--fill);
+  text-align: center;
 }
 
 /* Workout */
@@ -968,7 +1212,7 @@ details summary:hover {
   margin-bottom: 0;
 }
 .meal {
-  padding: var(--space-3) 0;
+  padding: var(--space-4) 0 var(--space-3);
   border-top: 1px solid var(--line);
 }
 .meal p {
@@ -976,6 +1220,20 @@ details summary:hover {
 }
 .meal h3 {
   font-size: var(--text-17);
+}
+.meal .meal-kcal {
+  color: var(--muted);
+  font-size: var(--text-13);
+  white-space: nowrap;
+}
+.meal-kcal strong {
+  color: var(--ink);
+  font-size: var(--text-20);
+  font-stretch: var(--condensed);
+  font-variant-numeric: tabular-nums;
+}
+.meal.replaced .meal-kcal strong {
+  color: var(--muted);
 }
 .meal.replaced h3 {
   color: var(--muted);
@@ -988,7 +1246,19 @@ details summary:hover {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
+}
+.meal .meal-actions {
   margin: var(--space-2) 0 0;
+}
+/* These repeat on every meal, so they stay quieter than the page's other buttons. */
+.meal-actions button {
+  padding: 0 var(--space-3);
+  border-color: transparent;
+  background: var(--fill);
+  font-size: var(--text-13);
+}
+.meal-actions button:hover {
+  background: var(--pen-soft);
 }
 .swapped {
   margin-top: var(--space-1);
@@ -997,12 +1267,20 @@ details summary:hover {
 .meal-log {
   display: grid;
   gap: var(--space-3);
-  margin-top: var(--space-3);
-  padding-top: var(--space-4);
-  border-top: 3px solid var(--ink);
+  padding: var(--space-4) 0;
+  border-top: 1px solid var(--line);
 }
-.meal-log .eyebrow {
+.meal-log p {
   margin: 0;
+}
+.meal-log .actions {
+  justify-content: flex-start;
+  margin-top: 0;
+}
+.meal-log > .eyebrow {
+  color: var(--ink);
+  font-size: var(--text-17);
+  font-weight: 700;
 }
 .logged-meal {
   display: flex;
@@ -1025,15 +1303,17 @@ details summary:hover {
   display: grid;
   gap: var(--space-3);
 }
+.meal-log-open {
+  justify-items: start;
+}
 .meal-log-open p,
 .meal-log-form p {
   margin: 0;
 }
 .meal-head {
   display: flex;
-  flex-wrap: wrap;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: flex-end;
   gap: 0 var(--space-4);
 }
 .meal-time {
@@ -1069,8 +1349,7 @@ ol.recipe-steps li + li {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
-  column-gap: var(--space-4);
-  margin-top: var(--space-4);
+  gap: 0 var(--space-4);
 }
 .place-bar label {
   max-width: 320px;
@@ -1078,7 +1357,10 @@ ol.recipe-steps li + li {
 }
 .place-bar p {
   flex-basis: 100%;
-  margin: var(--space-1) 0 0;
+  margin: 0;
+}
+.place-bar p:not(:empty) {
+  margin-top: var(--space-1);
 }
 .history.stays li {
   grid-template-columns: minmax(8.5rem, auto) minmax(0, 1fr) auto;
@@ -1113,22 +1395,13 @@ ol.recipe-steps li + li {
   margin-top: var(--space-4);
 }
 
-/* Check-in: the part of the sheet you fill in. */
-.checkin {
-  padding: var(--space-4);
-  border-radius: var(--radius);
-  background: var(--pen-soft);
-}
-.checkin .muted,
-.checkin input::placeholder,
-.checkin textarea::placeholder {
-  color: var(--muted);
-}
+/* Check-in */
 .checkin .grid {
   gap: var(--space-3);
 }
 #checkin-save {
   width: 100%;
+  margin-top: var(--space-4);
 }
 #checkin-form > fieldset {
   margin-top: var(--space-4);
@@ -1136,8 +1409,8 @@ ol.recipe-steps li + li {
 /* One block per workout, then the day: each ruled apart, its title a small heading. */
 .workout-checkin,
 #day-checkin {
-  margin-top: var(--space-4);
-  padding-top: var(--space-4);
+  margin-top: var(--space-6);
+  padding-top: var(--space-6);
   border-top: 1px solid var(--line);
 }
 #main-workout-checkin {
@@ -1149,7 +1422,9 @@ ol.recipe-steps li + li {
 #day-checkin > legend {
   float: left;
   width: 100%;
-  font-weight: 600;
+  margin-bottom: var(--space-3);
+  font-size: var(--text-17);
+  font-weight: 700;
 }
 .workout-checkin > legend + *,
 #day-checkin > legend + * {
@@ -1198,6 +1473,12 @@ ol.recipe-steps li + li {
 .spark circle {
   fill: var(--ink);
 }
+.spark-range {
+  display: flex;
+  justify-content: space-between;
+  max-width: 420px;
+  margin: 0;
+}
 .history,
 .shopping,
 .dining-list,
@@ -1214,6 +1495,15 @@ ol.recipe-steps li + li {
   padding: 7px 0;
   border-top: 1px solid var(--line);
   font-size: var(--text-13);
+}
+/* The date and status on one line, what was planned below it. */
+#history li:not(.muted) {
+  grid-template-columns: 1fr auto;
+  gap: 2px var(--space-2);
+  padding: 10px 0;
+}
+#history li > :nth-child(2) {
+  grid-area: 2 / 1 / auto / span 2;
 }
 .history li.muted {
   display: block;
@@ -1244,12 +1534,9 @@ ol.recipe-steps li + li {
   margin-bottom: var(--space-2);
 }
 .shopping {
-  columns: 3 220px;
-  column-gap: var(--space-8);
   margin: 0;
 }
 .shopping li {
-  break-inside: avoid;
   border-bottom: 1px solid var(--line);
 }
 .shopping label {
@@ -1334,9 +1621,7 @@ ol.recipe-steps li + li {
   flex-wrap: wrap;
   justify-content: space-between;
   gap: var(--space-2) var(--space-6);
-  margin-top: var(--space-12);
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--line);
+  margin-top: var(--space-8);
 }
 
 /* ---------- Small screens ---------- */
@@ -1363,33 +1648,97 @@ ol.recipe-steps li + li {
   }
 }
 
-@media (max-width: 999px) {
-  /* The dashboard's tabs stick instead, so only one bar follows you down the page. */
-  .topbar {
-    position: static;
+@media (max-width: 720px) {
+  /* The four tabs become the app's bottom bar, in reach of a thumb. */
+  .dash-tabs {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 4;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0;
+    margin: 0;
+    padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    border-top: 1px solid var(--line);
+    border-bottom: 0;
+    background: var(--surface);
+  }
+  .dash-tabs button {
+    flex-direction: column;
+    justify-content: center;
+    gap: var(--space-1);
+    min-height: var(--tabbar);
+    margin: 0;
+    padding: 0 2px;
+    border: 0;
+    font-size: 0.75rem;
+    line-height: 1.2;
+  }
+  .dash-tabs button::before {
+    width: 22px;
+    height: 22px;
+  }
+  .dash-tabs button:focus-visible {
+    outline-offset: -3px;
+  }
+  #dashboard-view {
+    padding-bottom: var(--tabbar);
+  }
+  .tab-panel {
+    margin-top: var(--space-4);
+    scroll-margin-top: var(--space-4);
+  }
+  html {
+    scroll-padding-top: calc(var(--topbar) + var(--space-4));
+    scroll-padding-bottom: calc(var(--tabbar) + var(--space-4));
   }
 }
 
 @media (max-width: 600px) {
-  /* All four tabs fit at 360 px. */
-  .dash-tabs {
-    gap: var(--space-3);
-  }
-  .dash-tabs button {
-    font-size: var(--text-15);
-  }
   .topbar {
     padding-left: max(var(--space-4), env(safe-area-inset-left));
     padding-right: max(var(--space-4), env(safe-area-inset-right));
   }
-  .brand {
-    min-height: 40px;
+  .topbar nav {
+    gap: 0;
+  }
+  .topbar nav button {
+    padding: 0 var(--space-2);
+  }
+  /* Signed in there are three links: the mark alone stands for the name, so they stay on one row. */
+  .topbar:has(#sign-out:not([hidden])) .brand span {
+    display: none;
   }
   .user-badge {
-    max-width: 55vw;
+    display: none;
   }
-  .topbar nav {
+  .card,
+  #profile-form {
+    padding: var(--space-4);
+  }
+  .tab-link {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0 var(--space-4);
+    padding: var(--space-3) var(--space-4);
+  }
+  .tab-link button.link {
+    grid-area: 1 / 2 / span 2;
+  }
+  .day-switch {
     width: 100%;
+  }
+  .day-switch button {
+    flex-basis: 0;
+  }
+  .place-bar,
+  .place-bar label {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+  .toolbar .plan-bar {
+    width: 100%;
+    margin: 0;
   }
   main {
     padding: var(--space-6) max(var(--space-4), env(safe-area-inset-right))
@@ -1404,7 +1753,6 @@ ol.recipe-steps li + li {
   }
   .actions button,
   .server-actions button,
-  #build-plan,
   #build-shopping {
     width: 100%;
   }
