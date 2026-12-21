@@ -4,9 +4,11 @@ import { cookingWithin, FOOD_SOURCE_INFO } from "./travel.ts";
 import {
   MAIN_PLACE_ID,
   MAIN_PLACE_LABEL,
+  TRAINING_CHOICES,
   type PlanPlace,
   type Profile,
   type Stay,
+  type TrainingChoiceDay,
 } from "./types.ts";
 
 /** The longest date range one stay with an end can cover. */
@@ -165,4 +167,20 @@ export function parseStay(input: unknown, profile: Profile, today: string): Stay
   }
   if (r.problems.length) throw new ValidationError(r.problems);
   return { placeId, from, to };
+}
+
+/**
+ * Checks the dashboard's gym-or-home picker: today or tomorrow, and gym, home or either. Either
+ * clears the day's choice, so it plans as its location is set.
+ */
+export function parseTrainingChoice(input: unknown, today: string): TrainingChoiceDay {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new ValidationError(["The gym-or-home choice must be an object"]);
+  }
+  const r = new Reader(input as Record<string, unknown>);
+  const date = r.text("date", 10);
+  if (date !== today && date !== addDays(today, 1)) r.problems.push("Pick today or tomorrow");
+  const choice = r.choice("choice", "Gym or home", ["either", ...TRAINING_CHOICES] as const);
+  if (r.problems.length) throw new ValidationError(r.problems);
+  return { date, choice: choice === "either" ? null : choice };
 }

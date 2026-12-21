@@ -347,6 +347,7 @@ function resetUserState() {
   fill($("#stay-list"));
   $("#place-bar").hidden = true;
   $("#place-stale").hidden = true;
+  $("#training-stale").hidden = true;
   placeRows = [];
   $("#other-places").replaceChildren();
   fill($("#travel-summary"));
@@ -707,7 +708,6 @@ function fillProfile(p) {
     "trainingDaysMode",
     "placeName",
     "trainingLocation",
-    "trainingPreference",
     "equipment",
     "homeEquipment",
     "gymEquipment",
@@ -778,7 +778,6 @@ function readProfile() {
     maxSessionsPerDay: coach("maxSessionsPerDay"),
     placeName: f.placeName.value,
     trainingLocation: f.trainingLocation.value,
-    trainingPreference: f.trainingPreference.value,
     equipment: f.equipment.value,
     homeEquipment: f.homeEquipment.value,
     gymEquipment: f.gymEquipment.value,
@@ -2987,12 +2986,50 @@ function placeMessage(el, text, isError = false) {
   el.className = isError ? "error small" : "muted small";
 }
 
+/** How each gym-or-home choice reads in a sentence. */
+const CHOICE_WORDS = {
+  either: "either gym or home",
+  gym: "going to the gym",
+  home: "staying home",
+};
+
+/** True when the plan was made for a different gym-or-home choice than the day's. */
+function choiceIsStale(plan, choice) {
+  if (!plan || plan.travel) return false;
+  return (plan.trainingChoice ?? "either") !== choice;
+}
+
+function renderTrainingChoice() {
+  const choice = state.trainingChoiceByDate?.[dayDate()] ?? "either";
+  $("#training-select").value = choice;
+  $("#training-day").textContent =
+    selectedDay === "today" ? "Gym or home today" : "Gym or home tomorrow";
+  const plan = currentPlan();
+  const stale = !state.trip && choiceIsStale(plan, choice);
+  $("#training-stale").hidden = !stale;
+  if (!stale) return;
+  const madeFor = plan.trainingChoice
+    ? `for ${plan.trainingChoice === "gym" ? "the gym" : "home"}`
+    : "before you picked gym or home";
+  const rebuild =
+    choice === "either"
+      ? "with the equipment at both"
+      : choice === "gym"
+        ? "for the gym"
+        : "for home";
+  fill($("#training-stale"), `This plan was made ${madeFor}. Rebuild it to plan ${rebuild}.`);
+}
+
 function renderPlaces() {
   const places = state.places ?? [];
   const multi = hasOtherPlaces();
   const here = state.placeByDate?.[dayDate()] ?? "main";
 
-  $("#place-bar").hidden = !multi || Boolean(state.trip);
+  // Gym or home shows for everyone; the location picker only with more than one location.
+  $("#place-bar").hidden = Boolean(state.trip);
+  $("#place-pick").hidden = !multi;
+  $("#places-edit").hidden = !multi;
+  renderTrainingChoice();
   if (multi) {
     const select = $("#place-select");
     fillPlaceOptions(select, places);
@@ -3072,6 +3109,29 @@ async function setPlace(body, msg) {
   placeMessage(msg, `Saved: ${placeNamed(body.placeId)}, ${stayInWords(body.from, body.to)}.`);
   renderDashboard();
   return true;
+}
+
+/** Saves going to the gym or staying home for the day shown. */
+async function changeTrainingChoice() {
+  const epoch = sessionEpoch;
+  const choice = $("#training-select").value;
+  const msg = $("#place-msg");
+  try {
+    const next = await api("PUT", "/api/training-choice", { date: dayDate(), choice });
+    if (epoch !== sessionEpoch) return;
+    state = next;
+  } catch (error) {
+    if (epoch !== sessionEpoch) return;
+    placeMessage(
+      msg,
+      `Couldn't save that: ${(error.problems ?? [error.message]).join("; ")}`,
+      true,
+    );
+    renderPlaces();
+    return;
+  }
+  placeMessage(msg, `Saved: ${CHOICE_WORDS[choice]} ${selectedDay}.`);
+  renderDashboard();
 }
 
 function changeDayPlace() {
@@ -4056,6 +4116,7 @@ async function start() {
   $("#build-plan").addEventListener("click", buildPlan);
   $("#build-shopping").addEventListener("click", buildShopping);
   $("#place-select").addEventListener("change", changeDayPlace);
+  $("#training-select").addEventListener("change", changeTrainingChoice);
   $("#stay-form").addEventListener("submit", saveStay);
   $("#stay-form").stayOpen.addEventListener("change", syncStayOpen);
   $("#places-edit").addEventListener("click", () => openPlacesOnProfile());

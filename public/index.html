@@ -313,14 +313,6 @@
                 </select>
               </label>
               <label
-                >Gym or stay home
-                <select name="trainingPreference" aria-describedby="training-preference-note">
-                  <option value="either">Either, the coach picks</option>
-                  <option value="gym">Go to the gym</option>
-                  <option value="home">Stay home</option>
-                </select>
-              </label>
-              <label
                 >Primary equipment
                 <select name="equipment">
                   <option value="full_gym">Full gym</option>
@@ -331,10 +323,6 @@
                 </select>
               </label>
             </div>
-            <p id="training-preference-note" class="muted small">
-              Gym or stay home applies at every location set to both gym and home, so the workout
-              uses only that side's equipment. Rebuild today's plan after you change it.
-            </p>
             <div class="grid">
               <label
                 >Home equipment
@@ -715,14 +703,23 @@
         <div id="travel-banner" class="banner travel" role="status" hidden></div>
 
         <div id="place-bar" class="place-bar" hidden>
-          <label
+          <label id="place-pick"
             ><span id="place-day">Where you are today</span>
             <select id="place-select"></select>
+          </label>
+          <label
+            ><span id="training-day">Gym or home today</span>
+            <select id="training-select">
+              <option value="either">Either</option>
+              <option value="gym">Going to the gym</option>
+              <option value="home">Staying home</option>
+            </select>
           </label>
           <button type="button" id="places-edit" class="link">Dates at each location</button>
           <p id="place-msg" class="muted small" role="status"></p>
         </div>
         <div id="place-stale" class="banner warn" role="status" hidden></div>
+        <div id="training-stale" class="banner warn" role="status" hidden></div>
 
         <div class="plan-bar">
           <span id="plan-status" class="muted"></span>

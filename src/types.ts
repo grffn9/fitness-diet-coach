@@ -26,11 +26,6 @@ export interface Profile {
   /** The main place's name, such as "WPI apartment". Empty when the user never named it. */
   placeName: string;
   trainingLocation: TrainingLocation;
-  /**
-   * Going to the gym or staying home, at every place set to both. "either" lets the coach use the
-   * equipment at both. A place with only a gym or only home keeps its own.
-   */
-  trainingPreference: TrainingPreference;
   equipment: Equipment;
   homeEquipment: string;
   gymEquipment: string;
@@ -131,9 +126,15 @@ export type TrainingDaysMode = (typeof TRAINING_DAYS_MODES)[number];
 export const TRAINING_LOCATIONS = ["gym", "home", "both"] as const;
 export type TrainingLocation = (typeof TRAINING_LOCATIONS)[number];
 
-/** Where the user would rather train at a place that has both a gym and home equipment. */
-export const TRAINING_PREFERENCES = ["either", "gym", "home"] as const;
-export type TrainingPreference = (typeof TRAINING_PREFERENCES)[number];
+/** Going to the gym or staying home, chosen for one day on the dashboard. */
+export const TRAINING_CHOICES = ["gym", "home"] as const;
+export type TrainingChoice = (typeof TRAINING_CHOICES)[number];
+
+/** A day's gym-or-home choice; null leaves the day as the location is set. */
+export interface TrainingChoiceDay {
+  date: string;
+  choice: TrainingChoice | null;
+}
 
 export const EQUIPMENT = ["full_gym", "home_barbell", "dumbbells", "bands", "bodyweight"] as const;
 export type Equipment = (typeof EQUIPMENT)[number];
@@ -509,6 +510,8 @@ export interface DayPlan {
   travel?: PlanTravel;
   /** The place it was made for, when the profile has more than one. */
   place?: PlanPlace;
+  /** The day's gym-or-home choice it was made for. Missing when the day had none. */
+  trainingChoice?: TrainingChoice;
 }
 
 /** One earlier day's main meals and workout, kept to avoid repeating them. */

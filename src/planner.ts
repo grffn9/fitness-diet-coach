@@ -90,7 +90,8 @@ export function drinksBetween(store: Store, from: string, to: string): number {
  * equipment and food source. The home profile keeps the split, and every medical, injury, OT/PT,
  * allergy and diet rule; it is never saved over. A day after the trip's last day is planned at
  * home, even when it is built ahead on the trip's last evening. Away from a trip, the place the
- * user is at that day sets the equipment. A trip wins.
+ * user is at that day sets the equipment, narrowed to the gym or home when they chose one for the
+ * day. A trip wins.
  */
 export function dayProfile(store: Store, date: string, today: string) {
   const homeProfile = store.profile;
@@ -99,8 +100,12 @@ export function dayProfile(store: Store, date: string, today: string) {
   const placeId = trip ? null : placeIdOn(homeProfile, store.stays, date);
   const place =
     placeId && homeProfile.otherPlaces.length ? planPlace(homeProfile, placeId) : undefined;
-  const profile = travelProfile(placeId ? atPlace(homeProfile, placeId) : homeProfile, trip);
-  return { homeProfile, profile, trip, place };
+  const atDayPlace = placeId ? atPlace(homeProfile, placeId) : homeProfile;
+  // Going to the gym or staying home that day picks one side's equipment; a trip has its own.
+  const choice = trip ? null : store.trainingChoice(date);
+  const chosen = choice ? { ...atDayPlace, trainingLocation: choice } : atDayPlace;
+  const profile = travelProfile(chosen, trip);
+  return { homeProfile, profile, trip, place, choice };
 }
 
 /** Shared by plan builds and the dashboard's target previews. */
@@ -196,7 +201,11 @@ export class Planner {
   }
 
   private async build(date: string, progress: Progress): Promise<DayPlan> {
-    const { homeProfile, profile, trip, place } = dayProfile(this.store, date, isoDate(this.now()));
+    const { homeProfile, profile, trip, place, choice } = dayProfile(
+      this.store,
+      date,
+      isoDate(this.now()),
+    );
     const from = addDays(date, -profile.historyDays);
     const yesterday = addDays(date, -1);
     const checkIns = this.store.checkIns(from, date);
@@ -266,6 +275,7 @@ export class Planner {
           history,
           ...(trip ? { trip } : {}),
           ...(place ? { place } : {}),
+          ...(choice ? { trainingChoice: choice } : {}),
         },
         progress,
       ),
@@ -299,6 +309,7 @@ export class Planner {
       models: { exercise: exercise.model, diet: diet.model },
       ...(trip ? { travel: planTravel(trip) } : {}),
       ...(place ? { place } : {}),
+      ...(choice ? { trainingChoice: choice } : {}),
     };
     this.store.savePlan(plan);
     return plan;
