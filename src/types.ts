@@ -26,6 +26,11 @@ export interface Profile {
   /** The main place's name, such as "WPI apartment". Empty when the user never named it. */
   placeName: string;
   trainingLocation: TrainingLocation;
+  /**
+   * Going to the gym or staying home, at every place set to both. "either" lets the coach use the
+   * equipment at both. A place with only a gym or only home keeps its own.
+   */
+  trainingPreference: TrainingPreference;
   equipment: Equipment;
   homeEquipment: string;
   gymEquipment: string;
@@ -125,6 +130,10 @@ export type TrainingDaysMode = (typeof TRAINING_DAYS_MODES)[number];
 
 export const TRAINING_LOCATIONS = ["gym", "home", "both"] as const;
 export type TrainingLocation = (typeof TRAINING_LOCATIONS)[number];
+
+/** Where the user would rather train at a place that has both a gym and home equipment. */
+export const TRAINING_PREFERENCES = ["either", "gym", "home"] as const;
+export type TrainingPreference = (typeof TRAINING_PREFERENCES)[number];
 
 export const EQUIPMENT = ["full_gym", "home_barbell", "dumbbells", "bands", "bodyweight"] as const;
 export type Equipment = (typeof EQUIPMENT)[number];
