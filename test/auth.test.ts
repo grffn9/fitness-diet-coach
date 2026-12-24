@@ -598,6 +598,8 @@ test("existing single-user coach.json works in scheduler/CLI before signup and m
     app: { status: async () => [] },
     auth,
     asker,
+    // The check-in above is from this day; a later one would age it out of the recent state.
+    now: () => new Date(2026, 10, 30, 21, 0),
     publicDir: path.join(ROOT, "public"),
     log: () => {},
   });
