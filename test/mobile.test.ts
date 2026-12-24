@@ -86,7 +86,6 @@ test("PWA manifest, icons, mobile viewport metadata, and responsive CSS are vali
   assert.match(html, /name="serverUrl"/);
 
   assert.match(css, /overflow-x:\s*clip/);
-  assert.match(css, /\.table-wrap/);
   assert.match(css, /@media\s*\(max-width:\s*720px\)/);
   assert.match(css, /@media\s*\(max-width:\s*600px\)/);
   assert.match(css, /env\(safe-area-inset-/);

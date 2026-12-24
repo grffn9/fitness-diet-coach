@@ -257,6 +257,8 @@ function show(view) {
   $("#auth-view").hidden = view !== "auth";
   $("#profile-view").hidden = view !== "profile";
   $("#dashboard-view").hidden = view !== "dashboard";
+  $("#workout-view").hidden = view !== "workout";
+  if (view !== "workout" && player) stopPlayer();
   const authed = view !== "auth";
   document.querySelector('[data-view="dashboard"]').hidden = !authed || !state?.profile;
   document.querySelector('[data-view="profile"]').hidden = !authed;
@@ -328,6 +330,9 @@ function resetUserState() {
   $("#checkin-msg").textContent = "";
   $("#models-line").textContent = "";
   fill($("#workout-card"));
+  stopPlayer();
+  justFinished = "";
+  renderFinishedNote();
   fill($("#meals-card"));
   mealLog = null;
   mealLogReadId += 1;
@@ -1102,6 +1107,7 @@ function list(items, cls) {
     : null;
 }
 
+/** One session of the day at a glance: what it is, what it works, and a way in. */
 function renderWorkout(plan) {
   const card = $("#workout-card");
   if (!plan) {
@@ -1117,6 +1123,7 @@ function renderWorkout(plan) {
     return;
   }
   const w = plan.workout;
+  const [main, ...extras] = sessionsOf(plan);
   fill(
     card,
     h(
@@ -1145,76 +1152,460 @@ function renderWorkout(plan) {
         )
       : null,
     plan.place ? h("p", { class: "muted small" }, `Planned for ${plan.place.name}`) : null,
-    w.warmup.length ? h("h3", {}, "Warm-up") : null,
-    list(w.warmup, "plain"),
-    exerciseTable(w.exercises),
-    w.cooldown.length ? h("h3", {}, "Cool-down") : null,
-    list(w.cooldown, "plain"),
+    sessionSummary(main),
     w.cautions.length ? h("div", { class: "banner warn" }, list(w.cautions, "plain")) : null,
+    sessionActions(plan, main),
     w.rationale ? h("p", { class: "why" }, w.rationale) : null,
-    (w.extraSessions ?? []).map(extraSession),
+    extras.map((session) => extraSession(plan, session)),
     h("p", { class: "muted small" }, `Written by ${plan.models.exercise}`),
   );
 }
 
 /** A session at another time of day, such as OT kept apart from the workout or a nightly stretch. */
-function extraSession(s) {
+function extraSession(plan, session) {
+  const { timing, title, durationMinutes, notes } = session;
   return h(
     "section",
     { class: "extra-session" },
     h(
       "div",
       { class: "card-head" },
-      h("div", {}, h("p", { class: "eyebrow" }, s.timing || "Later today"), h("h3", {}, s.title)),
-      s.durationMinutes ? h("span", { class: "pill" }, `${s.durationMinutes} min`) : null,
+      h("div", {}, h("p", { class: "eyebrow" }, timing || "Later today"), h("h3", {}, title)),
+      durationMinutes ? h("span", { class: "pill" }, `${durationMinutes} min`) : null,
     ),
-    exerciseTable(s.exercises),
-    s.notes ? h("p", { class: "muted small" }, s.notes) : null,
+    sessionSummary(session),
+    notes ? h("p", { class: "muted small" }, notes) : null,
+    sessionActions(plan, session),
   );
 }
 
-function exerciseTable(exercises) {
+const count = (n, noun) => [n, n === 1 ? noun : `${noun}s`];
+
+/** How much there is, the muscles it works and the exercises' names. The rest is in the walk-through. */
+function sessionSummary({ exercises }) {
   if (!exercises.length) return null;
-  return h(
-    "div",
-    { class: "table-wrap" },
+  const muscles = new Map(
+    exercises.flatMap((e) => e.muscles ?? []).map((m) => [m.toLowerCase(), m.toLowerCase()]),
+  );
+  return [
     h(
-      "table",
-      { class: "exercises" },
-      h(
-        "thead",
-        {},
-        h(
-          "tr",
-          {},
-          ["Exercise", "Sets × reps", "Intensity", "Rest"].map((t) => h("th", {}, t)),
-        ),
-      ),
-      h(
-        "tbody",
-        {},
-        exercises.map((e) =>
-          h(
-            "tr",
-            {},
-            h(
-              "td",
-              {},
-              h("strong", {}, e.name),
-              e.notes ? h("div", { class: "muted small" }, e.notes) : null,
-            ),
-            h(
-              "td",
-              { class: String(e.reps).length <= 8 ? "load short" : "load" },
-              `${e.sets} × ${e.reps}`,
-            ),
-            h("td", { class: "quiet" }, e.intensity),
-            h("td", { class: "quiet" }, e.rest),
-          ),
+      "dl",
+      { class: "facts session-facts" },
+      fact("Exercises", ...count(exercises.length, "exercise")),
+      fact(
+        "Sets",
+        ...count(
+          exercises.reduce((sum, e) => sum + e.sets, 0),
+          "set",
         ),
       ),
     ),
+    muscles.size ? h("p", {}, `Works ${[...muscles.values()].join(", ")}`) : null,
+    h("p", { class: "muted" }, exercises.map((e) => e.name).join(" · ")),
+  ];
+}
+
+/** Start or resume, or that it's done with a way to the check-in. Only today's can be started. */
+function sessionActions(plan, session) {
+  if (plan.date !== state.today || !session.steps.length) return null;
+  const saved = progressOf(session);
+  const report = reportedStatus(session);
+  if (saved?.finished || report === "done" || (session.rest && report === "rest")) {
+    return h(
+      "div",
+      { class: "actions session-actions" },
+      h("span", { class: "status done" }, "Done"),
+      report
+        ? null
+        : h("button", { type: "button", onclick: () => openTab("checkin", true) }, "Check in"),
+    );
+  }
+  const main = session.key === MAIN_SESSION;
+  const what = main ? session.noun : session.title;
+  return h(
+    "div",
+    { class: "actions session-actions" },
+    h(
+      "button",
+      { type: "button", class: main ? "primary" : "", onclick: () => startSession(session) },
+      `${saved ? "Resume" : "Start"} ${what}`,
+    ),
+    saved
+      ? h("span", { class: "muted small" }, `Step ${saved.step + 1} of ${session.steps.length}`)
+      : null,
   );
+}
+
+// ---------- Guided workout ----------
+
+// The main workout's key among the day's sessions. Extra sessions' keys never hold a colon.
+const MAIN_SESSION = "main:workout";
+
+/** The session being walked through: { session, date, step, set, resting, restUntil, skipped }. */
+let player = null;
+let playerTimer = null;
+/** The title of a session just finished, while the check-in asks about it. */
+let justFinished = "";
+
+/** The day's sessions, the main one first, each with the steps its walk-through takes. */
+function sessionsOf(plan) {
+  const w = plan.workout;
+  const extras = w.extraSessions ?? [];
+  const keys = extraSessionKeys(extras);
+  const steps = (exercises) => exercises.map((exercise) => ({ title: exercise.name, exercise }));
+  return [
+    {
+      ...w,
+      key: MAIN_SESSION,
+      noun: w.rest ? "routine" : "workout",
+      steps: [
+        ...(w.warmup.length ? [{ title: "Warm-up", items: w.warmup }] : []),
+        ...steps(w.exercises),
+        ...(w.cooldown.length ? [{ title: "Cool-down", items: w.cooldown }] : []),
+      ],
+    },
+    ...extras.map((s, i) => ({ ...s, key: keys[i], noun: "workout", steps: steps(s.exercises) })),
+  ];
+}
+
+/** What today's check-in says about a session, or "" when it says nothing. */
+function reportedStatus(session) {
+  const checkIn = state.checkIns?.find((c) => c.date === state.today);
+  const report =
+    session.key === MAIN_SESSION
+      ? checkIn?.workout
+      : checkIn?.extraSessions?.find((r) => r.key === session.key)?.status;
+  return report ?? "";
+}
+
+// Progress stays on this device, per account and for one day. It holds places and marks only,
+// never what the plan says.
+const progressKey = () => `fdc_workout:${serverUrl}:${currentUser?.id ?? ""}`;
+
+function readProgress(date) {
+  try {
+    const saved = JSON.parse(readStorage(progressKey()));
+    return saved?.date === date && saved.sessions ? saved.sessions : {};
+  } catch {
+    return {};
+  }
+}
+
+/** A short mark of a session's content, so progress on a plan that was rebuilt doesn't carry over. */
+function sessionMark(session) {
+  let mark = 0;
+  for (const char of JSON.stringify([session.title, session.steps])) {
+    mark = (Math.imul(mark, 31) + char.codePointAt(0)) | 0;
+  }
+  return mark;
+}
+
+/** Where this session was left today, or null when it hasn't been started or its plan changed. */
+function progressOf(session) {
+  const saved = readProgress(state.today)[session.key];
+  return saved?.mark === sessionMark(session) && session.steps[saved.step] ? saved : null;
+}
+
+function saveProgress(finished = false) {
+  const { session, date, step, set, resting, restUntil, skipped } = player;
+  const entry = { mark: sessionMark(session), step, set, resting, restUntil, skipped, finished };
+  const sessions = { ...readProgress(date), [session.key]: entry };
+  writeStorage(progressKey(), JSON.stringify({ date, sessions }));
+}
+
+/**
+ * The seconds of rest a coach's text asks for: 0 for none, null when it gives no time. A range
+ * gives its longer end, because the rest can always be cut short.
+ */
+function restSeconds(text) {
+  const rest = String(text ?? "")
+    .trim()
+    .toLowerCase();
+  if (/^(|-|–|—|none|no rest|n\/a)$/.test(rest)) return 0;
+  const clock = /(?:\d+:\d{2}\s*(?:-|–|—|to)\s*)?(\d+):(\d{2})/.exec(rest);
+  if (clock) return Number(clock[1]) * 60 + Number(clock[2]);
+  const both = /(\d+)\s*m(?:ins?|inutes?)?\s*(?:and\s*)?(\d+)\s*s(?:ecs?|econds?)?(?![a-z])/.exec(
+    rest,
+  );
+  if (both) return Number(both[1]) * 60 + Number(both[2]);
+  // Without a unit, a small number can only mean minutes.
+  const inSeconds = (amount, unit) =>
+    Math.round((unit ? unit[0] === "m" : amount <= 10) ? amount * 60 : amount);
+  const bare = /^(?:[\d.]+\s*(?:-|–|—|to)\s*)?(\d+(?:\.\d+)?)$/.exec(rest);
+  if (bare) return inSeconds(Number(bare[1]));
+  const timed =
+    /(?:\d+(?:\.\d+)?\s*(?:m(?:ins?|inutes?)?|s(?:ecs?|econds?)?)?\s*(?:-|–|—|to)\s*)?(\d+(?:\.\d+)?)\s*(m(?:ins?|inutes?)?|s(?:ecs?|econds?)?)(?![a-z])/.exec(
+      rest,
+    );
+  return timed ? inSeconds(Number(timed[1]), timed[2]) : null;
+}
+
+const clockText = (seconds) =>
+  `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+const restLeft = () => Math.max(0, Math.ceil((player.restUntil - Date.now()) / 1000));
+
+function startSession(session) {
+  const saved = progressOf(session);
+  player = {
+    session,
+    date: state.today,
+    step: saved?.step ?? 0,
+    set: saved?.set ?? 1,
+    resting: saved?.resting ?? false,
+    restUntil: saved?.restUntil ?? null,
+    skipped: saved?.skipped ?? [],
+  };
+  if (player.resting && player.restUntil && !restLeft()) nextSet();
+  show("workout");
+  playerChanged();
+}
+
+/** Forgets the open walk-through. Its place is saved, so it can be resumed. */
+function stopPlayer() {
+  clearInterval(playerTimer);
+  playerTimer = null;
+  player = null;
+  fill($("#workout-player"));
+  $("#player-status").textContent = "";
+}
+
+function leavePlayer() {
+  stopPlayer();
+  renderDashboard();
+  show("dashboard");
+}
+
+/** Saves the place, runs the rest timer only while resting, and shows the step from its top. */
+function playerChanged(status = "") {
+  saveProgress();
+  clearInterval(playerTimer);
+  playerTimer = player.resting && player.restUntil ? setInterval(tickRest, 250) : null;
+  renderPlayer();
+  $("#player-status").textContent = status;
+  $("#player-title")?.focus();
+  window.scrollTo({ top: 0, behavior: "instant" });
+}
+
+/** Counts down against the clock, so a phone that slept through the rest catches up. */
+function tickRest() {
+  const left = restLeft();
+  if (left) {
+    playerClock.textContent = clockText(left);
+    return;
+  }
+  nextSet();
+  globalThis.navigator?.vibrate?.(300);
+  const { sets } = player.session.steps[player.step].exercise;
+  playerChanged(`Rest over. Set ${player.set} of ${sets}.`);
+}
+
+function nextSet() {
+  Object.assign(player, { set: player.set + 1, resting: false, restUntil: null });
+}
+
+function finishSet() {
+  const seconds = restSeconds(player.session.steps[player.step].exercise.rest);
+  if (seconds === 0) nextSet();
+  else {
+    player.resting = true;
+    player.restUntil = seconds ? Date.now() + seconds * 1000 : null;
+  }
+  playerChanged();
+}
+
+function nextStep() {
+  if (player.step === player.session.steps.length - 1) {
+    finishSession();
+    return;
+  }
+  Object.assign(player, { step: player.step + 1, set: 1, resting: false, restUntil: null });
+  playerChanged();
+}
+
+function skipExercise() {
+  player.skipped = [...player.skipped, player.step];
+  nextStep();
+}
+
+function previousStep() {
+  if (player.resting) Object.assign(player, { resting: false, restUntil: null });
+  else if (player.set > 1) player.set -= 1;
+  else {
+    player.step -= 1;
+    const wasSkipped = player.skipped.includes(player.step);
+    player.set = wasSkipped ? 1 : (player.session.steps[player.step].exercise?.sets ?? 1);
+    player.skipped = player.skipped.filter((step) => step !== player.step);
+  }
+  playerChanged();
+}
+
+/** The check-in answer a finished walk-through suggests. The person can still change it. */
+const finishedStatus = (session, skipped) =>
+  session.rest ? "rest" : skipped.length ? "partial" : "done";
+
+/** Opens the check-in with this session's answer filled in. Nothing is sent until they save. */
+function finishSession() {
+  const { session, skipped } = player;
+  saveProgress(true);
+  justFinished = session.title;
+  leavePlayer();
+  setCheckInStatus(session, finishedStatus(session, skipped));
+  checkInDraft = { date: state.today };
+  openTab("checkin");
+  $("#checkin-finished").focus();
+}
+
+function setCheckInStatus(session, status) {
+  if (session.key === MAIN_SESSION) $("#checkin-form").workout.value = status;
+  else {
+    const field = extraSessionFields.find(({ key }) => key === session.key);
+    if (field) field.status.value = status;
+  }
+}
+
+/** Fills in the sessions finished today that the saved check-in doesn't mention yet. */
+function fillFinishedSessions() {
+  const plan = state.plans?.[state.today];
+  if (!plan) return;
+  for (const session of sessionsOf(plan)) {
+    const saved = progressOf(session);
+    if (saved?.finished && !reportedStatus(session)) {
+      setCheckInStatus(session, finishedStatus(session, saved.skipped));
+    }
+  }
+}
+
+function renderFinishedNote() {
+  const note = $("#checkin-finished");
+  note.hidden = !justFinished;
+  fill(
+    note,
+    justFinished
+      ? [
+          h("p", {}, h("strong", {}, `${justFinished} complete. `), "How did it go?"),
+          h(
+            "button",
+            {
+              type: "button",
+              onclick: () => {
+                justFinished = "";
+                renderFinishedNote();
+                openTab("exercise", true);
+              },
+            },
+            "Do it later",
+          ),
+        ]
+      : null,
+  );
+}
+
+/** The countdown's own element, so a tick changes only its text. */
+let playerClock = null;
+
+function renderPlayer() {
+  const { session, step, set, resting } = player;
+  const { title, items, exercise } = session.steps[step];
+  const total = session.steps.length;
+  const bar = h("span");
+  bar.style.width = `${Math.round((step / total) * 100)}%`;
+  const next = session.steps[step + 1];
+  const button = (text, onclick, cls = "") =>
+    h("button", { type: "button", class: cls, onclick }, text);
+  const more = exercise && set < exercise.sets;
+  fill(
+    $("#workout-player"),
+    h(
+      "div",
+      { class: "card-head" },
+      h("p", { class: "muted" }, `${session.title} · Step ${step + 1} of ${total}`),
+      button("Leave", leavePlayer, "link"),
+    ),
+    h("div", { class: "progress", "aria-hidden": "true" }, bar),
+    h("h1", { id: "player-title", tabindex: "-1" }, title),
+    step === 0 && session.cautions?.length
+      ? h("div", { class: "banner warn" }, list(session.cautions, "plain"))
+      : null,
+    items ? list(items, "plain player-list") : null,
+    exercise && !resting ? exerciseDetail(exercise) : null,
+    exercise && (resting || exercise.sets > 1)
+      ? h(
+          "div",
+          { class: "player-set" },
+          resting ? restPanel(exercise) : h("p", {}, `Set ${set} of ${exercise.sets}`),
+        )
+      : null,
+    h(
+      "div",
+      { class: "actions player-actions" },
+      resting
+        ? button(
+            `Start set ${set + 1} now`,
+            () => {
+              nextSet();
+              playerChanged();
+            },
+            "primary",
+          )
+        : more
+          ? button(`Set ${set} done`, finishSet, "primary")
+          : button(next ? `Next: ${next.title}` : `Finish ${session.noun}`, nextStep, "primary"),
+      step > 0 || set > 1 || resting ? button("Back", previousStep) : null,
+      exercise ? button("Skip exercise", skipExercise, "link") : null,
+    ),
+    // While resting, the timer leads and the instructions follow it.
+    resting ? exerciseDetail(exercise) : null,
+  );
+}
+
+/** What an exercise works, how to do it, and today's numbers for it. */
+function exerciseDetail(e) {
+  const detail = (name, value) =>
+    value ? h("div", {}, h("dt", { class: "muted small" }, name), h("dd", {}, value)) : null;
+  return [
+    e.muscles?.length ? h("p", { class: "player-muscles" }, `Works ${e.muscles.join(", ")}`) : null,
+    e.description ? h("p", {}, e.description) : null,
+    !e.muscles?.length && !e.description
+      ? h(
+          "p",
+          { class: "muted small" },
+          "This plan was written before plans had muscles and descriptions. The next one will.",
+        )
+      : null,
+    e.notes ? h("p", {}, h("strong", {}, "Today: "), e.notes) : null,
+    h(
+      "dl",
+      { class: "player-facts" },
+      detail("Reps", e.reps),
+      detail("Effort or load", e.intensity),
+      detail("Rest", e.sets > 1 ? e.rest : ""),
+    ),
+  ];
+}
+
+function restPanel(exercise) {
+  playerClock = player.restUntil
+    ? h("p", { class: "player-clock", role: "timer" }, clockText(restLeft()))
+    : null;
+  return [
+    h("p", {}, playerClock ? "Rest" : `Rest: ${exercise.rest}`),
+    playerClock,
+    h("p", { class: "muted" }, `Next: set ${player.set + 1} of ${exercise.sets}`),
+    playerClock
+      ? h(
+          "button",
+          {
+            type: "button",
+            onclick: () => {
+              player.restUntil += 15_000;
+              saveProgress();
+              playerClock.textContent = clockText(restLeft());
+            },
+          },
+          "Add 15 seconds",
+        )
+      : null,
+  ];
 }
 
 function macroBar(name, value, target, unit) {
@@ -2888,6 +3279,7 @@ function addExternalWorkoutRow(workout) {
 
 function renderCheckIn() {
   renderReadiness();
+  renderFinishedNote();
   if (checkInDraft?.date === state.today) return;
   const f = $("#checkin-form");
   $("#checkin-date").textContent = "today";
@@ -2908,6 +3300,7 @@ function renderCheckIn() {
   f.weight.value = existing.weightKg ? round1(showWeight(existing.weightKg)) : "";
   $("#main-workout-title").textContent = state.plans?.[state.today]?.workout.title || "Workout";
   renderExtraSessionCheckIns(existing);
+  fillFinishedSessions();
   fill($("#external-workouts"));
   for (const workout of existing.externalWorkouts ?? []) addExternalWorkoutRow(workout);
   syncExternalWorkoutButton();
@@ -3047,6 +3440,8 @@ async function saveCheckIn(event) {
   try {
     await api("POST", "/api/checkin", body);
     if (epoch !== sessionEpoch) return;
+    justFinished = "";
+    renderFinishedNote();
     const refreshed = await api("GET", "/api/state").catch(() => null);
     if (epoch !== sessionEpoch) return;
     if (!refreshed) {

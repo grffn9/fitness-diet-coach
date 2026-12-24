@@ -256,6 +256,7 @@ test("the workout card shows each extra session with its time, title and exercis
   });
   vm.runInContext(source.slice(0, source.lastIndexOf("start().catch")), context);
   const plan = { ...planFor(MONDAY), workout: { ...WORKOUT, extraSessions: [OT_SESSION] } };
+  vm.runInContext(`state = { today: "${MONDAY}", checkIns: [] }`, context);
   vm.runInContext(`renderWorkout(${JSON.stringify(plan)})`, context);
   const card = text(elements.get("#workout-card")!);
   assert.match(card, /Evening/);

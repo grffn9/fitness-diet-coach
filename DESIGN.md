@@ -34,6 +34,7 @@ The font is Archivo (SIL Open Font License, see `public/fonts/OFL.txt`), one var
 - The dashboard is a header, one toolbar (where you are, the plan's status, Rebuild), the four tabs, then the tab's panel.
 - From 1000 px, a panel is the plan with a 320 px side column. Below that it is one column.
 - Up to 720 px, the four tabs are a fixed bar at the bottom of the screen.
+- A guided workout replaces the dashboard with one 640 px card, one step at a time. While resting, the timer and its buttons come before the instructions.
 - From 900 px, the profile's sections are a list beside the form. Below that they are one row that scrolls sideways.
 
 ## Rules for new UI
