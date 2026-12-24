@@ -158,6 +158,17 @@ test("choosing a past day shows its workout, meals and check-in, read-only", asy
   assert.doesNotMatch(text(ui.$("#plan-status")), /automatic/);
 });
 
+test("a past workout keeps its sets, reps and loads to read, with nothing to start", async () => {
+  const ui = harness();
+  await ui.run(`chooseDay("${PAST}")`);
+  const card = ui.$("#workout-card");
+  assert.match(text(card), /5 min bike/);
+  assert.match(text(card), /Bench press.*4 × 6-8 · RPE 7 · rest 2 min/);
+  assert.match(text(card), /Chest stretch/);
+  assert.match(text(card), /Putty grip squeezes.*3 × 10 · easy · rest 30 s/);
+  assert.equal(all(card, (n) => n.tagName === "BUTTON").length, 0);
+});
+
 test("going back to today brings the build button and check-in form back", async () => {
   const ui = harness();
   await ui.run(`chooseDay("${PAST}")`);

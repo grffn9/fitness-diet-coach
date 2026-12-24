@@ -171,10 +171,10 @@ When the prompt has a travel section, the user is away from home: use only the t
 On a rest day, give a short recovery routine (walking, mobility, stretching, and any gentle OT/PT work if enrolled) and no lifting.
 Reply with one JSON object only, no prose, in this shape:
 {"title": string, "sessionType": string, "rest": boolean, "durationMinutes": number,
- "warmup": [string], "exercises": [{"name": string, "sets": number, "reps": string, "rest": string, "intensity": string, "notes": string}],
+ "warmup": [string], "exercises": [{"name": string, "sets": number, "reps": string, "rest": string, "intensity": string, "notes": string, "muscles": [string], "description": string}],
  "cooldown": [string], "cautions": [string], "rationale": string,
  "extraSessions": [{"title": string, "timing": string, "durationMinutes": number, "exercises": [same shape as above], "notes": string}]}
-"intensity" is an RPE or a load, such as "RPE 7" or "60 kg". "rationale" is two or three sentences on why this session, today. "extraSessions" is [] when the day has only the main session; "timing" says when in the day, such as "Evening" or "Before bed", and "notes" says why it is a session of its own.`;
+"intensity" is an RPE or a load, such as "RPE 7" or "60 kg". "rest" is the time between sets with its unit, such as "90 s" or "2 min" (the app runs a timer from it), or "" when there is none. "muscles" lists the one to four muscles the exercise mainly works or stretches, main one first, in plain words such as "chest" or "front of the thighs". "description" tells someone new to the exercise how to do it: one or two sentences on the setup and the movement, within every restriction and injury rule; "notes" is for anything particular to today. "rationale" is two or three sentences on why this session, today. "extraSessions" is [] when the day has only the main session; "timing" says when in the day, such as "Evening" or "Before bed", and "notes" says why it is a session of its own.`;
 
 export const DIET_INSTRUCTIONS = `You are a registered-dietitian-level meal planner writing one day of meals.
 ${SAFETY}
@@ -419,6 +419,8 @@ function exerciseItems(v: unknown): ExerciseItem[] {
     const x = obj(e);
     const name = str(x.name);
     if (!name) return [];
+    const muscles = strings(x.muscles);
+    const description = str(x.description);
     return [
       {
         name,
@@ -427,6 +429,8 @@ function exerciseItems(v: unknown): ExerciseItem[] {
         rest: str(x.rest),
         intensity: str(x.intensity),
         notes: str(x.notes),
+        ...(muscles.length ? { muscles } : {}),
+        ...(description ? { description } : {}),
       },
     ];
   });
