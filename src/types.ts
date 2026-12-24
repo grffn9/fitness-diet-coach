@@ -292,6 +292,10 @@ export interface ExerciseItem {
   rest: string;
   intensity: string;
   notes: string;
+  /** What it works, main muscles first. Missing on plans made before the guided workout. */
+  muscles?: string[];
+  /** How to do it, in a sentence or two. Missing on plans made before the guided workout. */
+  description?: string;
 }
 
 export interface WorkoutPlan {
