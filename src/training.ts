@@ -367,18 +367,27 @@ const TIER_DISALLOWED: Record<Equipment, EquipmentCategory[]> = {
   full_gym: [],
 };
 
+/** Everything but bodyweight, for a home where only the listed equipment counts. */
+const ALL_EQUIPMENT = TIER_DISALLOWED.bodyweight;
+
 const EQUIPMENT_NOTES_ALLOW: [EquipmentCategory, RegExp][] = [
-  ["barbell", /\b(barbells?|racks?|squat stands?|ez[- ]bars?|trap bars?)\b/i],
-  ["dumbbell", /\b(dumbbells?|dbs?|kettlebells?|kbs?)\b/i],
+  [
+    "barbell",
+    /\b(barbells?|racks?|squat stands?|power cages?|olympic bars?|ez[- ]bars?|trap bars?|hex bars?)\b/i,
+  ],
+  ["dumbbell", /\b(dumbbells?|dbs?|hand weights?|kettlebells?|kbs?)\b/i],
   ["band", /\b(bands?|resistance bands?|mini[- ]bands?)\b/i],
-  ["cable", /\b(cables?|pulleys?)\b/i],
+  ["cable", /\b(cables?|pulleys?|functional trainers?)\b/i],
   [
     "machine",
-    /\b(machines?|leg press|lat pulldowns?|smith|rowing machines?|ergs?|treadmills?|bikes?)\b/i,
+    /\b(machines?|leg press|leg extensions?|leg curls?|hack squats?|pec deck|lat pulldowns?|smith|rowing machines?|ergs?|treadmills?|bikes?)\b/i,
   ],
 ];
 
-/** Resolves available equipment for the user's training location and equipment tier. */
+/**
+ * Resolves available equipment for the user's training location and equipment tier. A full gym at
+ * home is only what the home equipment list names, so an empty list means bodyweight work.
+ */
 export function availableEquipment(profile: Profile): EquipmentContext {
   const location = profile.trainingLocation ?? "gym";
   const tier = profile.equipment;
@@ -389,11 +398,9 @@ export function availableEquipment(profile: Profile): EquipmentContext {
         ? [profile.gymEquipment]
         : [profile.gymEquipment, profile.homeEquipment];
   const notes = rawNotes.map((n) => n?.trim()).filter((n): n is string => Boolean(n));
-  const disallowed = new Set<EquipmentCategory>(TIER_DISALLOWED[tier]);
-  if (location === "home" && tier === "full_gym") {
-    disallowed.add("cable");
-    disallowed.add("machine");
-  }
+  const disallowed = new Set<EquipmentCategory>(
+    location === "home" && tier === "full_gym" ? ALL_EQUIPMENT : TIER_DISALLOWED[tier],
+  );
   const noteText = notes.join(" ");
   if (noteText) {
     for (const [category, pattern] of EQUIPMENT_NOTES_ALLOW) {
@@ -695,7 +702,7 @@ function matchesKeywords(haystack: string, targetWords: string[]): boolean {
 }
 
 const EXERCISE_EQUIPMENT_PATTERNS: [EquipmentCategory, RegExp][] = [
-  ["barbell", /\b(barbells?|bb|ez[- ]bars?|trap bars?|hex bars?|smith machines?)\b/i],
+  ["barbell", /\b(barbells?|bb|ez[- ]bars?|trap bars?|hex bars?)\b/i],
   ["dumbbell", /\b(dumbbells?|dbs?|kettlebells?|kbs?)\b/i],
   ["band", /\b(resistance bands?|banded|mini[- ]bands?|band pulls?|band[- ]assisted)\b/i],
   ["cable", /\b(cables?|pulleys?|rope pushdowns?)\b/i],
