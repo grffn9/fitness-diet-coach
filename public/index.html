@@ -709,11 +709,31 @@
             <h1 id="greeting">Your plan</h1>
             <p id="split-line" class="muted"></p>
           </div>
-          <div class="day-switch" role="tablist">
-            <button type="button" role="tab" data-day="today">Today</button>
-            <button type="button" role="tab" data-day="tomorrow">Tomorrow</button>
+          <div class="day-nav">
+            <div class="day-switch" role="tablist">
+              <button type="button" role="tab" data-day="today">Today</button>
+              <button type="button" role="tab" data-day="tomorrow">Tomorrow</button>
+            </div>
+            <button
+              type="button"
+              id="calendar-toggle"
+              aria-expanded="false"
+              aria-controls="calendar"
+            >
+              Calendar
+            </button>
           </div>
         </div>
+
+        <section id="calendar" class="card calendar" aria-labelledby="calendar-month" hidden>
+          <div class="calendar-head">
+            <button type="button" id="calendar-prev" aria-label="Previous month">Previous</button>
+            <h2 id="calendar-month" aria-live="polite"></h2>
+            <button type="button" id="calendar-next" aria-label="Next month">Next</button>
+          </div>
+          <div id="calendar-days" class="calendar-days"></div>
+          <p id="calendar-msg" class="muted small" role="status"></p>
+        </section>
 
         <div id="clearance" class="banner warn" hidden>
           Your profile lists a condition that needs a clinician's go-ahead before vigorous training.
@@ -843,6 +863,7 @@
           hidden
         >
           <div class="sheet">
+            <article class="card" id="past-checkin" hidden></article>
             <article class="card checkin" id="checkin-card">
               <h2>Check in for <span id="checkin-date"></span></h2>
               <div id="readiness" role="status"></div>

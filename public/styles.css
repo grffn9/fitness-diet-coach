@@ -896,6 +896,101 @@ details summary:hover {
 .dash-head p {
   margin: var(--space-2) 0 0;
 }
+.day-nav {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+#calendar-toggle.current {
+  border-color: var(--pen);
+  background: var(--pen-soft);
+  color: var(--pen);
+}
+/* Any saved day, a month at a time. */
+.calendar {
+  max-width: 480px;
+  margin: var(--space-4) 0 0 auto;
+}
+.calendar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.calendar-head h2 {
+  text-align: center;
+}
+#calendar-msg {
+  margin: var(--space-3) 0 0;
+}
+#calendar-msg:empty {
+  margin: 0;
+}
+.calendar-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+  margin-top: var(--space-3);
+}
+.calendar-days .weekday {
+  color: var(--muted);
+  font-size: var(--text-13);
+  text-align: center;
+}
+.calendar-days button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 52px;
+  padding: 0;
+  border-color: transparent;
+  background: none;
+  color: var(--pen);
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+.calendar-days button:hover {
+  background: var(--pen-soft);
+}
+.calendar-days button[aria-current="date"] {
+  border-color: var(--control);
+}
+.calendar-days button[aria-pressed="true"] {
+  border-color: var(--pen);
+  background: var(--pen-soft);
+}
+.calendar-days button:disabled,
+.calendar-days button:disabled:hover {
+  border-color: transparent;
+  background: none;
+  color: var(--muted);
+  font-weight: 400;
+}
+.calendar button:disabled {
+  cursor: default;
+}
+.calendar-days .status {
+  font-size: var(--text-13);
+  font-stretch: var(--condensed);
+}
+.report {
+  margin: var(--space-3) 0 0;
+}
+.report > div {
+  display: grid;
+  grid-template-columns: 8rem minmax(0, 1fr);
+  gap: var(--space-2);
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.report dt {
+  color: var(--muted);
+}
+.report dd {
+  margin: 0;
+  white-space: pre-line;
+}
 /* What shapes the day's plan on the left, the plan's status and its button on the right. */
 .toolbar {
   display: flex;
@@ -1725,8 +1820,14 @@ ol.recipe-steps li + li {
   .tab-link button.link {
     grid-area: 1 / 2 / span 2;
   }
-  .day-switch {
+  .day-nav {
     width: 100%;
+  }
+  .day-switch {
+    flex: 1 1 auto;
+  }
+  .calendar {
+    max-width: none;
   }
   .day-switch button {
     flex-basis: 0;

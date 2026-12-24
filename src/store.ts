@@ -10,6 +10,7 @@ import type {
   DiningRecord,
   HistoryDay,
   LoggedMeal,
+  PastDaySummary,
   Profile,
   ShoppingList,
   Stay,
@@ -317,6 +318,23 @@ export class Store {
       data.checkIns[checkIn.date] = merged;
     });
     return merged;
+  }
+
+  /**
+   * Every day before `date` with a plan, a check-in or a logged meal, oldest first. Unlike the
+   * dashboard's history, it goes back as far as the data does.
+   */
+  daysBefore(date: string): PastDaySummary[] {
+    const { plans, checkIns, mealLogs } = this.data;
+    const saved = new Set([plans, checkIns, mealLogs].flatMap((byDate) => Object.keys(byDate)));
+    return [...saved]
+      .filter((day) => day < date)
+      .sort()
+      .map((day) => ({
+        date: day,
+        title: plans[day]?.workout.title ?? null,
+        status: checkIns[day]?.workout ?? null,
+      }));
   }
 
   checkIn(date: string): CheckIn | null {
