@@ -114,8 +114,7 @@ test("availableEquipment adapts to gym vs. home location and equipment notes", (
   const homeFull = availableEquipment(
     profile({ trainingLocation: "home", equipment: "full_gym", homeEquipment: "squat rack" }),
   );
-  assert.equal(homeFull.disallowed.has("barbell"), false);
-  assert.equal(homeFull.disallowed.has("machine"), true);
+  assert.deepEqual([...homeFull.disallowed].sort(), ["band", "cable", "dumbbell", "machine"]);
 
   const bodyweightWithNotes = availableEquipment(
     profile({
@@ -129,6 +128,48 @@ test("availableEquipment adapts to gym vs. home location and equipment notes", (
   assert.equal(bodyweightWithNotes.disallowed.has("barbell"), true);
   assert.equal(bodyweightWithNotes.disallowed.has("cable"), true);
   assert.equal(bodyweightWithNotes.disallowed.has("machine"), true);
+});
+
+test("a full gym at home means only the listed home equipment, bodyweight when none is", () => {
+  const unavailable = (homeEquipment: string, trainingLocation = "home") =>
+    [
+      ...availableEquipment(
+        profile({
+          trainingLocation,
+          equipment: "full_gym",
+          homeEquipment,
+          gymEquipment: "squat racks, cable machines",
+        }),
+      ).disallowed,
+    ].sort();
+  const all = ["band", "barbell", "cable", "dumbbell", "machine"];
+  assert.deepEqual(unavailable("  "), all);
+  assert.deepEqual(unavailable("yoga mat, pull-up bar"), all);
+  assert.deepEqual(unavailable("kettlebells, bands"), ["barbell", "cable", "machine"]);
+  // Other names for the same kit count too.
+  assert.deepEqual(unavailable("Olympic bar and plates, hand weights, functional trainer"), [
+    "band",
+    "machine",
+  ]);
+  // A gym, or a location with both, still has everything.
+  assert.deepEqual(unavailable("", "gym"), []);
+  assert.deepEqual(unavailable("dumbbells", "both"), []);
+});
+
+test("a listed Smith machine or leg curl can be planned with at home", () => {
+  const problems = (homeEquipment: string, name: string) =>
+    checkWorkoutSafety(
+      profile({ trainingLocation: "home", equipment: "full_gym", homeEquipment }),
+      {
+        ...WORKOUT,
+        exercises: [{ name, sets: 3, reps: "10", rest: "90 s", intensity: "RPE 7", notes: "" }],
+      },
+      { trainingDay: true, flags: [], recent: [] },
+    ).filter((p) => p.includes("which is unavailable"));
+  assert.deepEqual(problems("Smith machine", "Smith machine squat"), []);
+  assert.deepEqual(problems("leg curl", "Lying leg curl"), []);
+  assert.deepEqual(problems("", "Push-up"), []);
+  assert.equal(problems("", "Barbell back squat").length, 1);
 });
 
 test("workoutGuardrails enforces clearance holds, deloads, and progression bounds", () => {
