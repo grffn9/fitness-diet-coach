@@ -124,6 +124,33 @@ test("staying home today plans with home equipment and sends gym-only exercises 
   assert.match(formatPlan(plan), /Training: at home/);
 });
 
+test("staying home where there is a gym too sends back a barbell the home list doesn't name", async () => {
+  const store = new Store(":memory:");
+  store.saveProfile(both());
+  choose(store, TODAY, "home");
+  const { plan, calls, prompt } = await planWith(store, "Barbell back squat", "Goblet squat");
+  assert.match(prompt.athlete.availableEquipment.rule, /only what notes lists/);
+  const retry = calls.filter((c) => c.agent === "exercise")[1];
+  assert.match(retry?.messages.at(-1)?.content ?? "", /requires barbell which is unavailable/);
+  assert.equal(plan.workout.exercises[0]?.name, "Goblet squat");
+});
+
+test("a home location with Full gym and nothing listed is told to plan bodyweight work", async () => {
+  const store = new Store(":memory:");
+  store.saveProfile(both({ trainingLocation: "home", homeEquipment: "" }));
+  const { prompt } = await planWith(store, "Push-up");
+  assert.match(prompt.athlete.availableEquipment.rule, /bodyweight work only/);
+  store.saveProfile(both());
+  const gymToo = (await planWith(store, "Barbell back squat")).prompt;
+  assert.equal("rule" in gymToo.athlete.availableEquipment, false);
+});
+
+test("the profile form says what Full gym means at home", () => {
+  const html = readFileSync(path.join(ROOT, "public", "index.html"), "utf8").replace(/\s+/g, " ");
+  assert.match(html, /At home, Full gym means only what you list under Home equipment/);
+  assert.match(html, /workouts there are bodyweight only/);
+});
+
 test("going to the gym today plans with gym equipment only", async () => {
   const store = new Store(":memory:");
   store.saveProfile(both());
