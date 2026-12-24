@@ -74,7 +74,10 @@ let aiPage = "";
 let aiLink = "";
 /** The last failed build, shown until its day gets another plan: { date, error, planAt }. */
 let buildFailure = null;
+/** "today", "tomorrow", or "past" for the earlier day in `pastDay`. */
 let selectedDay = "today";
+/** The past day chosen in the calendar, as GET /api/day sends it. */
+let pastDay = null;
 let sessionEpoch = 0;
 let checkInDraft = null;
 
@@ -314,6 +317,8 @@ function resetUserState() {
   state = null;
   currentUser = null;
   selectedDay = "today";
+  pastDay = null;
+  closeCalendar();
   building = false;
   buildFailure = null;
   $("#profile-form").reset();
@@ -340,6 +345,7 @@ function resetUserState() {
   mealSwap = null;
   mealSwapNotice = "";
   fill($("#weight-chart"));
+  fill($("#past-checkin"));
   fill($("#history"));
   shopping = null;
   generatingShopping = false;
@@ -889,8 +895,11 @@ async function saveProfile(event, target) {
 
 // ---------- Dashboard ----------
 
-const dayDate = () => (selectedDay === "today" ? state.today : state.tomorrow);
-const currentPlan = () => state.plans?.[dayDate()] ?? null;
+const viewingPast = () => selectedDay === "past";
+const dayDate = () =>
+  viewingPast() ? pastDay.date : selectedDay === "today" ? state.today : state.tomorrow;
+const currentPlan = () => (viewingPast() ? pastDay.plan : (state.plans?.[dayDate()] ?? null));
+const currentIntake = () => (viewingPast() ? pastDay.intake : (state.intake?.[dayDate()] ?? null));
 
 // The dashboard's tabs share one day and one plan; only what's shown below them changes.
 const DASH_TABS = ["exercise", "diet", "checkin", "away"];
@@ -957,18 +966,23 @@ const fact = (name, value, unit) =>
 
 /** Each coach's tab names what the other planned for the same day, one tap away. */
 function renderTabLinks(plan) {
-  const t = plan?.meals.targets ?? state.targetsByDate?.[dayDate()] ?? state.targets;
+  // A past day's targets are the ones its plan was made for; today's say nothing about it.
+  const t =
+    plan?.meals.targets ??
+    (viewingPast() ? null : (state.targetsByDate?.[dayDate()] ?? state.targets));
   fill(
     $("#exercise-link"),
     h("h2", {}, "Daily targets"),
-    h(
-      "dl",
-      { class: "facts" },
-      fact("Calories", t.calories, "kcal"),
-      fact("Protein", t.proteinG, "g protein"),
-      fact("Carbs", t.carbsG, "g carbs"),
-      fact("Fat", t.fatG, "g fat"),
-    ),
+    t
+      ? h(
+          "dl",
+          { class: "facts" },
+          fact("Calories", t.calories, "kcal"),
+          fact("Protein", t.proteinG, "g protein"),
+          fact("Carbs", t.carbsG, "g carbs"),
+          fact("Fat", t.fatG, "g fat"),
+        )
+      : h("p", { class: "muted" }, "No targets were saved for this day."),
     tabLink("diet", "See meals →"),
   );
   const w = plan?.workout;
@@ -979,7 +993,9 @@ function renderTabLinks(plan) {
       "p",
       { class: w ? "" : "muted" },
       !w
-        ? "No workout planned yet."
+        ? viewingPast()
+          ? "No workout was saved."
+          : "No workout planned yet."
         : `${w.title}${!w.rest && w.durationMinutes ? ` · ${w.durationMinutes} min` : ""}`,
     ),
     tabLink("exercise", "See workout →"),
@@ -993,12 +1009,15 @@ function renderDashboard() {
     weekday: "long",
     month: "short",
     day: "numeric",
+    year: dayDate().slice(0, 4) === state.today.slice(0, 4) ? undefined : "numeric",
   });
   $("#greeting").textContent = `${p.name ? `${p.name}, here's` : "Here's"} ${pretty}`;
   const plan = currentPlan();
-  const split = plan?.split ?? state.split;
-  $("#split-line").textContent = `${split.label} · ${split.why}`;
-  $("#clearance").hidden = !state.needsClearance;
+  const past = viewingPast();
+  const split = plan?.split ?? (past ? null : state.split);
+  $("#split-line").textContent = split ? `${split.label} · ${split.why}` : "";
+  $("#clearance").hidden = past || !state.needsClearance;
+  $("#calendar-toggle").className = past ? "current" : "";
   document.querySelectorAll(".day-switch [data-day]").forEach((b) => {
     b.setAttribute("aria-selected", String(b.dataset.day === selectedDay));
   });
@@ -1007,6 +1026,7 @@ function renderDashboard() {
   $("#build-plan").textContent = plan ? "Rebuild" : "Build plan";
   $("#build-plan").className = plan && !planIsForOtherPlace() ? "" : "primary";
   $("#build-plan").disabled = Boolean(state.planning?.includes(dayDate()));
+  $("#build-plan").hidden = past;
 
   renderTravel();
   renderPlaces();
@@ -1014,6 +1034,7 @@ function renderDashboard() {
   renderWorkout(plan);
   renderMeals(plan);
   renderCheckIn();
+  renderPastCheckIn();
   renderWeight();
   renderHistory();
   renderShopping();
@@ -1021,9 +1042,17 @@ function renderDashboard() {
   if (state.planning?.length && !building) pollWhilePlanning();
 }
 
+const plannedAt = (plan) =>
+  `Planned ${new Date(plan.createdAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`;
+
 function renderPlanStatus() {
   const p = state.profile;
   const plan = currentPlan();
+  if (viewingPast()) {
+    $("#plan-status").className = "muted";
+    fill($("#plan-status"), plan ? plannedAt(plan) : "No plan was saved for this day.");
+    return;
+  }
   const planning = state.planning?.includes(dayDate());
   const failed =
     !planning && buildFailure?.date === dayDate() && buildFailure.planAt === plan?.createdAt;
@@ -1035,7 +1064,7 @@ function renderPlanStatus() {
   const text = planning
     ? "Planning… the agents are writing this day."
     : plan
-      ? `Planned ${new Date(plan.createdAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}${aiOff ? "" : nextAutoPlanText(p)}`
+      ? `${plannedAt(plan)}${aiOff ? "" : nextAutoPlanText(p)}`
       : aiOff
         ? `No plan yet. ${aiOff}`
         : `No plan yet. One is built automatically ${
@@ -1117,7 +1146,9 @@ function renderWorkout(plan) {
       h(
         "p",
         { class: "empty muted" },
-        "No session for this day yet. It shows here once the plan is built.",
+        viewingPast()
+          ? "No workout was saved for this day."
+          : "No session for this day yet. It shows here once the plan is built.",
       ),
     );
     return;
@@ -1153,6 +1184,7 @@ function renderWorkout(plan) {
       : null,
     plan.place ? h("p", { class: "muted small" }, `Planned for ${plan.place.name}`) : null,
     sessionSummary(main),
+    viewingPast() ? sessionRecord(main) : null,
     w.cautions.length ? h("div", { class: "banner warn" }, list(w.cautions, "plain")) : null,
     sessionActions(plan, main),
     w.rationale ? h("p", { class: "why" }, w.rationale) : null,
@@ -1170,10 +1202,16 @@ function extraSession(plan, session) {
     h(
       "div",
       { class: "card-head" },
-      h("div", {}, h("p", { class: "eyebrow" }, timing || "Later today"), h("h3", {}, title)),
+      h(
+        "div",
+        {},
+        h("p", { class: "eyebrow" }, timing || (viewingPast() ? "Later that day" : "Later today")),
+        h("h3", {}, title),
+      ),
       durationMinutes ? h("span", { class: "pill" }, `${durationMinutes} min`) : null,
     ),
     sessionSummary(session),
+    viewingPast() ? sessionRecord(session) : null,
     notes ? h("p", { class: "muted small" }, notes) : null,
     sessionActions(plan, session),
   );
@@ -1201,8 +1239,33 @@ function sessionSummary({ exercises }) {
       ),
     ),
     muscles.size ? h("p", {}, `Works ${[...muscles.values()].join(", ")}`) : null,
-    h("p", { class: "muted" }, exercises.map((e) => e.name).join(" · ")),
+    viewingPast() ? null : h("p", { class: "muted" }, exercises.map((e) => e.name).join(" · ")),
   ];
+}
+
+/** Everything a past session held, to read: it can't be walked through any more. */
+function sessionRecord({ steps }) {
+  return h(
+    "ul",
+    { class: "plain session-record" },
+    steps.map(({ title, items, exercise: e }) =>
+      h(
+        "li",
+        {},
+        h("strong", {}, title),
+        h(
+          "div",
+          { class: "muted" },
+          items
+            ? items.join(" · ")
+            : [`${e.sets} × ${e.reps}`, e.intensity, e.rest && `rest ${e.rest}`]
+                .filter(Boolean)
+                .join(" · "),
+        ),
+        e?.notes ? h("div", { class: "muted small" }, e.notes) : null,
+      ),
+    ),
+  );
 }
 
 /** Start or resume, or that it's done with a way to the check-in. Only today's can be started. */
@@ -1628,9 +1691,18 @@ function macroBar(name, value, target, unit) {
 
 function renderMeals(plan) {
   const card = $("#meals-card");
-  const intake = state.intake?.[dayDate()] ?? null;
+  const intake = currentIntake();
   // Meals are logged on the day they were eaten, so only today's can be (the API also takes earlier days).
   const canLog = dayDate() === state.today;
+  if (!plan && viewingPast()) {
+    fill(
+      card,
+      h("h2", {}, "Meals"),
+      h("p", { class: "muted" }, "No meals were planned for this day."),
+      pastMealLog(intake),
+    );
+    return;
+  }
   if (!plan) {
     const t = state.targetsByDate?.[dayDate()] ?? state.targets;
     fill(
@@ -1715,6 +1787,7 @@ function renderMeals(plan) {
     canSwap ? mealSwapSection(intake) : null,
     canLog ? rebalanceSection() : null,
     canLog ? mealLogSection(intake) : null,
+    viewingPast() ? pastMealLog(intake) : null,
     m.groceryList.length
       ? h(
           "details",
@@ -1740,13 +1813,14 @@ const money = (n) => (Math.round(n * 100) / 100).toFixed(2);
 /** The day's budget, cooking time, eating time and drinking limit next to the plan's totals. */
 function mealGuidance(g) {
   if (!g) return null;
+  const when = viewingPast() ? "that day" : "today";
   const items = [
     g.dailyBudget !== null
       ? `Budget: ${g.estimatedCost !== null ? `about ${money(g.estimatedCost)} of ` : ""}${money(g.dailyBudget)} a day${g.budgetNote ? ` (${g.budgetNote})` : ""}`
-      : `Budget: none set${g.estimatedCost !== null ? `, about ${money(g.estimatedCost)} today` : ""}`,
+      : `Budget: none set${g.estimatedCost !== null ? `, about ${money(g.estimatedCost)} ${when}` : ""}`,
     g.cookingMinutes === null
-      ? `Cooking: ${g.totalPrepMinutes} min today, left to the coach`
-      : `Cooking: ${g.totalPrepMinutes} of ${g.cookingMinutes} min today`,
+      ? `Cooking: ${g.totalPrepMinutes} min ${when}, left to the coach`
+      : `Cooking: ${g.totalPrepMinutes} of ${g.cookingMinutes} min ${when}`,
     g.eatingMinutes === null
       ? "Eating: left to the coach"
       : `Eating: up to ${g.eatingMinutes} min a meal`,
@@ -1873,6 +1947,142 @@ function renderMeal(meal, index, intake, canLog, canSwap = false) {
           )
         : null,
   );
+}
+
+// ---------- Calendar ----------
+
+/** How a workout went, short enough for a day in the calendar. */
+const CALENDAR_STATUS = { done: "Done", partial: "Part", skipped: "Skip", rest: "Rest" };
+
+/** The open calendar's month ("YYYY-MM") and its saved days by date, or null when it's closed. */
+let calendar = null;
+/** Counts choices of a day, so a slow answer never replaces a later choice. */
+let dayRequest = 0;
+
+const isoDay = (month, day) => `${month}-${String(day).padStart(2, "0")}`;
+
+function calendarMessage(text, isError = false) {
+  $("#calendar-msg").textContent = text;
+  $("#calendar-msg").className = isError ? "error small" : "muted small";
+}
+
+function closeCalendar() {
+  calendar = null;
+  $("#calendar").hidden = true;
+  $("#calendar-toggle").setAttribute("aria-expanded", "false");
+}
+
+/** Opens the calendar on the month being viewed, or closes it. */
+async function toggleCalendar() {
+  if (calendar) {
+    dayRequest += 1;
+    closeCalendar();
+    return;
+  }
+  const opened = { month: dayDate().slice(0, 7), days: new Map() };
+  calendar = opened;
+  $("#calendar").hidden = false;
+  $("#calendar-toggle").setAttribute("aria-expanded", "true");
+  calendarMessage("Loading your past days…");
+  renderCalendar();
+  try {
+    const { days } = await api("GET", "/api/days");
+    if (calendar !== opened) return;
+    opened.days = new Map(days.map((day) => [day.date, day]));
+    calendarMessage(days.length ? "" : "Days show here once they've passed.");
+    renderCalendar();
+  } catch (error) {
+    if (calendar === opened) calendarMessage(error.message, true);
+  }
+}
+
+function moveCalendar(months) {
+  const [year, month] = calendar.month.split("-").map(Number);
+  const to = new Date(year, month - 1 + months, 1, 12);
+  calendar.month = `${to.getFullYear()}-${String(to.getMonth() + 1).padStart(2, "0")}`;
+  renderCalendar();
+}
+
+function renderCalendar() {
+  const { month, days } = calendar;
+  const [year, number] = month.split("-").map(Number);
+  const first = new Date(year, number - 1, 1, 12);
+  $("#calendar-month").textContent = first.toLocaleDateString(undefined, {
+    month: "long",
+    year: "numeric",
+  });
+  const earliest = [state.today, ...days.keys()].sort()[0];
+  $("#calendar-prev").disabled = month <= earliest.slice(0, 7);
+  $("#calendar-next").disabled = month >= state.tomorrow.slice(0, 7);
+  // December 2023 began on a Friday, so its 3rd to 9th run from Sunday to Saturday.
+  const weekdays = Array.from({ length: 7 }, (_, i) =>
+    new Date(2023, 11, 3 + i, 12).toLocaleDateString(undefined, { weekday: "short" }),
+  );
+  fill(
+    $("#calendar-days"),
+    weekdays.map((name) => h("span", { class: "weekday", "aria-hidden": "true" }, name)),
+    Array.from({ length: first.getDay() }, () => h("span")),
+    Array.from({ length: new Date(year, number, 0, 12).getDate() }, (_, i) =>
+      calendarDay(isoDay(month, i + 1), days),
+    ),
+  );
+}
+
+/** One day: a button to view it, off when nothing was saved, with how its workout went. */
+function calendarDay(date, days) {
+  const day = days.get(date);
+  const near = date === state.today || date === state.tomorrow;
+  const name = new Date(`${date}T12:00:00`).toLocaleDateString(undefined, {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+  });
+  const status = near
+    ? date === state.today
+      ? "today"
+      : "tomorrow"
+    : day
+      ? (day.status ?? "no workout check-in")
+      : "nothing saved";
+  return h(
+    "button",
+    {
+      type: "button",
+      "data-date": date,
+      disabled: !near && !day,
+      "aria-label": [name, day?.title, status].filter(Boolean).join(", "),
+      "aria-current": date === state.today ? "date" : null,
+      "aria-pressed": String(date === dayDate()),
+      onclick: () => chooseDay(date),
+    },
+    h("span", {}, String(Number(date.slice(8)))),
+    day?.status ? h("span", { class: `status ${day.status}` }, CALENDAR_STATUS[day.status]) : null,
+  );
+}
+
+/** Views a day: today and tomorrow are already here, and an earlier one is fetched. */
+async function chooseDay(date) {
+  const request = ++dayRequest;
+  const epoch = sessionEpoch;
+  let chosen = date === state.today ? "today" : "tomorrow";
+  if (date < state.today) {
+    if (calendar) calendarMessage(`Opening ${shortDate(date)}…`);
+    try {
+      const day = await api("GET", `/api/day?date=${encodeURIComponent(date)}`);
+      if (request !== dayRequest || epoch !== sessionEpoch) return;
+      pastDay = day;
+      chosen = "past";
+    } catch (error) {
+      if (request === dayRequest && epoch === sessionEpoch) calendarMessage(error.message, true);
+      return;
+    }
+  }
+  selectedDay = chosen;
+  const wasOpen = Boolean(calendar);
+  closeCalendar();
+  renderDashboard();
+  // The day's button is gone with the calendar, so the keyboard goes back to what opened it.
+  if (wasOpen) $("#calendar-toggle").focus();
 }
 
 // ---------- Meal log ----------
@@ -2230,15 +2440,48 @@ function afterMealLogChange() {
 
 const macroLine = (n) => `${n.calories} kcal · ${n.proteinG}P ${n.carbsG}C ${n.fatG}F`;
 
+/** Which planned meal each logged one was counted in place of, by the logged meal's id. */
+const replacedTitles = (intake) =>
+  new Map((intake?.planned ?? []).filter((m) => m.replacedBy).map((m) => [m.replacedBy, m.title]));
+
+/** One logged meal's title and numbers, with any buttons to change it. */
+function loggedMeal(log, instead, ...buttons) {
+  return h(
+    "div",
+    { class: "logged-meal" },
+    h(
+      "div",
+      {},
+      h("h3", {}, log.title),
+      h(
+        "p",
+        { class: "muted small" },
+        `${macroLine(log)} · ${instead ? `instead of ${instead}` : "extra"}${log.edited ? " · edited" : ""}`,
+      ),
+    ),
+    buttons.length ? h("div", { class: "actions" }, buttons) : null,
+  );
+}
+
+/** A past day's logged meals, to read only. */
+function pastMealLog(intake) {
+  if (!intake?.logged.length) return null;
+  const replaced = replacedTitles(intake);
+  return h(
+    "section",
+    { class: "meal-log" },
+    h("p", { class: "eyebrow" }, "Logged meals"),
+    intake.logged.map((log) => loggedMeal(log, replaced.get(log.id))),
+  );
+}
+
 /** Today's logged meals and the form to log another. */
 function mealLogSection(intake) {
   const logs = intake?.logged ?? [];
   // A meal removed elsewhere, or a day that has rolled over, closes its edit.
   if (mealLog?.edit && !logs.some((log) => log.id === mealLog.edit.id)) mealLog = null;
   // A log replaces a planned meal only when the day counted it in that meal's place.
-  const replaced = new Map(
-    (intake?.planned ?? []).filter((m) => m.replacedBy).map((m) => [m.replacedBy, m.title]),
-  );
+  const replaced = replacedTitles(intake);
   return h(
     "section",
     { class: "meal-log" },
@@ -2247,25 +2490,11 @@ function mealLogSection(intake) {
     ...logs.map((log) =>
       mealLog?.edit?.id === log.id
         ? mealEditForm(mealLog)
-        : h(
-            "div",
-            { class: "logged-meal" },
-            h(
-              "div",
-              {},
-              h("h3", {}, log.title),
-              h(
-                "p",
-                { class: "muted small" },
-                `${macroLine(log)} · ${replaced.has(log.id) ? `instead of ${replaced.get(log.id)}` : "extra"}${log.edited ? " · edited" : ""}`,
-              ),
-            ),
-            h(
-              "div",
-              { class: "actions" },
-              h("button", { type: "button", onclick: () => openMealEdit(log) }, "Edit"),
-              h("button", { type: "button", onclick: () => removeMealLog(log) }, "Remove"),
-            ),
+        : loggedMeal(
+            log,
+            replaced.get(log.id),
+            h("button", { type: "button", onclick: () => openMealEdit(log) }, "Edit"),
+            h("button", { type: "button", onclick: () => removeMealLog(log) }, "Remove"),
           ),
     ),
     mealLog?.edit
@@ -3307,6 +3536,65 @@ function renderCheckIn() {
   setUnitLabels();
 }
 
+const SORENESS_WORDS = ["None", "Mild", "Moderate", "Severe"];
+const WORKOUT_WORDS = {
+  done: "Done",
+  partial: "Partly done",
+  skipped: "Skipped",
+  rest: "Rest day",
+};
+
+/** How a session went in words: "Done · RPE 7 · Pain: left knee". */
+const sessionReport = (status, rpe, pain) =>
+  [WORKOUT_WORDS[status], rpe == null ? null : `RPE ${rpe}`, pain ? `Pain: ${pain}` : null]
+    .filter(Boolean)
+    .join(" · ");
+
+/** A past day's check-in, to read, in place of the form, which is always today's. */
+function renderPastCheckIn() {
+  const past = viewingPast();
+  $("#checkin-card").hidden = past;
+  $("#past-checkin").hidden = !past;
+  if (!past) return;
+  const c = pastDay.checkIn;
+  const rows = !c
+    ? []
+    : [
+        ["Workout", sessionReport(c.workout, c.rpe, c.pain)],
+        ["Workout notes", c.workoutNotes],
+        ...(c.extraSessions ?? []).map((s) => [
+          s.title,
+          [sessionReport(s.status, s.rpe, s.pain), s.notes].filter(Boolean).join(" · "),
+        ]),
+        ...(c.externalWorkouts ?? []).map((w) => [
+          w.type,
+          `${w.durationMinutes} min · ${w.intensity} intensity`,
+        ]),
+        [
+          "Weight",
+          c.weightKg ? `${round1(showWeight(c.weightKg))} ${imperial() ? "lb" : "kg"}` : null,
+        ],
+        ["Sleep", c.sleepHours == null ? null : `${c.sleepHours} h`],
+        ["Energy", c.energy == null ? null : `${c.energy} of 5`],
+        ["Soreness", SORENESS_WORDS[c.soreness]],
+        ["Meals followed", c.mealAdherence ? sentence(c.mealAdherence) : null],
+        ["Meal notes", c.mealNotes],
+      ].filter(([, value]) => value);
+  fill(
+    $("#past-checkin"),
+    h("h2", {}, "Check-in"),
+    rows.length
+      ? h(
+          "dl",
+          { class: "report" },
+          rows.map(([name, value]) => h("div", {}, h("dt", {}, name), h("dd", {}, value))),
+        )
+      : h("p", { class: "muted" }, "No check-in was saved for this day."),
+  );
+}
+
+const sentence = (word) => word[0].toUpperCase() + word.slice(1);
+
 /** The check-in fields for today's extra sessions, with the key and title each one reports. */
 let extraSessionFields = [];
 
@@ -3600,7 +3888,7 @@ const hasOtherPlaces = () => (state.places?.length ?? 0) > 1;
 /** True when the day's plan was made for a different place than the one the user is at. */
 function planIsForOtherPlace() {
   const plan = currentPlan();
-  if (!plan || plan.travel || state.trip || !hasOtherPlaces()) return false;
+  if (viewingPast() || !plan || plan.travel || state.trip || !hasOtherPlaces()) return false;
   return (plan.place?.id ?? "main") !== (state.placeByDate?.[dayDate()] ?? "main");
 }
 
@@ -3635,7 +3923,7 @@ function renderTrainingChoice() {
   $("#training-day").textContent =
     selectedDay === "today" ? "Gym or home today" : "Gym or home tomorrow";
   const plan = currentPlan();
-  const stale = !state.trip && choiceIsStale(plan, choice);
+  const stale = !viewingPast() && !state.trip && choiceIsStale(plan, choice);
   $("#training-stale").hidden = !stale;
   if (!stale) return;
   const madeFor = plan.trainingChoice
@@ -3659,7 +3947,7 @@ function renderPlaces() {
   const here = state.placeByDate?.[dayDate()] ?? "main";
 
   // Gym or home shows for everyone; the location picker only with more than one location.
-  $("#place-bar").hidden = Boolean(state.trip);
+  $("#place-bar").hidden = viewingPast() || Boolean(state.trip);
   $("#place-pick").hidden = !multi;
   $("#places-edit").hidden = !multi;
   renderTrainingChoice();
@@ -3815,7 +4103,8 @@ function renderTravel() {
   const trip = state.trip ?? null;
   $("#travel-active").hidden = !trip;
   $("#travel-form").hidden = Boolean(trip);
-  $("#travel-banner").hidden = !trip;
+  $("#travel-banner").hidden = viewingPast() || !trip;
+  $("#travel-plan").hidden = viewingPast();
   if (!trip) {
     fill($("#travel-summary"));
     fill($("#travel-banner"));
@@ -4747,6 +5036,9 @@ async function start() {
     addExternalWorkoutRow();
   });
   $("#build-plan").addEventListener("click", buildPlan);
+  $("#calendar-toggle").addEventListener("click", toggleCalendar);
+  $("#calendar-prev").addEventListener("click", () => moveCalendar(-1));
+  $("#calendar-next").addEventListener("click", () => moveCalendar(1));
   $("#build-shopping").addEventListener("click", buildShopping);
   $("#place-select").addEventListener("change", changeDayPlace);
   $("#training-select").addEventListener("change", changeTrainingChoice);
@@ -4773,8 +5065,7 @@ async function start() {
   });
   document.querySelectorAll(".day-switch [data-day]").forEach((b) =>
     b.addEventListener("click", () => {
-      selectedDay = b.dataset.day;
-      renderDashboard();
+      chooseDay(b.dataset.day === "today" ? state.today : state.tomorrow);
     }),
   );
   document.querySelectorAll("nav [data-view]").forEach((b) =>

@@ -391,6 +391,15 @@ export function dashboardState(deps: DashboardDeps) {
   };
 }
 
+/** What was saved for one day: its plan, check-in and meals. Null when nothing was. */
+function dayRecord(store: Store, date: string) {
+  const plan = store.plan(date);
+  const checkIn = store.checkIn(date);
+  const logs = store.mealLogs(date);
+  if (!plan && !checkIn && !logs.length) return null;
+  return { date, plan, checkIn, intake: dayIntake(date, plan, logs) };
+}
+
 /**
  * A day's readiness from logged sleep and external workouts, with the session and the
  * calorie and macro targets the planner would use for it.
@@ -736,6 +745,21 @@ export function createServer(deps: ServerDeps): http.Server {
           const { user, store, planner } = requireUserContext(req);
           const state = dashboardState({ store, planner, now: deps.now });
           return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
+        }
+        case "GET /api/days": {
+          const { store } = requireUserContext(req);
+          if (!store.profile) throw new HttpError(409, "Fill in your profile first");
+          const today = isoDate((deps.now ?? (() => new Date()))());
+          return sendJson(res, 200, { days: store.daysBefore(today) }, cors);
+        }
+        case "GET /api/day": {
+          const { store } = requireUserContext(req);
+          const date = url.searchParams.get("date") ?? "";
+          if (!DATE.test(date)) throw new HttpError(400, "date must be YYYY-MM-DD");
+          if (!store.profile) throw new HttpError(409, "Fill in your profile first");
+          const day = dayRecord(store, date);
+          if (!day) throw new HttpError(404, "Nothing was saved for that day");
+          return sendJson(res, 200, day, cors);
         }
         case "PUT /api/profile": {
           const { user, store, planner } = requireUserContext(req);

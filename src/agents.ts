@@ -232,6 +232,16 @@ function trainingChoicePrompt(profile: Profile, choice: TrainingChoice) {
   return { choice, rule: rule + noHomeKit };
 }
 
+/** What Full gym means at home, for the exercise agent: the same rule availableEquipment enforces. */
+function homeGymRule({ location, tier, notes }: EquipmentContext) {
+  if (location !== "home" || tier !== "full_gym") return {};
+  return {
+    rule: notes.length
+      ? "The user is at home, not in a gym: use only what notes lists, plus bodyweight work."
+      : "The user is at home and lists no home equipment, so plan bodyweight work only.",
+  };
+}
+
 /** The profile fields and history the exercise agent needs, as a prompt. */
 export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
   const equip = ctx.equipment ?? availableEquipment(profile);
@@ -306,6 +316,7 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
           tier: equip.tier,
           notes: equip.notes,
           unavailable: [...equip.disallowed],
+          ...homeGymRule(equip),
         },
         sessionMinutes: session.minutes,
         ...(session.chosenBy === "coach"

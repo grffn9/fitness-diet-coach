@@ -257,6 +257,13 @@ export interface CheckIn {
   extraSessions?: ExtraSessionCheckIn[];
 }
 
+/** One day in the dashboard's calendar: its workout and how that went, null when not saved. */
+export interface PastDaySummary {
+  date: string;
+  title: string | null;
+  status: CheckIn["workout"] | null;
+}
+
 export const EXTRA_SESSION_STATUSES = ["done", "partial", "skipped"] as const;
 
 /**

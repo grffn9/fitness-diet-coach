@@ -598,9 +598,9 @@ test("existing single-user coach.json works in scheduler/CLI before signup and m
     app: { status: async () => [] },
     auth,
     asker,
-    // The check-in above is from this day; a later one would age it out of the recent state.
-    now: () => new Date(2026, 10, 30, 21, 0),
     publicDir: path.join(ROOT, "public"),
+    // The state holds recent check-ins only, so the clock stays near the ones saved above.
+    now: () => new Date(2026, 10, 30, 20, 5),
     log: () => {},
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
