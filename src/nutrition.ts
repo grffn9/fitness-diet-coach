@@ -669,10 +669,16 @@ const ALCOHOL = new RegExp(
 const DRINK_STYLE =
   "(?:(?!(?:and|or|with|plus|for|add|to|the|an?|oil|olive|coconut)\\b)[\\w'-]+ ){0,2}?";
 const ALCOHOL_FREE = "non[- ]?alcoholic|alcohol[- ]free|zero[- ]proof|de-?alcoholi[sz]ed";
+/**
+ * What "non-alcoholic" covers: the words up to one that can start another drink, so "non-alcoholic
+ * beer and a negroni" keeps the negroni. "Red or white wine" is still one drink.
+ */
+const ALCOHOL_FREE_DRINK =
+  "(?: (?:red|white) (?:and|or) (?=(?:red|white) wine))?(?:(?!\\b(?:and|or|with|plus|add)\\b)[\\w ])*";
 // Alcohol-free drinks, and foods named after a drink or with one in their name.
 const ALCOHOL_ALLOW = new RegExp(
   [
-    "(?:\\b(?:" + ALCOHOL_FREE + ")|\\b0\\.0%?)[\\w ]*",
+    "(?:\\b(?:" + ALCOHOL_FREE + ")|\\b0\\.0%?)" + ALCOHOL_FREE_DRINK,
     "\\b(?:no|without|skip|avoid) (?:alcohol|beer|wine)\\b",
     // Only the drink named goes: "virgin mojito with rum" still has the rum.
     "(?<!\\bextra[- ])\\b(?:virgin|mocktail) " + DRINK_STYLE + ALCOHOL.source,
@@ -733,8 +739,8 @@ export function addsAlcohol(change: string): boolean {
     .replace(ALCOHOL_ALLOW, (allowed) => {
       // "No beer" stays, so isTakenOff can read the whole of "no beer or wine".
       if (/^(?:no|without|skip|avoid) /.test(allowed)) return allowed;
-      // An alcohol-free drink ends where the change goes on, as in "alcohol-free beer and add rum".
-      const rest = allowed.search(/\b(?:for|with|and|plus|add)\b/);
+      // In "swap the alcohol-free beer for a lager", the alcohol-free drink ends at "for".
+      const rest = allowed.search(/\bfor\b/);
       return rest < 0 ? " " : ` ${allowed.slice(rest)}`;
     })
     .replace(ALCOHOL_MEASURE, "");

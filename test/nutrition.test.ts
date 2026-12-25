@@ -604,6 +604,28 @@ test("alcohol-free versions of a drink aren't alcohol", () => {
   }
 });
 
+test("alcohol named after an alcohol-free drink is found", () => {
+  for (const text of [
+    "Non-alcoholic beer and a negroni",
+    "Alcohol-free beer with a shot of vodka",
+    "Heineken 0.0 plus a whisky",
+    "Zero-proof spritz or a glass of prosecco",
+    "Non-alcoholic red or white wine and a brandy",
+  ]) {
+    assert.ok(mentionsAlcohol(text), text);
+  }
+  for (const text of [
+    "Non-alcoholic gin and tonic",
+    "Non-alcoholic dark and stormy",
+    "Alcohol-free red or white wine",
+    "Non-alcoholic beer and a virgin mojito",
+    "Alcohol-free wine with red wine vinegar",
+    "A crisp non-alcoholic pick for beer lovers",
+  ]) {
+    assert.ok(!mentionsAlcohol(text), text);
+  }
+});
+
 test("foods that share a word with a drink aren't alcohol", () => {
   for (const text of [
     "1/2 cup old-fashioned oats",
@@ -744,6 +766,22 @@ test("non-drinkers get no alcohol, and drinkers stay inside today's allowance", 
   ]);
   const drinker = { ...LIMITS, maxDrinks: 1, drinkingNote: "Up to 1 standard drink today." };
   assert.deepEqual(checkMealLimits(profile(), boozy, TARGETS, drinker), [], "cooking wine is fine");
+  for (const text of [
+    "Non-alcoholic beer and a negroni",
+    "alcohol-free beer with a shot of vodka",
+  ]) {
+    for (const meal of [{ title: text }, { ingredients: [text] }, { drink: text }]) {
+      assert.deepEqual(
+        checkMealLimits(profile(), day([meal]), TARGETS, LIMITS),
+        [`Breakfast: '${text}' has alcohol. No alcohol: you don't drink.`],
+        text,
+      );
+    }
+  }
+  for (const drink of ["Non-alcoholic sparkling wine", "Non-alcoholic gin and tonic"]) {
+    assert.deepEqual(checkMealLimits(profile(), day([{ drink }]), TARGETS, LIMITS), [], drink);
+  }
+
   const twoBeers = day([{ drink: "1 lager" }, {}, { drink: "1 IPA", alcoholDrinks: 1 }]);
   assert.deepEqual(checkMealLimits(profile(), twoBeers, TARGETS, drinker), [
     "meals have 2 alcoholic drinks but the limit today is 1",
