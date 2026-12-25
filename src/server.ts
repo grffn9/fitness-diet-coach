@@ -1197,13 +1197,16 @@ export function startScheduler(
     const date = dateToPlan(key, store, planner);
     if (!date) return;
     log(`scheduled plan for ${date}`);
-    planner.plan(date, log).then(
-      (plan) => log(`plan for ${date} ready: ${plan.workout.title}`),
-      (error: unknown) => {
-        failedAt.set(`${key}:${date}`, now().getTime());
-        log(`plan for ${date} failed: ${errorForLog(error)}`);
-      },
-    );
+    planner
+      .plan(date, (m) => log(m))
+      .then(
+        // Without its title, which the model may have written around an injury or a trip.
+        () => log(`plan for ${date} ready`),
+        (error: unknown) => {
+          failedAt.set(`${key}:${date}`, now().getTime());
+          log(`plan for ${date} failed: ${errorForLog(error)}`);
+        },
+      );
   };
 
   /**

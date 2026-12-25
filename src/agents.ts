@@ -1,4 +1,5 @@
 import type { ChatMessage, RunEvent } from "model-backends";
+import { problemCount, UnusableAnswerError } from "./ai-errors.ts";
 import type { AskOptions } from "./app.ts";
 import { dayIntake } from "./intake.ts";
 import {
@@ -56,7 +57,18 @@ export interface Asker {
   ask(prompt: string | ChatMessage[], options?: AskOptions): AsyncGenerator<RunEvent>;
 }
 
-export type Progress = (message: string) => void;
+/**
+ * Hears how a request is going. `message` goes to the server's log, so it never holds anything
+ * about the person: no allergy, diet or medical rule, restriction, trip location or model text.
+ * `personal` is the same line with those details, only for the person's own terminal.
+ */
+export type Progress = (message: string, personal?: string) => void;
+
+/** Puts who is speaking, such as "diet agent", in front of each line. */
+export const progressOf =
+  (who: string, progress: Progress): Progress =>
+  (message, personal) =>
+    progress(`${who}: ${message}`, personal === undefined ? undefined : `${who}: ${personal}`);
 
 export const WEEKDAYS = [
   "Sunday",
@@ -125,7 +137,7 @@ export async function askChecked<T>(
   const messages: ChatMessage[] = [{ role: "user", content: prompt }];
   let best: { value: T; problems: string[]; model: string } | null = null;
   let bestUnsafe = false;
-  let lastError = "";
+  let lastProblems: string[] = [];
   for (let attempt = 1; attempt <= attempts; attempt++) {
     const { text, model } = await collectText(app, messages, options, progress);
     let result: Check<T>;
@@ -144,9 +156,12 @@ export async function askChecked<T>(
         bestUnsafe = unsafe;
       }
     }
-    lastError = result.problems.join("\n");
+    lastProblems = result.problems;
     if (attempt < attempts) {
-      progress(`fixing: ${result.problems.slice(0, 3).join("; ")}`);
+      progress(
+        `asking again to fix ${problemCount(result.problems)}`,
+        `fixing: ${result.problems.slice(0, 3).join("; ")}`,
+      );
       messages.push(
         { role: "assistant", content: text },
         {
@@ -159,7 +174,7 @@ export async function askChecked<T>(
     }
   }
   if (best) return best;
-  throw new Error(`The model did not return a usable plan: ${lastError}`);
+  throw new UnusableAnswerError(lastProblems);
 }
 
 export const str = (v: unknown, fallback = ""): string =>
@@ -547,7 +562,7 @@ export async function runExerciseAgent(
       if (result.value) result.value.sessionType = ctx.trainingDay ? ctx.sessionType : "rest";
       return result;
     },
-    (m) => progress(`exercise agent: ${m}`),
+    progressOf("exercise agent", progress),
   );
   if (problems.length) {
     const existing = new Set(value.cautions);
@@ -840,7 +855,7 @@ export async function runDietAgent(
         { date: ctx.date, history: ctx.history ?? [] },
         { travel: Boolean(ctx.trip) },
       ),
-    (m) => progress(`diet agent: ${m}`),
+    progressOf("diet agent", progress),
   );
   // Rule breaks and meal count, budget, time, drinking, timing or recipe misses the model didn't
   // fix stay visible on the plan. Macro misses are shown by the totals, so they aren't repeated.

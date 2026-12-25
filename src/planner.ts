@@ -366,8 +366,11 @@ export class Planner {
         : null;
     const keptMeals = replaced && kept ? { meals: kept, model: replaced.models.diet } : null;
 
+    const planning = (away: string) =>
+      `planning ${weekday} ${date}: ${split.label}, ${sessionType}${away}${keptMeals ? ", keeping the meals" : ""}`;
     progress(
-      `planning ${weekday} ${date}: ${split.label}, ${sessionType}${trip ? `, travelling in ${trip.location}` : ""}${keptMeals ? ", keeping the meals" : ""}`,
+      planning(trip ? ", travelling" : ""),
+      planning(trip ? `, travelling in ${trip.location}` : ""),
     );
     const [exercise, diet] = await Promise.all([
       runExerciseAgent(

@@ -9,6 +9,7 @@ import {
   WEEKDAYS,
   type Check,
   type Progress,
+  progressOf,
 } from "./agents.ts";
 import { drinksLeftToday } from "./dining.ts";
 import { dayIntake } from "./intake.ts";
@@ -408,7 +409,7 @@ export async function proposeRebalance(
     rebalancePrompt(day, store),
     { instructions: REBALANCE_INSTRUCTIONS, task: "diet-rebalance" },
     (raw) => checkRebalance(raw, day, history),
-    (m) => progress(`rebalance: ${m}`),
+    progressOf("rebalance", progress),
   );
   if (value.meals.length !== day.open.length) {
     throw new RebalanceError("The coach couldn't replan the meals still to come. Try again.", 502);
