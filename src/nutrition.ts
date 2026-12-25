@@ -205,49 +205,90 @@ interface Rule {
 const MEAT =
   /\b(chicken|beef|pork|lamb|turkey|veal|duck|venison|bison|goat|bacon|ham|prosciutto|pancetta|salami|pepperoni|chorizo|sausages?|meatballs?|steak|mince|jerky|gelatin|lard)\b/;
 const FISH =
-  /\b(fish|salmon|tuna|cod|tilapia|sardines?|anchov(y|ies)|trout|mackerel|halibut|haddock|snapper|bass|fish sauce)\b/;
-const SHELLFISH =
-  /\b(shrimp|prawns?|crab|lobster|scallops?|clams?|mussels?|oysters?|crawfish|crayfish)\b/;
-const DAIRY =
-  /\b(milk|cheese|butter|cream|yogh?urt|whey|casein|ghee|kefir|parmesan|mozzarella|feta|ricotta|paneer|cheddar|brie|halloumi|custard|ice cream)\b/;
-const EGG = /\b(eggs?|egg whites?|mayo|mayonnaise|meringue|aioli)\b/;
+  /\b((?!(?:shell|craw|cray|cuttle|jelly)fish)\w*fish(?!less)\w*|seafood|salmon|lox|tuna|cod|tilapia|sardines?|anchov(y|ies)|trout|mackerel|halibut|haddock|snapper|bass|herrings?|pollock|sole|flounder|grouper|mahi|perch|eel|caviar|roe|surimi|imitation crab)\b/;
+const CRUSTACEANS =
+  /\b(crustaceans?|shrimps?|prawns?|crabs?|lobsters?|langoustines?|scampi|crawfish|crayfish|krill)\b/;
+const MOLLUSCS =
+  /\b(mollus[ck]s?|scallops?|clams?|mussels?|oysters?|cockles|squid|calamari|octopus|cuttlefish|escargots?)\b/;
+const SHELLFISH = new RegExp(`\\b(shellfish|seafood)\\b|${CRUSTACEANS.source}|${MOLLUSCS.source}`);
+const CHEESE =
+  /\b(cheese\w*|parmesan|mozzarella|feta|ricotta|paneer|cheddar|brie|halloumi|gouda|provolone|gruy[eè]re|camembert|mascarpone|pecorino|manchego|burrata|havarti|emmental|queso)\b/;
+// "cream cheese" and the like come before "cream", so "no cream cheese" is read as one food.
+const DAIRY = new RegExp(
+  `\\b(dairy|lactose|(?:ice |sour |whipped )?cream(?: cheese)?|cr[eè]me|milk|buttermilk|milkshakes?|butter|yogh?urts?|whey|casein|ghee|kefir|custard|gelato|eggnog|lattes?|cappuccinos?)\\b|${CHEESE.source}`,
+);
+const EGG = /\b(eggs?|egg whites?|mayo|mayonnaise|meringues?|aioli|eggnog)\b/;
+const WHEAT =
+  "wheat\\w*|spelt|farro|bulgur|couscous|seitan|semolina|durum|flours?|(?:flat|short|ginger)?breads?|breadcrumbs?|sourdough|buns?|ciabatta|focaccia|baguettes?|toast|panko|pastas?|spaghetti|penne|macaroni|lasagn[ae]|noodles?|ramen|udon|orzo|tortillas?|pitas?|bagels?|croissants?|muffins?|crackers?|soy sauce|wraps?|naan|brioche|pastry|pastries|pancakes?|waffles?";
+
+/**
+ * Matches "<name>-free" and up to three words it describes, as in "gluten-free hamburger bun".
+ * It stops at "with", "and" and the like, so what comes next is still checked.
+ */
+const freeOf = (names: string) =>
+  `\\b(?:${names})[- ]free\\b(?:[- ](?!(?:with|and|or|but|on|in|over|plus|topped|served|has|contains)\\b)[\\w-]+){0,3}`;
+
+const PLANT_BASES = "oat|almond|soy|coconut|cashew|rice|hemp|pea|plant|non[- ]dairy";
+// Almond milk chocolate is milk chocolate with almonds, so it isn't taken for a plant milk. The
+// extra nuts here count only as milks: pistachio ice cream is made with dairy.
+const PLANT_MILK = `\\b(?:${PLANT_BASES}|hazelnut|macadamia|walnut|pistachio|flax|nut)[- ]milk\\b(?! chocolate)`;
+/** Plant versions of dairy foods, and foods whose names only sound like dairy. */
+const DAIRY_SWAPS = [
+  // Any dairy word after "vegan"; "coconut cheesecake" is still cheesecake.
+  `\\b(?:vegan|plant[- ]based) (?:${DAIRY.source})(?: (?:${DAIRY.source}))*`,
+  `${PLANT_MILK}(?: (?:lattes?|cappuccinos?|yogh?urt)\\b)?`,
+  `\\b(?:${PLANT_BASES})[- ](?:buttermilk|cream cheese|(?:sour |ice |whipped )?cream|cheese|butter|yogh?urt)\\b`,
+  "\\b(?:oat|soy) (?:lattes?|cappuccinos?)\\b",
+  `\\b(?:lattes?|cappuccinos?)\\b(?=.*${PLANT_MILK})`,
+  "\\b(?:peanut|almond|cashew|hazelnut|pistachio|macadamia|nut|sunflower|seed|apple|cocoa|shea|pumpkin seed) butter\\b",
+  "\\bbutter (?:beans?|lettuce|squash)\\b|\\bcream of (?:tartar|coconut)\\b|\\bcream soda\\b|\\bmilk thistle\\b",
+].join("|");
+/** For avoiding dairy, where lactose-free milk is fine. */
+const DAIRY_ALLOW = new RegExp(`${freeOf("dairy|milk|lactose")}|${DAIRY_SWAPS}`, "g");
+/** For a milk allergy: lactose-free milk still has milk protein. */
+const MILK_ALLERGY_ALLOW = new RegExp(`${freeOf("dairy|milk")}|${DAIRY_SWAPS}`, "g");
+const GLUTEN_SWAPS =
+  "\\b(?:gf|rice|almond|coconut|corn|chickpea|lentil|buckwheat|tapioca|cassava|oat|potato|soba \\(100% buckwheat\\)) (?:flour|pasta|noodles?|tortillas?|bread|wraps?|crackers?|breadcrumbs|panko)\\b|\\b(?:gf|lettuce) (?:buns?|wraps?)\\b|\\btamari\\b|\\b(?:ginger|root) (?:beer|ale)\\b";
 const PLANT_ALLOW =
   /\b(vegan|plant[- ]based|meatless|vegetarian|beyond|impossible|veggie|mushroom|jackfruit|cauliflower|tofu)[- ]\w+|\b(vegetable|veggie|mushroom) (broth|stock)\b/g;
-const DAIRY_ALLOW =
-  /\b(dairy[- ]free|vegan|plant[- ]based|lactose[- ]free|oat|almond|soy|coconut|cashew|rice|hemp|pea) (milk|cheese|butter|cream|yogh?urt|ice cream)\b|\b(peanut|almond|cashew|nut|sunflower|seed|apple|cocoa|shea|pumpkin seed) butter\b|\bbutter (beans?|lettuce|squash)\b|\bcoconut cream\b|\bcream of tartar\b/g;
 
 const CONSTRAINT_RULES: Record<Constraint, Rule> = {
   gluten_free: {
     label: "gluten",
-    allow:
-      /\b(gluten[- ]free|gf|rice|almond|coconut|corn|chickpea|lentil|buckwheat|tapioca|cassava|oat|potato|soba \(100% buckwheat\)) (flour|pasta|noodles|tortillas?|bread|wraps?|crackers|breadcrumbs|panko)\b|\bcorn tortillas?\b|\btamari\b|\bgluten[- ]free [\w-]+/g,
-    forbid:
-      /\b(wheat|barley|rye|spelt|farro|bulgur|couscous|seitan|semolina|durum|flour|bread|breadcrumbs|panko|pasta|spaghetti|penne|macaroni|lasagna|noodles|ramen|udon|orzo|tortillas?|pita|bagels?|croissants?|muffins?|crackers|beer|malt|soy sauce|wraps?|naan|brioche|pastry|pancakes?|waffles?)\b/,
+    allow: new RegExp(`${freeOf("gluten")}|${GLUTEN_SWAPS}`, "g"),
+    forbid: new RegExp(`\\b(gluten|barley|rye|malt|beers?|lagers?|ales?|stouts?|${WHEAT})\\b`),
   },
   dairy_free: { label: "dairy", allow: DAIRY_ALLOW, forbid: DAIRY },
   nut_free: {
     label: "tree nuts",
-    allow: /\b(nut[- ]free|coconut|nutmeg|butternut|water chestnuts?|nutritional yeast)\b/g,
+    allow: new RegExp(`${freeOf("nut")}|\\bwater chestnuts?\\b|\\bchestnut mushrooms?\\b`, "g"),
     forbid:
-      /\b(almonds?|walnuts?|cashews?|pecans?|pistachios?|hazelnuts?|macadamias?|brazil nuts?|pine nuts?|nuts|nut butter|pesto|marzipan|praline|nutella)\b/,
+      /\b(almonds?|walnuts?|cashews?|pecans?|pistachios?|hazelnuts?|macadamias?|chestnuts?|nuts?|pesto|marzipan|praline|nutella)\b/,
   },
   peanut_free: {
     label: "peanuts",
-    allow: /\bpeanut[- ]free\b/g,
-    forbid: /\b(peanuts?|peanut butter|satay|groundnuts?)\b/,
+    allow: new RegExp(freeOf("peanut"), "g"),
+    forbid: /\b(peanuts?|satay|groundnuts?|ground nuts?|monkey nuts?)\b/,
   },
   egg_free: {
     label: "egg",
-    allow: /\b(egg[- ]free|vegan (mayo|mayonnaise|aioli)|flax eggs?|chia eggs?)\b/g,
+    allow: new RegExp(
+      `${freeOf("egg")}|\\b(?:vegan|plant[- ]based|flax|chia) (?:mayo|mayonnaise|aioli|eggs?)\\b`,
+      "g",
+    ),
     forbid: EGG,
   },
   soy_free: {
     label: "soy",
-    allow: /\bsoy[- ]free\b|\bcoconut aminos\b/g,
-    forbid: /\b(soy|soya|tofu|tempeh|edamame|miso|tamari|soy sauce|soybeans?|soy milk)\b/,
+    allow: new RegExp(freeOf("soy"), "g"),
+    forbid: /\b(soy|soya|tofu|tempeh|edamame|miso|tamari|natto|soybeans?|soymilk)\b/,
   },
-  shellfish_free: { label: "shellfish", forbid: SHELLFISH },
-  fish_free: { label: "fish", forbid: FISH },
+  shellfish_free: {
+    label: "shellfish",
+    allow: new RegExp(`${freeOf("shellfish")}|\\boyster (?:mushrooms?|crackers?)\\b`, "g"),
+    forbid: SHELLFISH,
+  },
+  fish_free: { label: "fish", allow: new RegExp(freeOf("fish"), "g"), forbid: FISH },
   pork_free: {
     label: "pork",
     allow: /\b(turkey|chicken|beef|veggie|vegan|plant[- ]based) (bacon|ham|sausages?|pepperoni)\b/g,
@@ -267,7 +308,8 @@ const CONSTRAINT_RULES: Record<Constraint, Rule> = {
   },
   halal: {
     label: "not halal",
-    allow: /\b(turkey|chicken|beef|veggie|vegan) (bacon|ham|sausages?)\b|\bhalal [\w ]+/g,
+    allow:
+      /\b(turkey|chicken|beef|veggie|vegan) (bacon|ham|sausages?)\b|\bhalal [\w ]+|\b(ginger|root) beer\b/g,
     forbid:
       /\b(pork|bacon|ham|prosciutto|pancetta|salami|pepperoni|lard|gelatin|wine|beer|rum|bourbon|sake|mirin)\b/,
   },
@@ -310,25 +352,90 @@ const STYLE_RULES: Partial<Record<DietStyle, Rule[]>> = {
 };
 
 /** Splits a free-text list like "shellfish, kiwi; sesame" into terms. */
-export function terms(text: string): string[] {
+export function terms(text: string, separator = /[,;\n]+/): string[] {
   return text
-    .split(/[,;\n]+/)
+    .split(separator)
     .map((t) => t.trim().toLowerCase())
     .filter((t) => t.length >= 2);
 }
 
+const ALLERGY_SEPARATOR = /[,;\n&/]+|\band\b/i;
+
+type Matcher = Omit<Rule, "label">;
+
+/**
+ * Allergy words that stand for a group of foods. `names` is looked for anywhere in what the
+ * person wrote, after `allow` is taken out, so "severe peanut allergy" is read as peanuts and
+ * "coconut milk" isn't read as milk.
+ */
+const ALLERGY_GROUPS: (Matcher & { names: RegExp })[] = [
+  { ...CONSTRAINT_RULES.peanut_free, names: /\b(peanuts?|(ground|monkey)[- ]?nuts?)\b/ },
+  // "Nuts" on its own may mean peanuts too, so it covers both.
+  {
+    ...CONSTRAINT_RULES.peanut_free,
+    names: /(?<!\b(tree|pine|brazil|ground|monkey)[- ])\bnuts?\b/,
+  },
+  { ...CONSTRAINT_RULES.nut_free, names: /(?<!\b(pine|brazil|ground|monkey)[- ])\b(tree)?nuts?\b/ },
+  { ...CONSTRAINT_RULES.egg_free, names: /\beggs?\b/ },
+  { ...CONSTRAINT_RULES.soy_free, names: /\b(soy|soya|soybeans?)\b/ },
+  { ...CONSTRAINT_RULES.shellfish_free, names: /\b(shell[- ]?fish|seafood)\b/ },
+  { ...CONSTRAINT_RULES.shellfish_free, forbid: CRUSTACEANS, names: /\bcrustaceans?\b/ },
+  { ...CONSTRAINT_RULES.shellfish_free, forbid: MOLLUSCS, names: /\bmollus[ck]s?\b/ },
+  { ...CONSTRAINT_RULES.fish_free, names: /(?<!\bshell[- ])\bfish\b|\bseafood\b/ },
+  { ...CONSTRAINT_RULES.pork_free, names: /\bpork\b/ },
+  { ...CONSTRAINT_RULES.gluten_free, names: /\b(gluten|coeliac|celiac)\b/ },
+  {
+    names: /\bwheat\b/,
+    allow: new RegExp(`${freeOf("gluten|wheat")}|${GLUTEN_SWAPS}`, "g"),
+    forbid: new RegExp(`\\b(${WHEAT})\\b`),
+  },
+  { names: /\b(dairy|milk|whey|casein)\b/, allow: MILK_ALLERGY_ALLOW, forbid: DAIRY },
+  { names: /\blactose\b/, allow: DAIRY_ALLOW, forbid: DAIRY },
+  { names: /\bcheeses?\b/, allow: MILK_ALLERGY_ALLOW, forbid: CHEESE },
+  {
+    names: /\b(sesame|tahini)\b/,
+    allow: new RegExp(freeOf("sesame"), "g"),
+    forbid: /\b(sesame|tahini|hummus|halva)\b/,
+  },
+];
+
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** A pattern for a food in the singular or plural, whichever way it was written. */
+function eitherNumber(food: string): string {
+  const one = food
+    .replace(/ies$/, "y")
+    .replace(/(ch|sh|x|o)es$/, "$1")
+    .replace(/([^su])s$/, "$1");
+  return /[^aeiou]y$/.test(one)
+    ? `${escape(one.slice(0, -1))}(?:y|ies?)`
+    : `${escape(one)}(?:e?s)?`;
+}
+
+/** What an allergy, as the person wrote it, forbids: its food groups, else the food itself. */
+function allergyMatchers(written: string): Matcher[] {
+  const allergy = written.replace(/[- ]free\b/g, "");
+  const groups = ALLERGY_GROUPS.filter((group) =>
+    group.names.test(group.allow ? allergy.replace(group.allow, " ") : allergy),
+  );
+  if (groups.length) return groups.map(({ allow, forbid }) => ({ allow, forbid }));
+  const food = eitherNumber(allergy);
+  return [
+    {
+      allow: new RegExp(freeOf(food), "g"),
+      // As written it also matches the start of a word, so "corn" finds cornstarch.
+      forbid: new RegExp(`\\b(?:${escape(allergy)}|${food}\\b)`),
+    },
+  ];
+}
 
 /** Rules for the user's constraints, diet style, allergies and dislikes. */
 export function dietRules(profile: Profile): Rule[] {
   const rules: Rule[] = profile.constraints.map((c) => CONSTRAINT_RULES[c]);
   rules.push(...(STYLE_RULES[profile.dietStyle] ?? []));
-  for (const allergy of terms(profile.allergies)) {
-    rules.push({
-      label: `allergy: ${allergy}`,
-      allow: new RegExp(`\\b${escape(allergy)}[- ]free\\b`, "g"),
-      forbid: new RegExp(`\\b${escape(allergy)}`),
-    });
+  for (const allergy of terms(profile.allergies, ALLERGY_SEPARATOR)) {
+    const label = `allergy: ${allergy}`;
+    rules.push(...allergyMatchers(allergy).map((matcher) => ({ label, ...matcher })));
   }
   for (const dislike of terms(profile.dislikes)) {
     rules.push({ label: `dislike: ${dislike}`, forbid: new RegExp(`\\b${escape(dislike)}`) });
@@ -336,21 +443,32 @@ export function dietRules(profile: Profile): Rule[] {
   return rules;
 }
 
+/** Text right before a food that says it's left out, as in "no milk" or "without added sugar". */
+const LEFT_OUT = /\b(no|without|zero)[- ](added[- ])?$/;
+
+/** The labels of the rules a food, dish or drink breaks, without repeats. */
+export function brokenRules(rules: Rule[], food: string): string[] {
+  const text = food.toLowerCase();
+  const broken = rules.filter((rule) => {
+    const cleaned = rule.allow ? text.replace(rule.allow, " ") : text;
+    return [...cleaned.matchAll(new RegExp(rule.forbid, "g"))].some(
+      (match) => !LEFT_OUT.test(cleaned.slice(0, match.index)),
+    );
+  });
+  return [...new Set(broken.map((rule) => rule.label))];
+}
+
 /**
- * Checks each meal's title and ingredients against the user's rules. Returns one line per
+ * Checks each meal's title, ingredients and drink against the user's rules. Returns one line per
  * problem, such as "Lunch: 'whole wheat wrap' (gluten)". Empty means nothing was found.
  */
 export function checkMeals(profile: Profile, meals: Meal[]): string[] {
   const rules = dietRules(profile);
   const problems: string[] = [];
   for (const meal of meals) {
-    for (const item of [meal.title, ...meal.ingredients]) {
-      const text = item.toLowerCase();
-      const hits = rules.filter((rule) => {
-        const cleaned = rule.allow ? text.replace(rule.allow, " ") : text;
-        return rule.forbid.test(cleaned);
-      });
-      const labels = [...new Set(hits.map((rule) => rule.label))];
+    // Estimates of meals already eaten come without a drink.
+    for (const item of [meal.title, ...meal.ingredients, meal.drink || ""]) {
+      const labels = brokenRules(rules, item);
       if (labels.length) problems.push(`${meal.slot}: '${item}' (${labels.join(", ")})`);
     }
   }
