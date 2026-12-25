@@ -115,6 +115,40 @@ function fill(el, ...children) {
   el.replaceChildren(...h("div", {}, ...children).childNodes);
 }
 
+/**
+ * Redraws part of the page while someone may be using it. When the control they are on is drawn
+ * again, the new one gets the focus, and a field its cursor. If it's gone, nothing gets the focus.
+ */
+function keepFocus(render) {
+  const el = document.activeElement;
+  if (!el) {
+    render();
+    return;
+  }
+  const field = ["INPUT", "SELECT", "TEXTAREA"].includes(el.tagName);
+  const same = (other) =>
+    ["name", "aria-label"].every((key) => other.getAttribute(key) === el.getAttribute(key)) &&
+    (field || other.textContent === el.textContent);
+  const alike = () => [...document.querySelectorAll(el.tagName)].filter(same);
+  const before = alike();
+  const { selectionStart, selectionEnd } = el;
+  render();
+  if (el.isConnected) return;
+  const after = alike();
+  // With one more or one fewer like it, the same place could be another meal's button.
+  if (after.length !== before.length) return;
+  const next = after[before.indexOf(el)];
+  if (!next) return;
+  next.focus({ preventScroll: true });
+  if (typeof selectionStart === "number") next.setSelectionRange(selectionStart, selectionEnd);
+  else if (next.type === "number") {
+    // A number field doesn't say where its cursor was. Setting its value moves it to the end.
+    const { value } = next;
+    next.value = "";
+    next.value = value;
+  }
+}
+
 function readStorage(key) {
   try {
     return localStorage.getItem(key) ?? "";
@@ -396,7 +430,7 @@ function resetUserState() {
   fill($("#history"));
   shopping = null;
   generatingShopping = false;
-  fill($("#shopping-items"));
+  clearShoppingRows();
   fill($("#shopping-summary"));
   $("#shopping-status").textContent = "";
   $("#travel-form").reset();
@@ -1108,12 +1142,16 @@ async function checkDay() {
   if (epoch !== sessionEpoch || player) return;
   if (!next?.profile || next.today <= state.today) return;
   state = next;
-  if (!$("#dashboard-view").hidden) renderDashboard();
+  if (!$("#dashboard-view").hidden) keepFocus(renderDashboard);
 }
+
+/** The state the whole dashboard was last drawn from, as JSON. */
+let drawnState = "";
 
 function renderDashboard() {
   if (dayTurned()) startNewDay();
   shownDay = state.today;
+  drawnState = JSON.stringify(state);
   const p = state.profile;
   const date = new Date(`${dayDate()}T12:00:00`);
   const pretty = date.toLocaleDateString(undefined, {
@@ -1235,7 +1273,9 @@ function pollWhilePlanning() {
       polling = null;
     }
     state = next;
-    if (!$("#dashboard-view").hidden) renderDashboard();
+    // Most replies say nothing new, and drawing those would interrupt someone who is typing.
+    if ($("#dashboard-view").hidden || JSON.stringify(state) === drawnState) return;
+    keepFocus(renderDashboard);
   }, 5000);
 }
 
@@ -5049,7 +5089,7 @@ function renderShopping() {
   }
   if (!current) {
     fill($("#shopping-summary"));
-    fill($("#shopping-items"));
+    clearShoppingRows();
     return;
   }
   const lines = [];
@@ -5073,33 +5113,57 @@ function renderShopping() {
       ? h("div", { class: "banner warn" }, list(current.warnings, "plain"))
       : null,
   );
-  fill(
-    $("#shopping-items"),
-    current.items.map((item) => {
-      const box = h("input", { type: "checkbox", "aria-label": `Got ${item.name}` });
-      box.checked = item.checked;
-      box.addEventListener("change", () =>
-        toggleShoppingItem(current.startDate, item.key, box.checked, box),
-      );
-      return h(
-        "li",
-        { class: item.checked ? "done" : "" },
-        h(
-          "label",
-          {},
-          box,
-          h("span", { class: "amount" }, item.amount),
-          h("span", { class: "name" }, item.name),
-        ),
-        item.places?.length
-          ? h("span", { class: "small muted" }, `For ${placesInWords(item.places)}`)
-          : null,
-        item.flags.length
-          ? h("span", { class: "small error" }, `May conflict: ${item.flags.join(", ")}`)
-          : null,
-      );
-    }),
+  renderShoppingRows(current);
+}
+
+/**
+ * The rows on the page, and the list they were made for. A tick only updates them, so the keyboard
+ * and a screen reader stay on the item.
+ */
+let shoppingRows = { list: "", rows: [] };
+
+function clearShoppingRows() {
+  shoppingRows = { list: "", rows: [] };
+  fill($("#shopping-items"));
+}
+
+function renderShoppingRows({ startDate, items }) {
+  const list = JSON.stringify([startDate, items.map((item) => ({ ...item, checked: null }))]);
+  if (list !== shoppingRows.list) {
+    shoppingRows = { list, rows: items.map((item) => shoppingRow(startDate, item)) };
+    fill(
+      $("#shopping-items"),
+      shoppingRows.rows.map(({ row }) => row),
+    );
+  }
+  items.forEach(({ checked }, i) => {
+    const { row, box } = shoppingRows.rows[i];
+    box.checked = checked;
+    row.className = checked ? "done" : "";
+  });
+}
+
+function shoppingRow(startDate, item) {
+  const box = h("input", { type: "checkbox", "aria-label": `Got ${item.name}` });
+  box.addEventListener("change", () => toggleShoppingItem(startDate, item.key, box.checked, box));
+  const row = h(
+    "li",
+    {},
+    h(
+      "label",
+      {},
+      box,
+      h("span", { class: "amount" }, item.amount),
+      h("span", { class: "name" }, item.name),
+    ),
+    item.places?.length
+      ? h("span", { class: "small muted" }, `For ${placesInWords(item.places)}`)
+      : null,
+    item.flags.length
+      ? h("span", { class: "small error" }, `May conflict: ${item.flags.join(", ")}`)
+      : null,
   );
+  return { row, box };
 }
 
 async function loadShopping() {
