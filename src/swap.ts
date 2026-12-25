@@ -11,6 +11,7 @@ import {
   strings,
   type Check,
   type Progress,
+  progressOf,
 } from "./agents.ts";
 import { dayIntake } from "./intake.ts";
 import { checkMeals, mealGuidance, mealLimits, minutesOfDay } from "./nutrition.ts";
@@ -522,7 +523,7 @@ export async function proposePantryMeal(
     pantryPrompt(day),
     { instructions: PANTRY_INSTRUCTIONS, task: "diet-pantry" },
     (raw) => checkPantryMeal(raw, day),
-    (m) => progress(`pantry meal: ${m}`),
+    progressOf("pantry meal", progress),
   );
   const proposal: PantryMealProposal = {
     id: randomUUID(),
