@@ -18,7 +18,7 @@ const scratch = mkdtempSync(path.join(os.tmpdir(), "fdc-acceptance-run-"));
 try {
   const temp = path.join(scratch, "tmp");
   mkdirSync(temp);
-  const env = cliEnv(path.join(scratch, "data"), { TMPDIR: temp, TEMP: temp, TMP: temp });
+  const env = cliEnv(path.join(scratch, "data"), { TMPDIR: temp, TEMP: temp, TMP: temp, PATH: process.env.PATH ?? "" });
   // One file at a time: each starts real servers and gives them 15 seconds to answer.
   const child = spawn(process.execPath, ["--test", "--test-concurrency=1", ...files], {
     cwd: ROOT,

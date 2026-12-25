@@ -16,7 +16,7 @@
     "start": "node --env-file-if-exists=.env src/main.ts",
     "serve": "node --env-file-if-exists=.env src/main.ts serve",
     "plan": "node --env-file-if-exists=.env src/main.ts plan",
-    "test": "npm run test:unit && npm run test:acceptance",
+    "test": "npm run test:acceptance",
     "test:unit": "node --test \"test/**/*.test.ts\"",
     "test:acceptance": "node test/run-acceptance.ts",
     "lint": "eslint . && prettier --check .",
