@@ -243,8 +243,24 @@ async function main(argv: string[]): Promise<number> {
         const settings = accessSettings(process.env);
         const access = settings ? new AccessVerifier(settings) : undefined;
         const profiles = access && profileSettings ? new AiProfiles(profileSettings) : undefined;
-        const asker = (user: PublicUser) => askerFor({ app, asker: app, access, profiles }, user);
+        const askerOf = (user: PublicUser) => askerFor({ app, asker: app, access, profiles }, user);
         const targets: { label?: string; store: Store; profile: Profile; asker: Asker }[] = [];
+        // One person's failure is reported and never stops the plans of the rest.
+        let failures = 0;
+        const reportFailure = (label: string | undefined, error: unknown) => {
+          console.error((label ? `${label}: ` : "") + describe(error));
+          failures++;
+        };
+        /** Adds the person to the targets if they have a profile. Opening their data can fail. */
+        const addTarget = (label: string | undefined, asker: Asker, open: () => Store | null) => {
+          try {
+            const store = open();
+            const profile = store?.profile;
+            if (store && profile) targets.push({ label, store, profile, asker });
+          } catch (error) {
+            reportFailure(label, error);
+          }
+        };
         if (values.user) {
           const user = auth.findUser(values.user);
           if (!user) {
@@ -258,60 +274,46 @@ async function main(argv: string[]): Promise<number> {
             );
             return 1;
           }
-          targets.push({ store: userStore, profile: userStore.profile, asker: asker(user) });
+          targets.push({ store: userStore, profile: userStore.profile, asker: askerOf(user) });
         } else {
           const users = auth.listUsers();
           for (const user of users) {
             if (access && !access.allows(user.username)) continue;
-            const userStore = auth.storeFor(user.id);
-            if (userStore.profile) {
-              targets.push({
-                label: user.username,
-                store: userStore,
-                profile: userStore.profile,
-                asker: asker(user),
-              });
-            }
+            addTarget(user.username, askerOf(user), () => auth.storeFor(user.id));
           }
           // Nobody signs in to the single-user data behind Access, so nobody was given AI for it.
-          const legacyStore = access ? null : auth.legacyStore();
-          if (legacyStore?.profile) {
-            targets.push({
-              label: users.length ? "legacy" : undefined,
-              store: legacyStore,
-              profile: legacyStore.profile,
-              asker: app,
-            });
+          if (!access) {
+            addTarget(users.length ? "legacy" : undefined, app, () => auth.legacyStore());
           }
         }
-        if (!targets.length) {
+        if (!targets.length && !failures) {
           console.error("No profile yet. Run `npm start` and fill in the profile page first.");
           return 1;
         }
-        let failed = false;
-        for (const [index, target] of targets.entries()) {
-          let result: Awaited<ReturnType<typeof buildOrLoadPlan>>;
+        const several = targets.length + failures > 1;
+        let printed = 0;
+        for (const { label, store, profile, asker } of targets) {
+          let text: string;
           try {
-            result = await buildOrLoadPlan(target.asker, target.store, target.profile, values);
+            const result = await buildOrLoadPlan(asker, store, profile, values);
+            if ("error" in result) {
+              // The date is wrong for everyone.
+              console.error(result.error);
+              return 1;
+            }
+            text = formatPlan(result.plan);
           } catch (error) {
-            // One person's missing AI doesn't stop the plans of the rest.
-            if (!access) throw error;
-            const who = target.label ? `${target.label}: ` : "";
-            console.error(who + describe(error));
-            failed = true;
+            reportFailure(label, error);
             continue;
           }
-          if ("error" in result) {
-            console.error(result.error);
-            return 1;
+          if (several && label) {
+            if (printed > 0) console.log("\n---\n");
+            console.log(`User: ${label}`);
           }
-          if (targets.length > 1 && target.label) {
-            if (index > 0) console.log("\n---\n");
-            console.log(`User: ${target.label}`);
-          }
-          console.log(formatPlan(result.plan));
+          console.log(text);
+          printed++;
         }
-        return failed ? 1 : 0;
+        return failures ? 1 : 0;
       }
       case "status":
         printStatus(await app.status());

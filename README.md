@@ -52,6 +52,8 @@ npm run plan -- --user sam      # one account
 npm run plan -- --today --force # rebuild today's plan
 ```
 
+With several accounts, one that fails is named in the error and the rest still get their plans. The command then exits with code 1.
+
 ```text
 # 2026-11-27: Upper Body – Controlled Strength + Aerobic Finish
 Split: Upper / Lower (4 training days: upper/lower trains each muscle twice a week with room to recover.)
