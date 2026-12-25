@@ -4,7 +4,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { ValidationError } from "./profile.ts";
 import { SignInLimiter } from "./sign-in-limits.ts";
-import { loadCoachData, readJsonFile, Store, writeJsonAtomic } from "./store.ts";
+import { loadCoachData, readJsonFile, Store, updateJsonFile } from "./store.ts";
 import type { PublicUser, UserAccount } from "./types.ts";
 
 interface SessionRecord {
@@ -154,9 +154,13 @@ export class AuthStore {
   }
 
   private update<T>(change: (data: AuthData) => T): T {
-    const data = this.load();
-    const result = change(data);
-    if (this.file) writeJsonAtomic(this.file, data);
+    if (!this.file) return change(this.memory);
+    let result!: T;
+    updateJsonFile(this.file, () => {
+      const data = this.load();
+      result = change(data);
+      return data;
+    });
     return result;
   }
 
@@ -213,7 +217,7 @@ export class AuthStore {
           Object.keys(legacy.checkIns).length > 0 ||
           legacy.diningRecords.length > 0
         ) {
-          writeJsonAtomic(path.join(this.dataDir, "users", id, "coach.json"), legacy);
+          updateJsonFile(path.join(this.dataDir, "users", id, "coach.json"), () => legacy);
         }
         removeLegacy = true;
       }
@@ -276,6 +280,8 @@ export class AuthStore {
     const existing = this.findUser(email);
     if (existing) return existing;
     return this.update((data) => {
+      const added = accountNamed(data, email);
+      if (added) return toPublicUser(added);
       const account: UserAccount = {
         id: randomUUID(),
         username: email,

@@ -261,7 +261,7 @@ A changed meal says it's yours, the day's totals, budget and time are counted ag
 
 ### Your data
 
-Everything lives in `data/` (gitignored), or in the folder `APP_DATA_DIR` names: accounts in `auth.json`, and each account's profile, medical notes, plans, check-ins, shopping lists, trips and meals out in `users/<id>/coach.json`. No account can read another's. Nothing leaves your machine except the prompts sent to your own model accounts, or to a person's own when they [bring their AI](#ai-profiles). The server answers only on 127.0.0.1 unless you set `HOST` (LAN or Docker), and every API request needs a signed-in session, or a verified Cloudflare Access token, either way. The history window (2–6 weeks, 3 by default) sets how far back the agents look.
+Everything lives in `data/` (gitignored), or in the folder `APP_DATA_DIR` names: accounts in `auth.json`, and each account's profile, medical notes, plans, check-ins, shopping lists, trips and meals out in `users/<id>/coach.json`. No account can read another's. The server and `npm run plan` can save at the same time: each takes a short turn, marked by a `coach.json.lock` folder that is gone right after. If one crashes in the middle of a save, the next save clears what it left within a few seconds. Nothing leaves your machine except the prompts sent to your own model accounts, or to a person's own when they [bring their AI](#ai-profiles). The server answers only on 127.0.0.1 unless you set `HOST` (LAN or Docker), and every API request needs a signed-in session, or a verified Cloudflare Access token, either way. The history window (2–6 weeks, 3 by default) sets how far back the agents look.
 
 ## How a plan is built
 
