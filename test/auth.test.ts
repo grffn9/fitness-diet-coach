@@ -1,20 +1,18 @@
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net, { type AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
-import { promisify } from "node:util";
 import { ROOT } from "../src/app.ts";
 import { AuthError, AuthStore } from "../src/auth.ts";
 import { ValidationError } from "../src/profile.ts";
 import { createServer, isAllowedRequest, startScheduler } from "../src/server.ts";
 import { Store } from "../src/store.ts";
+import { runCli, startCliServer } from "./cli-harness.ts";
 import { meals, profile, scriptedAsker, WORKOUT } from "./helpers.ts";
 
-const execFileAsync = promisify(execFile);
 const tempRoot = mkdtempSync(path.join(os.tmpdir(), "coach-auth-test-"));
 after(() => rmSync(tempRoot, { recursive: true, force: true }));
 
@@ -450,62 +448,29 @@ async function freePort(): Promise<number> {
 }
 
 test("CLI status, plan error without profile, and serve with HOST=0.0.0.0 work end-to-end", async () => {
-  const statusOut = await execFileAsync(
-    process.execPath,
-    [path.join(ROOT, "src", "main.ts"), "status"],
-    {
-      cwd: ROOT,
-    },
-  );
-  assert.ok(statusOut.stdout.trim().length > 0);
-
   const dir = mkdtempSync(path.join(tempRoot, "cli-serve-"));
+  const status = await runCli(["status"], dir);
+  assert.deepEqual(
+    status.stdout.split("\n").filter((line) => /^\S/.test(line)),
+    ["Test account [api]: not linked: Set TEST_MODEL_KEY"],
+    "status should list the test's account and none of this computer's",
+  );
+
+  await assert.rejects(runCli(["plan"], dir), /No profile yet/);
   await assert.rejects(
-    execFileAsync(process.execPath, [path.join(ROOT, "src", "main.ts"), "plan"], {
-      cwd: ROOT,
-      env: { ...process.env, APP_DATA_DIR: dir },
-    }),
-    /No profile yet/,
+    startCliServer(["--port", "none"], dir),
+    /exited \(1\) before it was ready[^]*--port must be a port number/,
   );
 
   const port = await freePort();
-  const proc = spawn(
-    process.execPath,
-    [path.join(ROOT, "src", "main.ts"), "serve", "--host", "0.0.0.0", "--port", String(port)],
-    {
-      cwd: ROOT,
-      env: { ...process.env, APP_DATA_DIR: dir },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
+  const server = await startCliServer(["--host", "0.0.0.0", "--port", String(port)], dir);
   try {
-    const deadline = Date.now() + 10_000;
-    let healthy = false;
-    while (Date.now() < deadline) {
-      if (proc.exitCode !== null) throw new Error(`serve exited early (${proc.exitCode})`);
-      try {
-        const res = await fetch(`http://127.0.0.1:${port}/health`);
-        if (res.status === 200) {
-          healthy = true;
-          break;
-        }
-      } catch {
-        // still starting
-      }
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    assert.ok(healthy, "server on 0.0.0.0 should respond on /health");
+    const health = await fetch(`http://127.0.0.1:${port}/health`);
+    assert.equal(health.status, 200, "server on 0.0.0.0 should respond on /health");
     const unauth = await fetch(`http://127.0.0.1:${port}/api/state`);
     assert.equal(unauth.status, 401);
   } finally {
-    proc.kill();
-    await new Promise<void>((resolve) => {
-      const t = setTimeout(resolve, 2000);
-      proc.once("exit", () => {
-        clearTimeout(t);
-        resolve();
-      });
-    });
+    await server.stop();
   }
 });
 
@@ -536,21 +501,10 @@ test("CLI plan --user targets the requested user's isolated store", async () => 
 
   auth.storeFor(bob.user.id).saveProfile(profile({ name: "Bob" }));
 
-  const out = await execFileAsync(
-    process.execPath,
-    [path.join(ROOT, "src", "main.ts"), "plan", "--user", "alice", "--date", "2026-12-01"],
-    { cwd: ROOT, env: { ...process.env, APP_DATA_DIR: dir } },
-  );
+  const out = await runCli(["plan", "--user", "alice", "--date", "2026-12-01"], dir);
   assert.match(out.stdout, /2026-12-01: Push day/);
 
-  await assert.rejects(
-    execFileAsync(
-      process.execPath,
-      [path.join(ROOT, "src", "main.ts"), "plan", "--user", "nobody"],
-      { cwd: ROOT, env: { ...process.env, APP_DATA_DIR: dir } },
-    ),
-    /Unknown user "nobody"/,
-  );
+  await assert.rejects(runCli(["plan", "--user", "nobody"], dir), /Unknown user "nobody"/);
 });
 
 test("existing single-user coach.json works in scheduler/CLI before signup and migrates to first account", async () => {
@@ -586,11 +540,7 @@ test("existing single-user coach.json works in scheduler/CLI before signup and m
   assert.ok(legacyStore.plan("2026-12-01"), "scheduler should build plan into legacy coach.json");
 
   // CLI `plan` without --user uses legacy coach.json before registration.
-  const preSignupCli = await execFileAsync(
-    process.execPath,
-    [path.join(ROOT, "src", "main.ts"), "plan", "--date", "2026-12-01"],
-    { cwd: ROOT, env: { ...process.env, APP_DATA_DIR: dir } },
-  );
+  const preSignupCli = await runCli(["plan", "--date", "2026-12-01"], dir);
   assert.match(preSignupCli.stdout, /2026-12-01: Push day/);
 
   // Start multi-user HTTP server and register first user -> migrates coach.json to Alice.
@@ -705,19 +655,10 @@ test("existing single-user coach.json works in scheduler/CLI before signup and m
     );
 
     try {
-      const postSignupCli = await execFileAsync(
-        process.execPath,
-        [path.join(ROOT, "src", "main.ts"), "plan", "--date", "2026-12-03"],
-        {
-          cwd: ROOT,
-          env: {
-            ...process.env,
-            APP_DATA_DIR: dir,
-            APP_CONFIG: configPath,
-            TEST_OPENAI_KEY: "fake-key",
-          },
-        },
-      );
+      const postSignupCli = await runCli(["plan", "--date", "2026-12-03"], dir, {
+        APP_CONFIG: configPath,
+        TEST_OPENAI_KEY: "fake-key",
+      });
       assert.match(postSignupCli.stdout, /2026-12-03: Push day/);
       assert.ok(
         auth.storeFor(aliceState.user.id).plan("2026-12-03"),
