@@ -1,7 +1,9 @@
-import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
 import { ValidationError } from "./profile.ts";
+import { SignInLimiter } from "./sign-in-limits.ts";
 import { loadCoachData, readJsonFile, Store, writeJsonAtomic } from "./store.ts";
 import type { PublicUser, UserAccount } from "./types.ts";
 
@@ -20,17 +22,23 @@ interface AuthData {
 
 const DEFAULT_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const USERNAME_RE = /^[a-zA-Z0-9._-]+$/;
-const DUMMY_SALT = "00000000000000000000000000000000";
+const KEY_BYTES = 64;
+/** Checked for an unknown username, so refusing one takes as long as a wrong password. */
+const DUMMY_HASH = `${"0".repeat(32)}:${"0".repeat(KEY_BYTES * 2)}`;
+/** Hashing shares Node's four worker threads with file reads, so it never takes them all. */
+const MAX_HASHES_AT_ONCE = 2;
 
 const emptyAuth = (): AuthData => ({ version: 1, users: {}, sessions: {} });
 
 export class AuthError extends Error {
   readonly status: number;
+  readonly retryAfterSeconds: number | undefined;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, retryAfterSeconds?: number) {
     super(message);
     this.name = "AuthError";
     this.status = status;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -43,18 +51,44 @@ function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
-function hashPassword(password: string): string {
-  const salt = randomBytes(16).toString("hex");
-  const derived = scryptSync(password, salt, 64).toString("hex");
-  return `${salt}:${derived}`;
+const scryptAsync = promisify<string, string, number, Buffer>(scrypt);
+let hashing = 0;
+const waitingToHash: (() => void)[] = [];
+
+async function deriveKey(password: string, salt: string): Promise<Buffer> {
+  if (hashing < MAX_HASHES_AT_ONCE) hashing++;
+  else await new Promise<void>((resolve) => waitingToHash.push(resolve));
+  try {
+    return await scryptAsync(password, salt, KEY_BYTES);
+  } finally {
+    // The next in line takes over this one's place, so the count stays the same.
+    const next = waitingToHash.shift();
+    if (next) next();
+    else hashing--;
+  }
 }
 
-function verifyPassword(password: string, stored: string): boolean {
+async function hashPassword(password: string): Promise<string> {
+  const salt = randomBytes(16).toString("hex");
+  const derived = await deriveKey(password, salt);
+  return `${salt}:${derived.toString("hex")}`;
+}
+
+async function verifyPassword(password: string, stored: string): Promise<boolean> {
   const [salt, hashHex] = stored.split(":");
   if (!salt || !hashHex) return false;
   const expected = Buffer.from(hashHex, "hex");
-  const actual = scryptSync(password, salt, 64);
+  const actual = await deriveKey(password, salt);
   return expected.length === actual.length && timingSafeEqual(expected, actual);
+}
+
+function accountNamed(data: AuthData, username: string): UserAccount | undefined {
+  const key = username.toLowerCase();
+  return Object.values(data.users).find((u) => u.username.toLowerCase() === key);
+}
+
+function refuseTaken(data: AuthData, username: string): void {
+  if (accountNamed(data, username)) throw new AuthError(409, "Username is already taken");
 }
 
 function toPublicUser(user: UserAccount): PublicUser {
@@ -91,6 +125,7 @@ export class AuthStore {
   private readonly file: string | null;
   private readonly now: () => number;
   private readonly sessionTtlMs: number;
+  private readonly signInLimiter: SignInLimiter;
   private memory: AuthData = emptyAuth();
   private readonly memoryStores = new Map<string, Store>();
 
@@ -99,6 +134,7 @@ export class AuthStore {
     this.file = dataDir === ":memory:" ? null : path.join(dataDir, "auth.json");
     this.now = options.now ?? Date.now;
     this.sessionTtlMs = options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
+    this.signInLimiter = new SignInLimiter({ now: this.now });
     if (this.file) this.load();
   }
 
@@ -153,19 +189,20 @@ export class AuthStore {
     return token;
   }
 
-  register(
+  async register(
     rawUsername: unknown,
     rawPassword: unknown,
     options: { previousToken?: string } = {},
-  ): { user: PublicUser; token: string } {
+  ): Promise<{ user: PublicUser; token: string }> {
     const { username, password } = parseCredentials(rawUsername, rawPassword, true);
-    const key = username.toLowerCase();
+    refuseTaken(this.load(), username);
+    const passwordHash = await hashPassword(password);
+    // Nothing below waits, so two sign-ups at once can't overwrite each other or share a name.
     const legacyFile = this.file ? path.join(this.dataDir, "coach.json") : null;
     let removeLegacy = false;
 
     const result = this.update((data) => {
-      const taken = Object.values(data.users).some((u) => u.username.toLowerCase() === key);
-      if (taken) throw new AuthError(409, "Username is already taken");
+      refuseTaken(data, username);
 
       const id = randomUUID();
       if (Object.keys(data.users).length === 0 && legacyFile && existsSync(legacyFile)) {
@@ -184,7 +221,7 @@ export class AuthStore {
       const account: UserAccount = {
         id,
         username,
-        passwordHash: hashPassword(password),
+        passwordHash,
         createdAt: new Date(this.now()).toISOString(),
       };
       data.users[id] = account;
@@ -198,22 +235,33 @@ export class AuthStore {
     return result;
   }
 
-  login(
+  /** Attempts without an `address` are limited together, as if they came from one place. */
+  async login(
     rawUsername: unknown,
     rawPassword: unknown,
-    options: { previousToken?: string } = {},
-  ): { user: PublicUser; token: string } {
+    options: { previousToken?: string; address?: string } = {},
+  ): Promise<{ user: PublicUser; token: string }> {
     const { username, password } = parseCredentials(rawUsername, rawPassword, false);
     const key = username.toLowerCase();
+    const address = options.address ?? "unknown";
+    const account = accountNamed(this.load(), username);
+
+    const waitMs = this.signInLimiter.start(address, key);
+    if (waitMs > 0) {
+      const minutes = Math.ceil(waitMs / 60_000);
+      throw new AuthError(
+        429,
+        `Too many failed sign-ins. Try again in ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`,
+        Math.ceil(waitMs / 1000),
+      );
+    }
+    const matches = await verifyPassword(password, account?.passwordHash ?? DUMMY_HASH);
+    if (!account?.passwordHash || !matches) {
+      throw new AuthError(401, "Invalid username or password");
+    }
+    this.signInLimiter.succeed(address, key);
+
     return this.update((data) => {
-      const account = Object.values(data.users).find((u) => u.username.toLowerCase() === key);
-      if (!account?.passwordHash) {
-        scryptSync(password, DUMMY_SALT, 64);
-        throw new AuthError(401, "Invalid username or password");
-      }
-      if (!verifyPassword(password, account.passwordHash)) {
-        throw new AuthError(401, "Invalid username or password");
-      }
       const token = this.createSession(data, account.id, options.previousToken);
       return { user: toPublicUser(account), token };
     });
@@ -266,9 +314,7 @@ export class AuthStore {
   }
 
   findUser(username: string): PublicUser | null {
-    const key = username.trim().toLowerCase();
-    if (!key) return null;
-    const account = Object.values(this.load().users).find((u) => u.username.toLowerCase() === key);
+    const account = accountNamed(this.load(), username.trim());
     return account ? toPublicUser(account) : null;
   }
 
