@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { promisify } from "node:util";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import type { CryptoKey } from "jose";
 import { ACCESS_HEADER, accessSettings, AccessVerifier } from "../src/access.ts";
@@ -14,6 +12,7 @@ import { AuthStore } from "../src/auth.ts";
 import { createServer, startScheduler } from "../src/server.ts";
 import { Store } from "../src/store.ts";
 import { isoDate } from "../src/training.ts";
+import { runCli } from "./cli-harness.ts";
 import { meals, profile, scriptedAsker, WORKOUT } from "./helpers.ts";
 
 const ISSUER = "https://example-team.cloudflareaccess.com";
@@ -119,13 +118,13 @@ test("production without Access settings, or with only some, is an error naming 
 });
 
 test("the server exits instead of starting when it should be behind Access and isn't set up", async () => {
-  const blank = { CF_ACCESS_TEAM_DOMAIN: "", CF_ACCESS_AUD: "", ALLOWED_EMAILS: "", APP_ENV: "" };
-  for (const settings of [{ APP_ENV: "production" }, { CF_ACCESS_AUD: AUDIENCE }]) {
+  const halfSetUp: Record<string, string>[] = [
+    { APP_ENV: "production" },
+    { CF_ACCESS_AUD: AUDIENCE },
+  ];
+  for (const settings of halfSetUp) {
     await assert.rejects(
-      promisify(execFile)(process.execPath, [path.join(ROOT, "src", "main.ts"), "serve"], {
-        env: { ...process.env, ...blank, ...settings, APP_DATA_DIR: tempRoot, PORT: "1" },
-        timeout: 20_000,
-      }),
+      runCli(["serve"], tempRoot, { ...settings, PORT: "1" }),
       (error: { code?: number; stderr?: string }) =>
         error.code === 1 && /sign-in is missing .*ALLOWED_EMAILS/.test(error.stderr ?? ""),
     );
