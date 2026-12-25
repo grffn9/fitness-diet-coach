@@ -55,6 +55,18 @@ test("targets follow the goal and the day", () => {
   assert.ok(train.carbsG > 0 && train.fatG > 0);
 });
 
+test("keto training-day reason does not say carbs", () => {
+  const ketoProfile = profile({ goal: "lose_fat", activityLevel: "moderate", dietStyle: "keto" });
+  const keto = dailyTargets(ketoProfile, [], { trainingDay: true });
+  const omnivore = dailyTargets(profile({ goal: "lose_fat", activityLevel: "moderate" }), [], {
+    trainingDay: true,
+  });
+  const ketoLine = keto.why.find((line) => line.startsWith("Training day:"));
+  assert.ok(ketoLine);
+  assert.doesNotMatch(ketoLine, /mostly carbs/i);
+  assert.ok(omnivore.why.includes("Training day: +100 kcal, mostly carbs."));
+});
+
 test("a stalled cut drops 150 kcal, a fast one adds 150", () => {
   const p = profile({ goal: "lose_fat", activityLevel: "moderate" });
   const flat: CheckIn[] = [
