@@ -88,6 +88,8 @@ docker compose up -d --build
 
 The container runs `src/main.ts` directly on Node 24+ as an unprivileged user, binds `0.0.0.0` behind session auth, and sets `APP_DATA_DIR=/data` backed by the `coach_data` volume so registered users, profiles, plans, check-ins and `usage.db` persist across restarts. Check container health with `docker compose ps` (uses `GET /health`).
 
+Compose passes on every setting in `.env.example` except `HOST` and `APP_DATA_DIR`, which it sets itself. After changing `.env`, run `docker compose up -d` again to apply it.
+
 If one account's `users/<id>/coach.json` can't be read, only that account stops working: everyone else keeps their pages and nightly plans, and the log names the file, at most once an hour. Once the file is fixed the account works again without a restart. The server won't start without a readable `auth.json`, since nobody could sign in.
 
 Or build and run with `docker` directly:
@@ -259,7 +261,7 @@ A changed meal says it's yours, the day's totals, budget and time are counted ag
 
 ### Your data
 
-Everything lives in `data/` (gitignored), or in the folder `APP_DATA_DIR` names: accounts in `auth.json`, and each account's profile, medical notes, plans, check-ins, shopping lists, trips and meals out in `users/<id>/coach.json`. No account can read another's. Nothing leaves your machine except the prompts sent to your own model accounts, or to a person's own when they [bring their AI](#ai-profiles). The server answers only on 127.0.0.1 unless you set `HOST` (LAN or Docker), and every API request needs a signed-in session, or a verified Cloudflare Access token, either way. The history window (2–6 weeks, 3 by default) sets how far back the agents look.
+Everything lives in `data/` (gitignored), or in the folder `APP_DATA_DIR` names: accounts in `auth.json`, and each account's profile, medical notes, plans, check-ins, shopping lists, trips and meals out in `users/<id>/coach.json`. No account can read another's. The server and `npm run plan` can save at the same time: each takes a short turn, marked by a `coach.json.lock` folder that is gone right after. If one crashes in the middle of a save, the next save clears what it left within a few seconds. Nothing leaves your machine except the prompts sent to your own model accounts, or to a person's own when they [bring their AI](#ai-profiles). The server answers only on 127.0.0.1 unless you set `HOST` (LAN or Docker), and every API request needs a signed-in session, or a verified Cloudflare Access token, either way. The history window (2–6 weeks, 3 by default) sets how far back the agents look.
 
 ## How a plan is built
 
