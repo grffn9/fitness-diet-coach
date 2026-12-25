@@ -118,6 +118,13 @@ test("the model's estimate is read, its totals filled from the items, and rule b
   assert.ok(flagged.value.warnings.some((w) => /peanut/.test(w)));
   assert.ok(flagged.value.warnings.some((w) => /gluten/.test(w)));
 
+  // A food-group word covers the foods in it.
+  const group = checkMealEstimate(
+    burritoEstimate({ items: [{ name: "grilled shrimp", portion: "150 g", calories: 620 }] }),
+    profile({ allergies: "peanuts and shellfish" }),
+  );
+  assert.deepEqual(group.value?.warnings, ["This meal: 'grilled shrimp' (allergy: shellfish)"]);
+
   const empty = checkMealEstimate({ title: "", items: [], calories: 0 }, nutAllergy);
   assert.ok(empty.problems.some((p) => /no food/i.test(p)));
 

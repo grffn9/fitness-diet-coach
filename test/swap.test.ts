@@ -157,6 +157,14 @@ test("a pantry meal that breaks an allergy is sent back to the model", () => {
   assert.ok(checked.problems.some((p) => /breaks the user's rules/.test(p) && /feta/.test(p)));
 });
 
+test("a pantry meal is checked against food-group allergies", () => {
+  const store = storeWith(planFor(TODAY), { allergies: "eggs and dairy" });
+  const planner = new Planner(estimateAsker(() => ({})).asker, store, () => NOW);
+  const req = parsePantryRequest({ date: TODAY, replaces: LUNCH, ingredients: HAVE });
+  const checked = checkPantryMeal(pantryAnswer(), pantryDay(planner, store, req, NOW));
+  assert.ok(checked.problems.some((p) => /feta/.test(p) && /allergy: dairy/.test(p)));
+});
+
 test("an extra pantry meal on a full day is aimed at a small snack and says so", () => {
   const store = storeWith();
   const planner = new Planner(estimateAsker(() => ({})).asker, store, () => NOW);

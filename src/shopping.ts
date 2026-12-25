@@ -1,4 +1,4 @@
-import { checkMeals, dailyFoodBudget, dietRules } from "./nutrition.ts";
+import { brokenRules, checkMeals, dailyFoodBudget, dietRules } from "./nutrition.ts";
 import { planPlace } from "./places.ts";
 import { addDays } from "./training.ts";
 import {
@@ -180,13 +180,7 @@ export function aggregateIngredients(
 /** Dietary rules each item may break, from the same rules the daily plans are checked with. */
 function flagItems(profile: Profile, items: ShoppingItem[]): void {
   const rules = dietRules(profile);
-  for (const item of items) {
-    const text = item.name;
-    const labels = rules
-      .filter((rule) => rule.forbid.test(rule.allow ? text.replace(rule.allow, " ") : text))
-      .map((rule) => rule.label);
-    item.flags = [...new Set(labels)];
-  }
+  for (const item of items) item.flags = brokenRules(rules, item.name);
 }
 
 /** "A", "A and B", or "A, B and C". */

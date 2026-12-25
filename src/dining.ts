@@ -13,7 +13,13 @@ import {
   type Progress,
 } from "./agents.ts";
 import { ImageBackendUnavailableError, isInvalidImageError, isTextOnlyRejection } from "./app.ts";
-import { dailyTargets, dietRules, drinkingAllowance, mentionsAlcohol } from "./nutrition.ts";
+import {
+  brokenRules,
+  dailyTargets,
+  dietRules,
+  drinkingAllowance,
+  mentionsAlcohol,
+} from "./nutrition.ts";
 import { dayIntake } from "./intake.ts";
 import { drinksBetween, trainingForDay } from "./planner.ts";
 import { Reader, ValidationError } from "./profile.ts";
@@ -570,23 +576,10 @@ function inspectItemRules(
   ];
 
   for (const field of fields) {
-    const lower = field.text.toLowerCase();
-    const hits = rules.filter((rule) => {
-      const cleaned = rule.allow ? lower.replace(rule.allow, " ") : lower;
-      return rule.forbid.test(cleaned);
-    });
-    for (const rule of hits) {
-      if (rule.label.startsWith("dislike:")) {
-        softWarnings.add(`${field.label} (${rule.label})`);
-        problems.push(
-          `breaks the user's rules: '${field.label}' (${rule.label}). Replace or fix it.`,
-        );
-      } else {
-        hardReasons.add(rule.label);
-        problems.push(
-          `breaks the user's rules: '${field.label}' (${rule.label}). Replace or fix it.`,
-        );
-      }
+    for (const label of brokenRules(rules, field.text)) {
+      problems.push(`breaks the user's rules: '${field.label}' (${label}). Replace or fix it.`);
+      if (label.startsWith("dislike:")) softWarnings.add(`${field.label} (${label})`);
+      else hardReasons.add(label);
     }
   }
 
