@@ -938,6 +938,10 @@ interface ListHeading {
   qualifier: string;
   /** Whether it forbids in so many words ("avoid:"), rather than naming a topic ("restrictions:"). */
   isCue: boolean;
+  /** Whether it is only "do not:" or "cannot:", so a line such as "do jumps" goes on from it. */
+  isBare: boolean;
+  /** Whether lines without bullets can be its list. "Running not allowed" may be a whole note. */
+  allowsPlain: boolean;
 }
 
 /** Reads a line that says the list after it is restricted, or null. */
@@ -975,7 +979,8 @@ function listHeading(line: string, bulleted: boolean): ListHeading | null {
       !PERMITTED.test(tail) &&
       !TIMING_RESTRICTION.test(tail)
     ) {
-      return { qualifier: tail.slice(at), isCue: true };
+      const isBare = !object && /^(?:do not|don't|dont|can.*|never)$/i.test(cue[1] ?? "");
+      return { qualifier: tail.slice(at), isCue: true, isBare, allowsPlain: true };
     }
   }
 
@@ -989,32 +994,89 @@ function listHeading(line: string, bulleted: boolean): ListHeading | null {
   ) {
     return null;
   }
-  return { qualifier: "", isCue: false };
+  const topic = keywords(body.replace(RESTRICTION_HEADING, " "));
+  const allowsPlain =
+    colon || topic.every((w) => FILLER.has(w) || GENERIC.has(w) || BODY_PARTS.has(w));
+  return { qualifier: "", isCue: false, isBare: false, allowsPlain };
+}
+
+// Without bullets, only the wording tells the next item from the rest of the note. These are a
+// heading with no colon, "none", an exercise's sets or schedule, and a sentence.
+const PLAIN_HEADING =
+  /^(?:\S+\s+){0,3}(?:program(?:me)?|routine|plan|hep|goals?|(?:home|prescribed|recommended|daily|rehab|pt|ot|therapy)\s+(?:exercises?|stretches))$/i;
+const NOTHING_RESTRICTED =
+  /^(?:none|n\/?a|nil|no (?:[a-z]+ )?(?:restrictions?|limitations?|contraindications?))\b/i;
+const DOSE =
+  /\d\s*[x\u00d7]\s*\d|\b\d+\s*(?:sets?|reps?|times?|min(?:ute)?s?|sec(?:ond)?s?)\b|\b(?:daily|once|twice)\b|\b(?:every|each|per|a) (?:day|week|morning|evening|night)\b/i;
+const EXCESS = /\b(?:more|longer|over)\b/i;
+const SENTENCE =
+  /\b(?:i|he|she|they|we|you|is|are|was|were|has|have|had|can|may|should|will|enjoys?|likes?|loves?|feels?|wants?)\b/i;
+const PLAIN_ITEM_WORDS = 8;
+
+/** Whether a line after a list typed without bullets is no longer part of it. */
+function endsPlainList(line: string, isBare: boolean): boolean {
+  const text = line.trim();
+  if (NOTHING_RESTRICTED.test(text)) return true;
+  // A line with its own "no" or "avoid" is read by itself, and the list goes on after it.
+  if (restrictionCues(`${text} `)[0]?.index === 0) return false;
+  const item = text.replace(BODY_PART_LABEL, "");
+  const label = /^([^:]*):(?!\d)/.exec(item)?.[1];
+  if (label !== undefined && !restrictionCues(`${label} `).length) return true;
+  if (PLAIN_HEADING.test(item) || (DOSE.test(item) && !EXCESS.test(item))) return true;
+  if (!isBare && (INSTRUCTION.test(item) || /^(?:do|use|perform)\b/i.test(item))) return true;
+  const first = withoutLimit(item.split(/[,(;.]|\bbut\b/i)[0] ?? "");
+  const movement = first.slice(0, qualifierStart(first)).trim();
+  if (movement.split(/\s+/).length > PLAIN_ITEM_WORDS) return true;
+  return (SENTENCE.test(movement) || PERMITTED.test(first)) && !/\bnot\b|n't\b/i.test(first);
+}
+
+interface OpenList {
+  heading: ListHeading;
+  headingIndent: number;
+  indent?: number;
+  /** Whether a bulleted line is an item: until a line with neither a bullet nor an indent. */
+  bulleted: boolean;
+  /** Whether a line without a bullet is an item: from straight after the heading, with no gap. */
+  plain: boolean;
 }
 
 /** Adds a restriction of its own for each item of a list under a restriction heading. */
 function spellOutLists(notes: string): string[] {
-  let list: { heading: ListHeading; headingIndent: number; indent?: number } | null = null;
+  let list: OpenList | null = null;
   return notes.split("\n").flatMap((line) => {
-    if (!line.trim()) return line;
+    if (!line.trim()) {
+      if (list) list.plain = false;
+      return line;
+    }
     const bullet = BULLET.exec(line);
     const indent = bullet?.[1]?.length ?? 0;
     const text = bullet ? line.slice(bullet[0].length) : line;
 
     const heading = listHeading(text, Boolean(bullet));
     if (heading) {
-      list = { heading, headingIndent: bullet ? indent : -1 };
+      list = {
+        heading,
+        headingIndent: bullet ? indent : -1,
+        bulleted: true,
+        plain: heading.allowsPlain,
+      };
       return line;
     }
     if (!list) return line;
-    if (!bullet) {
-      // An indented line goes on with the item above it. Any other ends the list.
-      if (!/^\s/.test(line)) list = null;
-      return line;
+    // An indented line goes on with the bullet above it. Any other ends a bulleted list.
+    if (!bullet && !/^\s/.test(line)) list.bulleted = false;
+    const inBullets = Boolean(bullet) && list.bulleted;
+    if (
+      inBullets ||
+      endsPlainList(text, list.heading.isBare) ||
+      (bullet && indent <= list.headingIndent)
+    ) {
+      list.plain = false;
     }
-    list.indent ??= indent;
+    if (!inBullets && !list.plain) return line;
+    if (bullet) list.indent ??= indent;
     // Back at the level of a heading that is itself a bullet, the list under it is over.
-    if (indent <= list.headingIndent && list.indent > list.headingIndent) {
+    if (bullet && indent <= list.headingIndent && (list.indent ?? 0) > list.headingIndent) {
       list = null;
       return line;
     }
