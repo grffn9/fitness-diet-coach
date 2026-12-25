@@ -312,10 +312,12 @@ function targetsForTraining(
 
 /** What the dashboard shows: profile, today's and the next plan, history and derived numbers. */
 export function dashboardState(deps: DashboardDeps) {
-  const { store, planner } = deps;
+  const { planner } = deps;
   const now = (deps.now ?? (() => new Date()))();
-  const profile = store.profile;
   const today = isoDate(now);
+  // One read of the data file for all of it: each lookup on the store itself reads it again.
+  const store = deps.store.snapshot(today);
+  const profile = store.profile;
   const trip = store.activeTrip(today);
   if (!profile) return { profile: null, today, trip, draft: store.profileDraft };
   const next = targetDate(profile, now);
