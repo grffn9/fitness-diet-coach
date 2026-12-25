@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import vm from "node:vm";
 import { mealGuidanceLines, ROOT } from "../src/app.ts";
 import { Planner } from "../src/planner.ts";
@@ -451,6 +451,120 @@ test("other locations are added, saved with an id, reloaded and removed on the p
     );
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+/** A real server on a store of its own, and the profile form part-way through its pages. */
+async function pagedProfile(t: TestContext) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "coach-place-ids-"));
+  const store = new Store(dir);
+  const { asker } = scriptedAsker(() => WORKOUT);
+  const server = createServer({
+    app: { status: async () => [] },
+    store,
+    planner: new Planner(asker, store),
+    publicDir: path.join(ROOT, "public"),
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const page = profileClient(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  page.elements.set("#profile-step-count", new Element());
+  // Three pages, so a save from the first or second one leaves the form open.
+  vm.runInContext(
+    `profilePages = [{}, {}, {}];
+     showProfilePage = (index) => { profilePage = index; };
+     loadModels = () => {};
+     buildPlan = () => {};`,
+    page.context,
+  );
+  const run = (code: string) => vm.runInContext(code, page.context);
+  return {
+    store,
+    run,
+    fill: (saved: Profile) => {
+      page.client.fillProfile(saved);
+    },
+    addPlace: (name: string) => {
+      run(`addPlaceRow(); placeRows.at(-1).name.value = ${JSON.stringify(name)};`);
+    },
+    removePlace: (name: string) => {
+      run(`removePlaceRow(placeRows.find((row) => row.name.value === ${JSON.stringify(name)}))`);
+    },
+    save: async () => {
+      const errors = page.elements.get("#profile-errors")!;
+      await page.client.saveProfile({ preventDefault() {}, submitter: { disabled: false } });
+      assert.equal(errors.hidden, true, "the profile saves");
+    },
+  };
+}
+
+/** Each saved location's id, by its name. */
+const placeIds = (saved: Profile) =>
+  Object.fromEntries(saved.otherPlaces.map((place) => [place.name, place.id]));
+
+test("saving a finished profile again keeps a new location's id and its dates", async (t) => {
+  const { store, run, fill, addPlace, save } = await pagedProfile(t);
+  store.saveProfile(profile());
+  run(`state = { profile: ${JSON.stringify(store.profile)} };`);
+  fill(store.profile!);
+  addPlace("Lake cabin");
+  await save();
+  const ids = placeIds(store.profile!);
+  const stay = { placeId: ids["Lake cabin"]!, from: "2026-01-05" };
+  store.setStay(stay, "2026-01-05");
+
+  await save();
+  assert.deepEqual(placeIds(store.profile!), ids);
+  assert.deepEqual(store.stays, [stay]);
+});
+
+test("a location added during setup keeps its id through every page and the finish", async (t) => {
+  const { store, run, fill, addPlace, save } = await pagedProfile(t);
+  run("state = { profile: null };");
+  fill(profile());
+  addPlace("Lake cabin");
+  await save();
+  const ids = placeIds(store.profileDraft!.profile);
+  assert.ok(ids["Lake cabin"]);
+  await save();
+  assert.deepEqual(placeIds(store.profileDraft!.profile), ids);
+  await save();
+  assert.deepEqual(placeIds(store.profile!), ids);
+});
+
+test("removing and adding locations around a save never swaps their ids", async (t) => {
+  const { store, run, fill, addPlace, removePlace, save } = await pagedProfile(t);
+  store.saveProfile(profile());
+  run(`state = { profile: ${JSON.stringify(store.profile)} };`);
+  fill(store.profile!);
+  addPlace("Lake cabin");
+  addPlace("Hotel");
+  addPlace("Parents' house");
+  // The rows change while the save is still on its way.
+  const saving = save();
+  removePlace("Lake cabin");
+  addPlace("Office");
+  await saving;
+  const first = placeIds(store.profile!);
+
+  await save();
+  const second = placeIds(store.profile!);
+  assert.deepEqual(Object.keys(second), ["Hotel", "Parents' house", "Office"]);
+  assert.equal(second.Hotel, first.Hotel);
+  assert.equal(second["Parents' house"], first["Parents' house"]);
+  assert.ok(!Object.values(first).includes(second.Office!), "the new location gets its own id");
+
+  // And between two saves.
+  run("profilePage = 0;");
+  removePlace("Hotel");
+  addPlace("Gym in town");
+  await save();
+  const third = placeIds(store.profile!);
+  assert.deepEqual(Object.keys(third), ["Parents' house", "Office", "Gym in town"]);
+  assert.equal(third["Parents' house"], first["Parents' house"]);
+  assert.equal(third.Office, second.Office);
 });
 
 test("the add button stops at 20 programs and a new profile starts with none", () => {

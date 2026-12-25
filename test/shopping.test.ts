@@ -148,6 +148,9 @@ test("ingredients that break the user's diet are flagged", () => {
   assert.deepEqual(flagged("cooked rice"), []);
   assert.ok(list.warnings.length > 0);
 
+  const nuts = buildShoppingList(profile({ allergies: "nuts" }), week(["30 g almonds"]), START);
+  assert.deepEqual(nuts.items.find((i) => /almond/.test(i.name))?.flags, ["allergy: nuts"]);
+
   const omnivore = buildShoppingList(profile(), week(), START);
   assert.ok(omnivore.items.every((i) => i.flags.length === 0));
 });
