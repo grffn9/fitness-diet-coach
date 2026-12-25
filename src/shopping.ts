@@ -4,6 +4,7 @@ import { addDays } from "./training.ts";
 import {
   type DayPlan,
   MAIN_PLACE_ID,
+  type Meal,
   type Profile,
   type ShoppingItem,
   type ShoppingList,
@@ -187,28 +188,31 @@ export function formatAmount(quantity: number | null, unit: string): string {
   return unit ? `${trim(quantity)} ${unit}` : trim(quantity);
 }
 
+/** What has to be bought for a meal: each ingredient as the plan wrote it, and the line it goes on. */
+function toBuy(meal: Meal) {
+  // A meal cooked from what the person had only needs buying what they didn't have.
+  const ingredients = meal.swap?.kind === "pantry" ? meal.swap.alsoNeeds : meal.ingredients;
+  return ingredients.flatMap((raw) => {
+    const parsed = parseIngredient(raw);
+    if (!parsed) return [];
+    const name = singular(parsed.name);
+    return [{ raw, parsed, name, key: keyOf(name, parsed.unit) }];
+  });
+}
+
 /**
  * Sums every ingredient across the plans' meals into one line per ingredient and unit. With
- * `placeOf`, each line also lists the locations whose meals use it. `flagsOf` gives the diet rules
- * an ingredient may break. It gets the plan's own wording, because a line's shortened name can lose
- * what breaks the rule, such as "(contains almonds)".
+ * `placeOf`, each line also lists the locations whose meals use it. Lines have no flags yet.
  */
 export function aggregateIngredients(
   plans: DayPlan[],
   placeOf?: (plan: DayPlan) => string,
-  flagsOf?: (ingredient: string) => string[],
 ): ShoppingItem[] {
   const items = new Map<string, ShoppingItem>();
   for (const plan of plans) {
     const place = placeOf?.(plan);
     for (const meal of plan.meals.meals) {
-      // A meal cooked from what the person had only needs buying what they didn't have.
-      const toBuy = meal.swap?.kind === "pantry" ? meal.swap.alsoNeeds : meal.ingredients;
-      for (const raw of toBuy) {
-        const parsed = parseIngredient(raw);
-        if (!parsed) continue;
-        const name = singular(parsed.name);
-        const key = keyOf(name, parsed.unit);
+      for (const { key, name, parsed } of toBuy(meal)) {
         let item = items.get(key);
         if (!item) {
           item = {
@@ -224,7 +228,6 @@ export function aggregateIngredients(
           items.set(key, item);
         }
         item.uses += 1;
-        item.flags = [...new Set([...item.flags, ...(flagsOf?.(raw) ?? [])])];
         if (parsed.quantity !== null) item.quantity = (item.quantity ?? 0) + parsed.quantity;
         if (place !== undefined && !item.places?.includes(place)) {
           item.places = [...(item.places ?? []), place];
@@ -272,6 +275,87 @@ const BUDGET_PERIOD_DAYS = { daily: 1, weekly: 7, monthly: 365 / 12 };
 
 const money = (n: number) => (Math.round(n * 100) / 100).toFixed(2);
 
+/** A meal without what the diet check doesn't read, so a saved list stays small. */
+const forChecking = (meal: Meal): Meal => ({
+  ...meal,
+  instructions: "",
+  recipe: [],
+  ...(meal.swap ? { swap: { ...meal.swap, original: null } } : {}),
+});
+
+/**
+ * The list with the flags and warnings the profile's diet rules give it. Items are checked as
+ * `meals` word them, because a line's shortened name can lose what breaks a rule, such as
+ * "(contains almonds)". An item none of the meals use is checked by its name.
+ */
+function checkedAgainst(profile: Profile, list: ShoppingList, meals: Meal[]): ShoppingList {
+  const rules = dietRules(profile);
+  const flagsByKey = new Map<string, string[]>();
+  for (const { key, raw } of meals.flatMap(toBuy)) {
+    flagsByKey.set(key, [...(flagsByKey.get(key) ?? []), ...brokenRules(rules, raw)]);
+  }
+  const problems = checkMeals(profile, meals);
+  const items = list.items.map((item) => {
+    const keys = flagsByKey.has(item.key) ? [item.key] : keysNow(item);
+    const used = keys.some((key) => flagsByKey.has(key));
+    const fromMeals = used
+      ? keys.flatMap((key) => flagsByKey.get(key) ?? [])
+      : brokenRules(rules, item.name);
+    // Without the list's own meals, the wording behind a saved flag may be gone. The food hasn't
+    // changed, so the flag holds for as long as its rule does.
+    const kept = list.meals ? [] : item.flags.filter((f) => rules.some(({ label }) => label === f));
+    const flags = [...new Set([...fromMeals, ...kept])];
+    const unexplained = used ? flags.filter((flag) => !fromMeals.includes(flag)) : flags;
+    if (unexplained.length) {
+      problems.push(`Shopping list: '${item.name}' (${unexplained.join(", ")})`);
+    }
+    return { ...item, flags };
+  });
+  return { ...list, items, warnings: listWarnings(list, problems) };
+}
+
+/** The list's budget warnings, its diet problems, and a note on days without a plan. */
+function listWarnings(list: ShoppingList, dietProblems: string[]): string[] {
+  const { budget, days, estimatedCost, plannedDates, withinBudget } = list;
+  const warnings: string[] = [];
+  if (withinBudget === false && budget !== null && estimatedCost !== null) {
+    warnings.push(
+      `The meals' estimated cost (${money(estimatedCost)}) is over your food budget for ${days} days (${money(budget)}).`,
+    );
+  }
+  if (budget !== null && estimatedCost === null && plannedDates.length) {
+    warnings.push(
+      "Some meals have no cost estimate, so the list can't be checked against your budget.",
+    );
+  }
+  warnings.push(...dietProblems);
+  const missing = days - plannedDates.length;
+  if (missing > 0)
+    warnings.push(`${missing} of ${days} days have no plan, so their food isn't listed.`);
+  return warnings;
+}
+
+/**
+ * A saved list as the page shows it. Until its last day is over, its flags and warnings follow the
+ * diet rules as they are now, because it's still shopped from. The saved list isn't changed.
+ * `planOn` finds the plans of a list saved before lists kept their meals.
+ */
+export function withCurrentLabels(
+  list: ShoppingList,
+  profile: Profile | null,
+  today: string,
+  planOn: (date: string) => DayPlan | null,
+): ShoppingList {
+  let shown = list;
+  if (profile && list.endDate >= today) {
+    const meals =
+      list.meals ?? list.plannedDates.flatMap((date) => planOn(date)?.meals.meals ?? []);
+    shown = checkedAgainst(profile, list, meals);
+  }
+  // The page has no use for the meals, which are most of the list's size.
+  return { ...shown, meals: undefined };
+}
+
 /**
  * The shopping list for `days` days from `startDate`, built from the plans that exist in that
  * range. Quantities are summed, the cost estimate is compared with the profile's food budget,
@@ -293,12 +377,7 @@ export function buildShoppingList(
     .filter((p) => p.date >= startDate && p.date <= endDate)
     .sort((a, b) => a.date.localeCompare(b.date));
   const { places, placeNote } = placesOf(profile, inRange);
-  const rules = dietRules(profile);
-  const items = aggregateIngredients(
-    inRange,
-    (plan) => placeOf(profile, plan),
-    (ingredient) => brokenRules(rules, ingredient),
-  );
+  const items = aggregateIngredients(inRange, (plan) => placeOf(profile, plan));
   if (places.length < 2) for (const item of items) delete item.places;
   if (previous) {
     const ticked = new Set(previous.items.filter((i) => i.checked).flatMap(keysNow));
@@ -330,28 +409,7 @@ export function buildShoppingList(
   const withinBudget =
     budget !== null && estimatedCost !== null ? estimatedCost <= budget + 0.005 : null;
 
-  const warnings: string[] = [];
-  if (withinBudget === false && budget !== null && estimatedCost !== null) {
-    warnings.push(
-      `The meals' estimated cost (${money(estimatedCost)}) is over your food budget for ${days} days (${money(budget)}).`,
-    );
-  }
-  if (budget !== null && estimatedCost === null && inRange.length) {
-    warnings.push(
-      "Some meals have no cost estimate, so the list can't be checked against your budget.",
-    );
-  }
-  warnings.push(
-    ...checkMeals(
-      profile,
-      inRange.flatMap((p) => p.meals.meals),
-    ).map((p) => `${p}`),
-  );
-  const missing = days - inRange.length;
-  if (missing > 0)
-    warnings.push(`${missing} of ${days} days have no plan, so their food isn't listed.`);
-
-  return {
+  const list: ShoppingList = {
     startDate,
     endDate,
     days,
@@ -362,8 +420,10 @@ export function buildShoppingList(
     budget,
     budgetNote: daily.note,
     withinBudget,
-    warnings,
+    warnings: [],
     places,
     placeNote,
+    meals: inRange.flatMap((p) => p.meals.meals.map(forChecking)),
   };
+  return checkedAgainst(profile, list, list.meals ?? []);
 }
