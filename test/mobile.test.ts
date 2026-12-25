@@ -488,3 +488,13 @@ test("server serves manifest/icons and handles Capacitor mobile-origin CORS and 
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test("the footer links to the bug report form in a new tab", () => {
+  const html = readFileSync(path.join(ROOT, "public", "index.html"), "utf8");
+  const footer = html.match(/<footer[\s\S]*?<\/footer>/)?.[0] ?? "";
+  const link = footer.match(/<a\s[^>]*>\s*Report a bug\s*<\/a\s*>/)?.[0];
+  assert.ok(link, "footer has a Report a bug link");
+  assert.ok(link.includes('href="https://apps.griffinmunhall.com/report?app=fitness-diet-coach"'));
+  assert.ok(link.includes('target="_blank"'));
+  assert.ok(link.includes('rel="noopener"'));
+});
