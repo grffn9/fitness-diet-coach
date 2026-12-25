@@ -91,39 +91,6 @@ jobs:
           docker compose down
           start
           send_account /api/auth/login
-      - name: Temporary check of the README's docker run command (#199)
-        run: |
-          app=http://127.0.0.1:4317
-          docker compose down
-          docker tag "$COMPOSE_PROJECT_NAME-coach" fitness-diet-coach
-          cp .env.example .env
-          command=$(grep '^docker run ' README.md)
-          old=${command/ -e HOST=0.0.0.0 -e APP_DATA_DIR=\/data/}
-          test "$old" != "$command"
-
-          echo "Before: $old"
-          bash -c "$old" || true
-          sleep 8
-          if curl -sS --fail --max-time 5 "$app/health"; then echo "::error::The old command works"; exit 1; fi
-          docker ps --all --filter name=fitness-diet-coach
-          docker logs fitness-diet-coach
-          docker rm --force fitness-diet-coach
-          docker volume rm coach_data
-
-          account=$(jq -nc --arg password "$(openssl rand -hex 16)" '{username: "imagecheck", $password}')
-          for route in register login; do
-            echo "After: $command"
-            bash -c "$command"
-            curl -sS --fail --retry 30 --retry-delay 1 --retry-all-errors --max-time 5 "$app/health"
-            echo
-            curl -sS --fail --max-time 10 -o /dev/null -w "$route: %{http_code}\n" "$app/api/auth/$route" --json "$account"
-            docker logs fitness-diet-coach
-            docker rm --force fitness-diet-coach
-            docker run --rm -v coach_data:/data fitness-diet-coach ls -l /data
-          done
-          docker volume rm coach_data
-          docker rmi fitness-diet-coach
-          rm .env
       - name: Print the container's log
         if: failure() && steps.check.outcome == 'failure'
         run: |
