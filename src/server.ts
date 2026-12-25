@@ -28,7 +28,14 @@ import {
 } from "./meal-log.ts";
 import { dailyTargets, weightTrend } from "./nutrition.ts";
 import { currentStays, parseStay, parseTrainingChoice, placeIdOn, placeList } from "./places.ts";
-import { nextScheduledPlan, planDue, Planner, targetDate, trainingForDay } from "./planner.ts";
+import {
+  nextScheduledPlan,
+  planDue,
+  Planner,
+  SettingsChangedError,
+  targetDate,
+  trainingForDay,
+} from "./planner.ts";
 import { parseCheckIn, parseProfile, ValidationError } from "./profile.ts";
 import {
   acceptRebalance,
@@ -1125,7 +1132,11 @@ export function createServer(deps: ServerDeps): http.Server {
       if (error instanceof MealNotFoundError) {
         return sendJson(res, error.status, { error: error.message, code: "MEAL_NOT_FOUND" }, cors);
       }
-      if (error instanceof RebalanceError || error instanceof SwapError) {
+      if (
+        error instanceof RebalanceError ||
+        error instanceof SwapError ||
+        error instanceof SettingsChangedError
+      ) {
         return sendJson(res, error.status, { error: error.message }, cors);
       }
       if (error instanceof TripRequiredError) {
