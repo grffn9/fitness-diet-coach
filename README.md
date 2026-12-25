@@ -86,6 +86,8 @@ docker compose up -d --build
 
 The container runs `src/main.ts` directly on Node 24+ as an unprivileged user, binds `0.0.0.0` behind session auth, and sets `APP_DATA_DIR=/data` backed by the `coach_data` volume so registered users, profiles, plans, check-ins and `usage.db` persist across restarts. Check container health with `docker compose ps` (uses `GET /health`).
 
+Compose passes on every setting in `.env.example` except `HOST` and `APP_DATA_DIR`, which it sets itself. After changing `.env`, run `docker compose up -d` again to apply it.
+
 If one account's `users/<id>/coach.json` can't be read, only that account stops working: everyone else keeps their pages and nightly plans, and the log names the file, at most once an hour. Once the file is fixed the account works again without a restart. The server won't start without a readable `auth.json`, since nobody could sign in.
 
 Or build and run with `docker` directly:
