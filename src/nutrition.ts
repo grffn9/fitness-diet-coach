@@ -226,7 +226,7 @@ const WHEAT =
  * It stops at "with", "and" and the like, so what comes next is still checked.
  */
 const freeOf = (names: string) =>
-  `\\b(?:${names})[- ]free\\b(?:[- ](?!(?:with|and|or|but|on|in|over|plus|topped|served|has|contains)\\b)[\\w-]+){0,3}`;
+  `\\b(?:${names})[- ]free\\b(?:[- ](?!(?:with|and|or|but|for|instead|on|in|over|plus|topped|served|has|contains)\\b)[\\w-]+){0,3}`;
 
 const PLANT_BASES = "oat|almond|soy|coconut|cashew|rice|hemp|pea|plant|non[- ]dairy";
 // Almond milk chocolate is milk chocolate with almonds, so it isn't taken for a plant milk. The
@@ -443,16 +443,75 @@ export function dietRules(profile: Profile): Rule[] {
   return rules;
 }
 
-/** Text right before a food that says it's left out, as in "no milk" or "without added sugar". */
-const LEFT_OUT = /\b(no|without|zero)[- ](added[- ])?$/;
+// How a text says a food is left out. Only listed words may come between "no" and the food, so an
+// unclear phrase such as "no cilantro peanut sauce" is still reported.
+const GAP = "(?: +|-)";
+const WORD = "[\\p{L}\\p{N}'’]+";
+const ANY_OF = "the|an?|any|added|traces? of|tree";
+/** Not read as "left out" in a dish itself: one with "no raw eggs" can have cooked ones. */
+const PREPARED =
+  "all|your|its|of|side|crushed|chopped|sliced|grated|shredded|shaved|crumbled|melted|toasted|" +
+  "roasted|candied|salted|fried|grilled|breaded|creamy|whipped|heavy|sour|spicy|sweet|hot|warm|" +
+  "cold|fresh|raw|whole|mixed|plain|white|brown|blue|goat|regular";
+const NOT_FOOD =
+  "and|but|with|for|to|in|on|over|plus|just|only|extra|add|get|served|topped|finished|made|has|contains";
 
-/** The labels of the rules a food, dish or drink breaks, without repeats. */
-export function brokenRules(rules: Rule[], food: string): string[] {
+/**
+ * Matches the text before a food when it ends in a lead word such as "no", or in a list after one,
+ * as in "no croutons or". Each earlier food in the list is one word, so "no-bake oat or peanut
+ * bars" isn't read as a list.
+ */
+const upToFood = (leads: string, described: string) => {
+  const words = `(?:(?:${described})${GAP}){0,4}`;
+  const listed = `(?:${words}(?!(?:${NOT_FOOD})\\b)${WORD} n?or )`;
+  return new RegExp(`\\b(?:${leads})${GAP}${listed}{0,4}${words}$`, "u");
+};
+/** "Cannot be made without peanuts" and "with or without peanuts" don't leave the peanuts out. */
+const NOT_UNDONE = `(?<!(?:\\b(?:not|cannot|never)|n['’]t)(?: +(?!(?:and|but)\\b)${WORD}){0,3} +|\\bno need to +|\\bwith(?: or |/))`;
+const HAS_NONE = `no|zero|(?:does not|doesn['’]t) contain|${NOT_UNDONE}(?:without|free (?:of|from)|instead of)`;
+
+const LEFT_OUT = upToFood(HAS_NONE, ANY_OF);
+/** Orders to a kitchen. In a recipe, "hold" and "remove" can mean something else. */
+const ORDERED_OFF = upToFood(
+  `${HAS_NONE}|(?:do not|don['’]t) add|${NOT_UNDONE}(?:hold|skip|omit|avoid|remove|leave (?:out|off))`,
+  `${ANY_OF}|${PREPARED}`,
+);
+/** In "swap the brioche bun for lettuce", the food between "swap" and "for" is taken out. */
+const SWAPPED = new RegExp(
+  `\\b${NOT_UNDONE}(?:swap|replace)(?: out)?${GAP}(?:(?!(?:${NOT_FOOD})\\b)${WORD}${GAP}){0,4}$`,
+  "u",
+);
+const SWAPPED_FOR = new RegExp(
+  `^(?:${WORD})?(?:${GAP}(?!(?:in|into|for|with)\\b)${WORD}){0,4} +(?:for|with)\\b`,
+  "u",
+);
+/** Foods named after two, so "skip the bread and butter" or "no parmesan cheese" is one food. */
+const FIRST_OF_TWO = new RegExp(
+  "\\b(?:(?:mac(?:aroni)?[- ](?:and|&|['’]?n['’]?)[- ]|cream )(?=cheese$)|(?:bread (?:and|&)|garlic) (?=butter$)|" +
+    "(?:garlic|brioche|flour|wheat|sourdough|ciabatta|pita) (?=(?:bread|buns?|tortillas?|wraps?)$))|" +
+    `${CHEESE.source} (?=cheese$)`,
+);
+
+/** True when a change to a dish takes off the food found from `start` to `end`. */
+function isTakenOff(change: string, start: number, end: number): boolean {
+  const upTo = change.slice(0, end).replace(FIRST_OF_TWO, "");
+  const before = upTo.slice(0, upTo.length - (end - start));
+  return ORDERED_OFF.test(before) || (SWAPPED.test(before) && SWAPPED_FOR.test(change.slice(end)));
+}
+
+/**
+ * The labels of the rules a food, dish or drink breaks, without repeats. A food the text says is
+ * left out doesn't count; when that's unclear, it does. With `isChange`, the text is a change to
+ * order, such as "swap the cheese for salsa", where the food taken off doesn't count either.
+ */
+export function brokenRules(rules: Rule[], food: string, isChange = false): string[] {
   const text = food.toLowerCase();
   const broken = rules.filter((rule) => {
     const cleaned = rule.allow ? text.replace(rule.allow, " ") : text;
-    return [...cleaned.matchAll(new RegExp(rule.forbid, "g"))].some(
-      (match) => !LEFT_OUT.test(cleaned.slice(0, match.index)),
+    return [...cleaned.matchAll(new RegExp(rule.forbid, "g"))].some(({ 0: found, index }) =>
+      isChange
+        ? !isTakenOff(cleaned, index, index + found.length)
+        : !LEFT_OUT.test(cleaned.slice(0, index)),
     );
   });
   return [...new Set(broken.map((rule) => rule.label))];

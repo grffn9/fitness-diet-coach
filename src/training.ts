@@ -281,15 +281,22 @@ export interface RecentSession {
 /**
  * The next session type in the split's rotation: the one after the last planned session that
  * wasn't skipped. A session with no check-in counts as done. Skipped sessions don't advance
- * the rotation, so a missed leg day comes back.
+ * the rotation, so a missed leg day comes back. A type the rotation holds twice, such as
+ * conditioning, is placed by the different session done before it; when that one isn't known, it
+ * counts as the first of the two.
  */
 export function nextSessionType(split: Split, recent: RecentSession[]): string {
   const done = recent
     .filter((s) => s.status !== "skipped" && s.status !== "rest" && s.sessionType !== "rest")
     .sort((a, b) => a.date.localeCompare(b.date));
   const last = done.at(-1);
-  const index = last ? split.rotation.indexOf(last.sessionType) : -1;
-  return split.rotation[(index + 1) % split.rotation.length] ?? split.rotation[0] ?? "full_body_a";
+  const before = done.findLast((s) => s.sessionType !== last?.sessionType);
+  const { rotation } = split;
+  const placed = rotation.findIndex(
+    (type, i) => type === last?.sessionType && rotation.at(i - 1) === before?.sessionType,
+  );
+  const index = placed >= 0 ? placed : rotation.indexOf(last?.sessionType ?? "");
+  return rotation[(index + 1) % rotation.length] ?? "full_body_a";
 }
 
 const LOWER_BODY_ACTIVITY =
@@ -488,9 +495,11 @@ export interface RecentDay {
   checkIn?: CheckIn;
 }
 
+type LoadUnit = "kg" | "lb";
+
 export interface RecentLoad {
   value: number;
-  unit: "kg" | "lb";
+  unit: LoadUnit;
   sets: number;
 }
 
@@ -524,23 +533,58 @@ function normalizeExerciseName(name: string): string {
     .trim();
 }
 
-function parseLoad(text: string): { value: number; unit: "kg" | "lb" } | null {
-  const match = text.match(/(\d+(?:\.\d+)?)\s*(kg|kgs|lb|lbs)\b/i);
+function parseLoad(text: string): { value: number; unit: LoadUnit } | null {
+  const match = text.match(/(\d+(?:\.\d+)?)\s*(kgs?|kilos?|kilograms?|lbs?|pounds?)\b/i);
   if (!match?.[1] || !match[2]) return null;
   const value = Number.parseFloat(match[1]);
   if (!Number.isFinite(value) || value <= 0) return null;
-  const unit = match[2].toLowerCase().startsWith("kg") ? "kg" : "lb";
+  const unit = match[2].toLowerCase().startsWith("k") ? "kg" : "lb";
   return { value, unit };
 }
 
+const LB_PER_KG = 2.20462;
+
+/** The steps people round a converted weight to: whole numbers, and the plates and dumbbells there are. */
+const LOAD_STEPS = { kg: [0.5, 1, 2.5], lb: [1, 2.5, 5] };
+
+/**
+ * The most a load may read as in another unit and still be the same load: converted, then rounded
+ * to a weight someone would write or could pick up. So 60 kg (132.3 lb) may read as 132.5 lb, but
+ * not as 135 lb.
+ */
+function loadInUnit(value: number, from: LoadUnit, to: LoadUnit): number {
+  if (from === to) return value;
+  const exact = to === "lb" ? value * LB_PER_KG : value / LB_PER_KG;
+  // The 0.05 is for a conversion written with one or two decimals.
+  return Math.max(exact + 0.05, ...LOAD_STEPS[to].map((step) => Math.round(exact / step) * step));
+}
+
+const EFFORT_RANGE = String.raw`(\d+(?:\.\d+)?)(?:\s*(?:[-–—]|to)\s*(\d+(?:\.\d+)?))?`;
+
+/**
+ * Every number an effort scale is given, such as "RPE 7-8", "7-8 RPE" or "8/10 RPE". A number after
+ * the scale's name wins over one before it, so "3x10 RPE 7" reads as 7.
+ */
+function effortNumbers(text: string, scale: string): number[] {
+  const after = new RegExp(String.raw`\b(?:${scale})\s*[:@]?\s*${EFFORT_RANGE}`, "gi");
+  const before = new RegExp(
+    String.raw`(?<![\d.])${EFFORT_RANGE}(?:\s*/\s*10|\+)?\s*(?:${scale})\b(?!\s*[:@]?\s*\d)`,
+    "gi",
+  );
+  return [...text.matchAll(after), ...text.matchAll(before)]
+    .flatMap((match) => [match[1], match[2]])
+    .filter((number) => number !== undefined)
+    .map(Number);
+}
+
+/** The hardest effort the text gives as an RPE. Reps in reserve (RIR) count as 10 minus the number. */
 function parseRpe(text: string): number | null {
   if (/\b(1rm|max effort|to failure|all[- ]out)\b/i.test(text)) return 10;
-  const match = text.match(
-    /\brpe\s*[:@]?\s*(\d+(?:\.\d+)?)(?:\s*(?:[-–—]|to)\s*(\d+(?:\.\d+)?))?/i,
-  );
-  if (!match?.[1]) return null;
-  const rpe = Math.max(Number(match[1]), Number(match[2] ?? match[1]));
-  return Number.isFinite(rpe) ? rpe : null;
+  const efforts = [
+    ...effortNumbers(text, "rpe"),
+    ...effortNumbers(text, String.raw`rir|reps?\s+in\s+reserve`).map((rir) => 10 - rir),
+  ];
+  return efforts.length ? Math.max(...efforts) : null;
 }
 
 /**
@@ -1080,14 +1124,14 @@ export function inspectWorkout(
     }
     const prev = guardrails.recentLoads.get(normalizeExerciseName(ex.name));
     if (prev) {
-      if (load && load.unit === prev.unit) {
-        if (guardrails.holdOrReduce && load.value > prev.value) {
+      if (load) {
+        if (guardrails.holdOrReduce && load.value > loadInUnit(prev.value, prev.unit, load.unit)) {
           breaksLimit(
             `"${ex.name}" load (${load.value} ${load.unit}) increases over recent (${prev.value} ${prev.unit}) during hold/deload`,
           );
         } else {
           const maxJump = Math.max(prev.unit === "kg" ? 5 : 10, prev.value * 0.1);
-          if (load.value > prev.value + maxJump) {
+          if (load.value > loadInUnit(prev.value + maxJump, prev.unit, load.unit)) {
             breaksLimit(
               `"${ex.name}" load (${load.value} ${load.unit}) exceeds progression bound from ${prev.value} ${prev.unit}`,
             );

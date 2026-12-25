@@ -103,6 +103,12 @@ A volume made before the container stopped running as root still belongs to root
 docker compose run --rm --user root --cap-add CHOWN coach chown -R node:node /data
 ```
 
+### Failed sign-ins
+
+With the app's own accounts, five wrong passwords for one username from one address stop sign-in to that username from there until 15 minutes after the first of them. Twenty from one address over all usernames stop every sign-in from there. Other addresses aren't affected. Restarting the app clears the count.
+
+Behind a reverse proxy every visitor seems to come from the proxy's address, so they share those limits. If the proxy is the only way to reach the app and adds the visitor's address to the end of `X-Forwarded-For`, set `TRUST_PROXY=true` to count each visitor separately. Otherwise leave it empty, because anyone who reaches the app directly could make up an address.
+
 ### Behind Cloudflare Access
 
 On a server behind a Cloudflare tunnel, people can sign in once with [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/) and skip the app's own passwords. Set these and restart:
@@ -244,7 +250,7 @@ Once you've logged a meal today, the meals card offers to **Rebalance the rest o
 
 Before you eat, you can change today's or tomorrow's meals from the meals card. Tap **Change this meal** under a meal, or use **Cook from what I have** or **Swap in my own meal** below the meals to add an extra one.
 
-- **Cook from what I have:** list the ingredients you have, one per line or separated by commas. The diet agent writes one meal from them, sized to the meal it replaces (or to what's left of the day, for an extra), with every allergy, diet rule and medical rule applied. Salt, pepper, oil and dried spices are assumed; anything else it needs is listed as "Also needs", and only those items go on the weekly shopping list. You see the meal first, and nothing changes until you tap **Add to my day**.
+- **Cook from what I have:** list the ingredients you have, one per line or separated by commas. The diet agent writes one meal from them, sized to the meal it replaces (or, for an extra, to what your logged meals and the ones still planned leave of the day), with every allergy, diet rule and medical rule applied. Salt, pepper, oil and dried spices are assumed; anything else it needs is listed as "Also needs", and only those items go on the weekly shopping list. You see the meal first, and nothing changes until you tap **Add to my day**.
 - **Swap in my own meal:** take a photo of it, list what's in it, or both, and tap **Estimate calories and macros**. The coach fills in the name, calories, protein, carbs and fat and flags anything that breaks your food rules; check the numbers, fix what's wrong and tap **Save swap**. Nothing is saved until you do, and the photo isn't kept. You can also skip the estimate and type the numbers yourself, in which case no model is asked.
 
 A changed meal says it's yours, the day's totals, budget and time are counted again, and **Undo swap** puts the coach's meal back. A meal you've already logged something in place of can't be changed; edit the logged meal instead. Rebuilding the day's plan replaces any changes.
