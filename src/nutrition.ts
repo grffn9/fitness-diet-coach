@@ -186,14 +186,16 @@ export function dailyTargets(
   const bmi = weight / (heightM * heightM);
   const proteinBasis = bmi > 30 ? 25 * heightM * heightM : weight;
   const proteinG = Math.round(PROTEIN_PER_KG[profile.goal] * proteinBasis);
-  const fatShare = profile.dietStyle === "keto" ? 0.7 : 0.28;
-  const fatG = Math.round((calories * fatShare) / 9);
-  const carbsG =
-    profile.dietStyle === "keto"
-      ? 25
-      : Math.max(0, Math.round((calories - proteinG * 4 - fatG * 9) / 4));
-  calories = Math.round(calories / 10) * 10;
-  return { calories, proteinG, carbsG, fatG, why };
+  const target = Math.round(calories / 10) * 10;
+  if (profile.dietStyle === "keto") {
+    // Carbs are capped and protein follows the goal, so fat takes the rest of the calories.
+    const carbsG = 25;
+    const fatG = Math.round((target - proteinG * 4 - carbsG * 4) / 9);
+    return { calories: target, proteinG, carbsG, fatG, why };
+  }
+  const fatG = Math.round((calories * 0.28) / 9);
+  const carbsG = Math.max(0, Math.round((calories - proteinG * 4 - fatG * 9) / 4));
+  return { calories: target, proteinG, carbsG, fatG, why };
 }
 
 interface Rule {
