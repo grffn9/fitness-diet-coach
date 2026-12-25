@@ -217,7 +217,14 @@ test("foods that only sound like an allergen still pass", () => {
   const allowed: [Parameters<typeof profile>[0], string[]][] = [
     [
       { constraints: ["dairy_free"], allergies: "milk" },
-      ["almond milk", "peanut butter", "dairy-free cheddar", "vegan cream cheese", "butter beans"],
+      [
+        "almond milk",
+        "soy-milk",
+        "peanut butter",
+        "dairy-free cheddar",
+        "vegan cream cheese",
+        "butter beans",
+      ],
     ],
     [{ constraints: ["dairy_free"] }, ["lactose-free milk"]],
     [{ allergies: "lactose" }, ["lactose-free cottage cheese"]],

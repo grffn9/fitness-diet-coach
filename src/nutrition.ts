@@ -231,13 +231,13 @@ const freeOf = (names: string) =>
 const PLANT_BASES = "oat|almond|soy|coconut|cashew|rice|hemp|pea|plant|non[- ]dairy";
 // Almond milk chocolate is milk chocolate with almonds, so it isn't taken for a plant milk. The
 // extra nuts here count only as milks: pistachio ice cream is made with dairy.
-const PLANT_MILK = `\\b(?:${PLANT_BASES}|hazelnut|macadamia|walnut|pistachio|flax|nut) milk\\b(?! chocolate)`;
+const PLANT_MILK = `\\b(?:${PLANT_BASES}|hazelnut|macadamia|walnut|pistachio|flax|nut)[- ]milk\\b(?! chocolate)`;
 /** Plant versions of dairy foods, and foods whose names only sound like dairy. */
 const DAIRY_SWAPS = [
   // Any dairy word after "vegan"; "coconut cheesecake" is still cheesecake.
   `\\b(?:vegan|plant[- ]based) (?:${DAIRY.source})(?: (?:${DAIRY.source}))*`,
   `${PLANT_MILK}(?: (?:lattes?|cappuccinos?|yogh?urt)\\b)?`,
-  `\\b(?:${PLANT_BASES}) (?:buttermilk|cream cheese|(?:sour |ice |whipped )?cream|cheese|butter|yogh?urt)\\b`,
+  `\\b(?:${PLANT_BASES})[- ](?:buttermilk|cream cheese|(?:sour |ice |whipped )?cream|cheese|butter|yogh?urt)\\b`,
   "\\b(?:oat|soy) (?:lattes?|cappuccinos?)\\b",
   `\\b(?:lattes?|cappuccinos?)\\b(?=.*${PLANT_MILK})`,
   "\\b(?:peanut|almond|cashew|hazelnut|pistachio|macadamia|nut|sunflower|seed|apple|cocoa|shea|pumpkin seed) butter\\b",
