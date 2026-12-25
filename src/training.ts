@@ -57,6 +57,13 @@ const TEXT_FLAGS: [RegExp, string][] = [
   [/\b(concussion)/i, "concussion"],
 ];
 
+/** Conditions ticked on the profile whose flag has another name, shared with the free-text flags. */
+const CONDITION_FLAGS: Record<string, string> = {
+  type1_diabetes: "diabetes",
+  type2_diabetes: "diabetes",
+  lower_back_pain: "lower_back",
+};
+
 /** What each flag means for the session, sent to the exercise agent as hard rules. */
 export const FLAG_RULES: Record<string, string> = {
   knee: "Protect the knee: no jumping or plyometrics, limit deep loaded knee flexion, prefer box squats, step-ups to a pain-free height, hamstring and glute work.",
@@ -71,7 +78,7 @@ export const FLAG_RULES: Record<string, string> = {
   recent_surgery:
     "Recent surgery: keep everything light and pain-free, avoid the operated area unless a clinician has prescribed rehab.",
   pregnancy:
-    "Pregnancy: moderate intensity only (can hold a conversation), no lying flat on the back after the first trimester, no contact or fall risk, no breath holding.",
+    "Pregnancy: moderate intensity only (can hold a conversation, RPE 6 or below), no lying flat on the back after the first trimester, no contact or fall risk, no breath holding.",
   hypertension:
     "High blood pressure: no maximal lifts or breath holding (Valsalva), keep RPE at 7 or below, longer rests, include aerobic work.",
   heart_condition:
@@ -92,6 +99,17 @@ export const FLAG_RULES: Record<string, string> = {
     "Clinician-clearance hold: keep intensity at RPE 6 or below, avoid heavy axial loading, maximal lifts, and plyometrics until a clinician clears harder training.",
 };
 
+/** The highest RPE each condition allows, cleared or not. Keep in step with FLAG_RULES. */
+const FLAG_MAX_RPE: Record<string, number> = {
+  hypertension: 7,
+  heart_condition: 6,
+  pregnancy: 6,
+};
+
+/** The lowest RPE cap among the flags' conditions; Infinity when none has one. */
+const conditionMaxRpe = (flags: string[]): number =>
+  Math.min(...flags.map((flag) => FLAG_MAX_RPE[flag] ?? Infinity));
+
 /** Flags that call for a clinician's go-ahead before hard training. */
 const NEEDS_CLEARANCE = new Set(["heart_condition", "pregnancy", "recent_surgery", "concussion"]);
 
@@ -99,7 +117,7 @@ const NEEDS_CLEARANCE = new Set(["heart_condition", "pregnancy", "recent_surgery
 export function medicalFlags(profile: Profile): string[] {
   const flags = new Set<string>();
   for (const condition of profile.conditions) {
-    flags.add(condition.endsWith("_diabetes") ? "diabetes" : condition);
+    flags.add(CONDITION_FLAGS[condition] ?? condition);
   }
   const therapies = activeTherapies(profile);
   const therapyText = therapies.flatMap((t) => [t.condition, t.clinicianRestrictions]);
@@ -547,8 +565,8 @@ export function workoutGuardrails(
     );
 
   const baseMaxRpe = clearanceHold ? 6 : deload ? 7 : holdOrReduce ? 8 : 9.5;
-  const maxRpe =
-    recovery === "recovery" ? 4 : recovery === "reduced" ? Math.min(6, baseMaxRpe) : baseMaxRpe;
+  const recoveryMaxRpe = recovery === "recovery" ? 4 : recovery === "reduced" ? 6 : Infinity;
+  const maxRpe = Math.min(baseMaxRpe, recoveryMaxRpe, conditionMaxRpe(flags));
   const maxSetsPerExercise =
     recovery === "recovery" ? 2 : recovery || clearanceHold || deload ? 3 : 6;
   const minutes = sessionLength(profile).minutes;
@@ -578,16 +596,16 @@ export function workoutGuardrails(
   const rules: string[] = [];
   if (clearanceHold) {
     rules.push(
-      "Clinician-clearance hold active: keep RPE <= 6, max 3 sets/exercise, no high-impact or heavy axial lifts.",
+      `Clinician-clearance hold active: keep RPE <= ${maxRpe}, max 3 sets/exercise, no high-impact or heavy axial lifts.`,
     );
   }
   if (deload) {
     rules.push(
-      "Deload active: reduce volume (max 3 sets/exercise, <= 12 total sets) and keep RPE <= 7.",
+      `Deload active: reduce volume (max 3 sets/exercise, <= 12 total sets) and keep RPE <= ${maxRpe}.`,
     );
   } else if (holdOrReduce && !recovery) {
     rules.push(
-      "Hold or reduce progression due to recent pain, fatigue, or missed sessions (RPE <= 8, no load increases).",
+      `Hold or reduce progression due to recent pain, fatigue, or missed sessions (RPE <= ${maxRpe}, no load increases).`,
     );
   } else if (!holdOrReduce) {
     rules.push(
@@ -892,18 +910,37 @@ const FLAG_FORBIDDEN_EXERCISES: [string, RegExp, string][] = [
   ],
 ];
 
+interface SafetyContext {
+  trainingDay: boolean;
+  flags: string[];
+  recent: RecentDay[];
+  recovery?: "reduced" | "recovery";
+}
+
 /** Validates a generated workout against OT/PT and injury restrictions, equipment, time, and safety guardrails. */
 export function checkWorkoutSafety(
   profile: Profile,
   plan: WorkoutPlan,
-  ctx: {
-    trainingDay: boolean;
-    flags: string[];
-    recent: RecentDay[];
-    recovery?: "reduced" | "recovery";
-  },
+  ctx: SafetyContext,
 ): string[] {
+  return inspectWorkout(profile, plan, ctx).problems;
+}
+
+/**
+ * The problems checkWorkoutSafety finds, and whether any of them breaks an injury, clinician or
+ * intensity (RPE or load) limit, rather than only time, equipment or number of sets.
+ */
+export function inspectWorkout(
+  profile: Profile,
+  plan: WorkoutPlan,
+  ctx: SafetyContext,
+): { problems: string[]; unsafe: boolean } {
   const problems: string[] = [];
+  let unsafe = false;
+  const breaksLimit = (problem: string) => {
+    unsafe = true;
+    problems.push(problem);
+  };
   const guardrails = workoutGuardrails(profile, ctx.flags, ctx.recent, ctx.recovery);
   const equip = availableEquipment(profile);
   // Extra sessions at other times of day follow the same rules as the main one.
@@ -957,12 +994,12 @@ export function checkWorkoutSafety(
   for (const name of movementNames) {
     for (const { text, movements } of restrictions) {
       if (movements.some((words) => matchesKeywords(name, words))) {
-        problems.push(`breaks clinician/injury restriction ("${text}"): "${name}"`);
+        breaksLimit(`breaks clinician/injury restriction ("${text}"): "${name}"`);
       }
     }
     for (const [flag, pattern, reason] of FLAG_FORBIDDEN_EXERCISES) {
       if (ctx.flags.includes(flag) && pattern.test(name)) {
-        problems.push(`breaks ${reason}: "${name}"`);
+        breaksLimit(`breaks ${reason}: "${name}"`);
       }
     }
     if (
@@ -972,7 +1009,7 @@ export function checkWorkoutSafety(
         name,
       )
     ) {
-      problems.push(`breaks lower_back restriction (heavy axial loading): "${name}"`);
+      breaksLimit(`breaks lower_back restriction (heavy axial loading): "${name}"`);
     }
     if (
       guardrails.clearanceHold &&
@@ -980,7 +1017,7 @@ export function checkWorkoutSafety(
         name,
       )
     ) {
-      problems.push(`breaks clinician-clearance hold (high-impact/heavy lift): "${name}"`);
+      breaksLimit(`breaks clinician-clearance hold (high-impact/heavy lift): "${name}"`);
     }
   }
 
@@ -989,17 +1026,19 @@ export function checkWorkoutSafety(
   for (const ex of allExercises) {
     const rpe = parseRpe(ex.intensity);
     if (ctx.recovery === "reduced" && ctx.trainingDay && main.has(ex) && rpe === null) {
-      problems.push(`"${ex.name}" needs an RPE to check the readiness limit`);
+      breaksLimit(`"${ex.name}" needs an RPE to check the readiness limit`);
     }
     if (rpe !== null && rpe > guardrails.maxRpe) {
       const why = ctx.recovery
         ? `readiness limit (max RPE ${guardrails.maxRpe})`
         : guardrails.clearanceHold
           ? "clinician-clearance hold (max RPE 6)"
-          : guardrails.deload
-            ? "deload (max RPE 7)"
-            : `safety guardrail (max RPE ${guardrails.maxRpe})`;
-      problems.push(`"${ex.name}" intensity (${ex.intensity}) exceeds ${why}`);
+          : conditionMaxRpe(ctx.flags) === guardrails.maxRpe
+            ? `medical condition limit (max RPE ${guardrails.maxRpe})`
+            : guardrails.deload
+              ? "deload (max RPE 7)"
+              : `safety guardrail (max RPE ${guardrails.maxRpe})`;
+      breaksLimit(`"${ex.name}" intensity (${ex.intensity}) exceeds ${why}`);
     }
     if (ex.sets > guardrails.maxSetsPerExercise) {
       problems.push(
@@ -1011,13 +1050,13 @@ export function checkWorkoutSafety(
       const load = parseLoad(ex.intensity);
       if (load && load.unit === prev.unit) {
         if (guardrails.holdOrReduce && load.value > prev.value) {
-          problems.push(
+          breaksLimit(
             `"${ex.name}" load (${load.value} ${load.unit}) increases over recent (${prev.value} ${prev.unit}) during hold/deload`,
           );
         } else {
           const maxJump = Math.max(prev.unit === "kg" ? 5 : 10, prev.value * 0.1);
           if (load.value > prev.value + maxJump) {
-            problems.push(
+            breaksLimit(
               `"${ex.name}" load (${load.value} ${load.unit}) exceeds progression bound from ${prev.value} ${prev.unit}`,
             );
           }
@@ -1035,7 +1074,7 @@ export function checkWorkoutSafety(
     }
   }
 
-  return problems;
+  return { problems, unsafe };
 }
 
 const exerciseKey = (names: string[]): string =>

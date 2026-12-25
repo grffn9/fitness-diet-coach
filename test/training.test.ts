@@ -4,6 +4,7 @@ import {
   availableEquipment,
   checkWorkoutSafety,
   chooseSplit,
+  FLAG_RULES,
   medicalFlags,
   needsClearance,
   nextSessionType,
@@ -11,6 +12,8 @@ import {
   splitById,
   workoutGuardrails,
 } from "../src/training.ts";
+import { CONDITIONS } from "../src/types.ts";
+import { exercisePrompt } from "../src/agents.ts";
 import { profile, WORKOUT } from "./helpers.ts";
 
 test("the split follows training days and experience", () => {
@@ -462,4 +465,119 @@ test("checkWorkoutSafety leaves which therapy exercises are due to the model and
   );
   // The hang is missing, but whether it is due today (or optional) is for the model to read in the note.
   assert.deepEqual(problems, []);
+});
+
+/** What the safety check says about one exercise for a profile, using the profile's own flags. */
+function problemsFor(
+  overrides: Record<string, unknown>,
+  exercise: { name?: string; intensity?: string },
+  extraFlags: string[] = [],
+): string[] {
+  const p = profile(overrides);
+  return checkWorkoutSafety(
+    p,
+    {
+      ...WORKOUT,
+      exercises: [
+        {
+          name: "Bench press",
+          sets: 3,
+          reps: "8",
+          rest: "2 min",
+          intensity: "RPE 5",
+          notes: "",
+          ...exercise,
+        },
+      ],
+    },
+    { trainingDay: true, flags: [...medicalFlags(p), ...extraFlags], recent: [] },
+  );
+}
+
+test("every condition offered on the profile has a hard rule", () => {
+  for (const condition of CONDITIONS) {
+    const flags = medicalFlags(profile({ conditions: [condition] }));
+    assert.equal(flags.length, 1, condition);
+    assert.ok(FLAG_RULES[flags[0] ?? ""], `${condition} has no rule`);
+  }
+});
+
+test("ticking lower back pain gives the same rule and checks as typing it", () => {
+  const ticked = { conditions: ["lower_back_pain"] };
+  const typed = { injuries: "lower back pain" };
+  assert.deepEqual(medicalFlags(profile(ticked)), ["lower_back"]);
+  assert.deepEqual(medicalFlags(profile(typed)), ["lower_back"]);
+  assert.deepEqual(medicalFlags(profile({ ...ticked, ...typed })), ["lower_back"]);
+  for (const name of ["Barbell back squat", "Conventional deadlift"]) {
+    const problems = problemsFor(ticked, { name });
+    assert.equal(problems.length, 1, name);
+    assert.match(problems[0] ?? "", /lower_back restriction/);
+    assert.deepEqual(problems, problemsFor(typed, { name }));
+  }
+  assert.deepEqual(problemsFor(ticked, { name: "Goblet squat" }), []);
+});
+
+test("blood pressure, heart conditions and pregnancy cap effort, cleared or not", () => {
+  const caps = { hypertension: 7, heart_condition: 6, pregnancy: 6 };
+  for (const [condition, cap] of Object.entries(caps)) {
+    // The number the model is told in the rule is the one the check holds it to.
+    assert.match(FLAG_RULES[condition] ?? "", new RegExp(`RPE (?:at )?${cap} or below`));
+    for (const doctorCleared of [true, false]) {
+      const p = { conditions: [condition], doctorCleared };
+      const guardrails = workoutGuardrails(profile(p), medicalFlags(profile(p)), []);
+      assert.equal(guardrails.maxRpe, cap, `${condition}, cleared: ${doctorCleared}`);
+      assert.deepEqual(problemsFor(p, { intensity: `RPE ${cap}` }), []);
+      assert.match(
+        problemsFor(p, { intensity: "RPE 9.5" }).join("\n"),
+        new RegExp(`exceeds .*\\(max RPE ${cap}\\)`),
+      );
+    }
+  }
+  assert.equal(workoutGuardrails(profile(), [], []).maxRpe, 9.5);
+});
+
+test("the lowest applicable effort cap wins, and is the only one stated", () => {
+  const deload = "deload: two or more of the last three sessions at RPE 9+";
+  const cap = (
+    conditions: string[],
+    extraFlags: string[] = [],
+    recovery?: "reduced" | "recovery",
+  ) => {
+    const p = profile({ conditions, doctorCleared: true });
+    const guardrails = workoutGuardrails(p, [...medicalFlags(p), ...extraFlags], [], recovery);
+    for (const [, rpe] of guardrails.rules.join("\n").matchAll(/RPE <= ([\d.]+)/g)) {
+      assert.equal(Number(rpe), guardrails.maxRpe);
+    }
+    return guardrails.maxRpe;
+  };
+  assert.equal(cap(["hypertension", "heart_condition"]), 6);
+  assert.equal(cap(["heart_condition"], [deload]), 6);
+  assert.equal(cap(["hypertension"], ["severe_soreness"]), 7);
+  assert.equal(cap([], ["severe_soreness"]), 8);
+  assert.equal(cap([], ["needs_clearance"]), 6);
+  assert.equal(cap(["hypertension"], [], "reduced"), 6);
+  assert.equal(cap(["heart_condition"], [deload], "recovery"), 4);
+
+  // The reason given back to the model names the cap that applied.
+  const heart = { conditions: ["heart_condition"], doctorCleared: true };
+  assert.deepEqual(problemsFor(heart, { intensity: "RPE 7" }, [deload]), [
+    '"Bench press" intensity (RPE 7) exceeds medical condition limit (max RPE 6)',
+  ]);
+});
+
+test("the exercise prompt carries the lower back rule and one effort cap", () => {
+  const p = profile({ conditions: ["lower_back_pain", "hypertension"] });
+  const prompt = JSON.parse(
+    exercisePrompt(p, {
+      date: "2026-11-30",
+      weekday: "Monday",
+      trainingDay: true,
+      sessionType: "full_body_a",
+      split: splitById("full_body", ""),
+      flags: medicalFlags(p),
+      recent: [],
+    }),
+  );
+  assert.deepEqual(prompt.medical.hardRules, [FLAG_RULES.hypertension, FLAG_RULES.lower_back]);
+  assert.equal(prompt.guardrails.maxRpe, 7);
 });

@@ -359,7 +359,7 @@ export function checkRebalance(
       );
     }
   }
-  return { value: result.value, problems };
+  return { value: result.value, problems, unsafe: result.unsafe };
 }
 
 /** Macro misses show in the preview's totals and the day's bars, so they aren't listed again. */
