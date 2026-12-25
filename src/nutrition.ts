@@ -459,15 +459,17 @@ export function brokenRules(rules: Rule[], food: string): string[] {
 }
 
 /**
- * Checks each meal's title, ingredients and drink against the user's rules. Returns one line per
- * problem, such as "Lunch: 'whole wheat wrap' (gluten)". Empty means nothing was found.
+ * Checks each meal's title, ingredients and drink against the user's rules, and what a swapped-in
+ * pantry meal still needs buying. Returns one line per problem, such as
+ * "Lunch: 'whole wheat wrap' (gluten)". Empty means nothing was found.
  */
 export function checkMeals(profile: Profile, meals: Meal[]): string[] {
   const rules = dietRules(profile);
   const problems: string[] = [];
   for (const meal of meals) {
     // Estimates of meals already eaten come without a drink.
-    for (const item of [meal.title, ...meal.ingredients, meal.drink || ""]) {
+    const foods = [meal.title, ...meal.ingredients, meal.drink || ""];
+    for (const item of [...foods, ...(meal.swap?.alsoNeeds ?? [])]) {
       const labels = brokenRules(rules, item);
       if (labels.length) problems.push(`${meal.slot}: '${item}' (${labels.join(", ")})`);
     }

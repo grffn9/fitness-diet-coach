@@ -3,18 +3,20 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { test } from "node:test";
 import { ROOT } from "../src/app.ts";
-import { Planner } from "../src/planner.ts";
+import { Planner, withCurrentWarnings } from "../src/planner.ts";
 import { ValidationError } from "../src/profile.ts";
 import { createServer, type ServerDeps } from "../src/server.ts";
 import { aggregateIngredients } from "../src/shopping.ts";
 import { Store } from "../src/store.ts";
 import {
+  acceptPantryMeal,
   checkPantryMeal,
   pantryDay,
   pantryPrompt,
   parseOwnMeal,
   parsePantryRequest,
   proposePantryMeal,
+  undoSwap,
 } from "../src/swap.ts";
 import type { DayPlan, PantryMealProposal } from "../src/types.ts";
 import { profile } from "./helpers.ts";
@@ -166,11 +168,68 @@ test("a pantry meal is checked against food-group allergies", () => {
   assert.ok(checked.problems.some((p) => /feta/.test(p) && /allergy: dairy/.test(p)));
 });
 
+/** A meal with no dairy or nuts in it, so only what it also needs can break a rule. */
+const PLAIN = {
+  title: "Chicken and spinach rice",
+  ingredients: ["150 g chicken thighs", "1 cup cooked rice", "2 handfuls spinach"],
+  instructions: "Pan-fry the chicken, wilt the spinach and serve over the rice.",
+  recipe: ["Pan-fry the chicken for 12 minutes.", "Wilt the spinach and serve over the rice."],
+};
+
+test("what a pantry meal also needs is checked against allergies, constraints and diet style", () => {
+  const cases: [Record<string, unknown>, item: string, label: string][] = [
+    [{ allergies: "peanuts" }, "2 tbsp peanut butter", "allergy: peanuts"],
+    [{ constraints: ["dairy_free"] }, "50 g parmesan cheese", "dairy"],
+    [{ dietStyle: "pescatarian" }, "50 g bacon", "not pescatarian"],
+  ];
+  for (const [rules, item, label] of cases) {
+    const store = storeWith(planFor(TODAY), rules);
+    const planner = new Planner(estimateAsker(() => ({})).asker, store, () => NOW);
+    const req = parsePantryRequest({ date: TODAY, replaces: LUNCH, ingredients: HAVE });
+    const day = pantryDay(planner, store, req, NOW);
+    const about = (alsoNeeds: string[]) =>
+      checkPantryMeal(pantryAnswer(PLAIN, { alsoNeeds }), day).problems.filter((p) =>
+        p.includes("alsoNeeds"),
+      );
+    assert.deepEqual(about(["1 lemon", item]), [
+      `breaks the user's rules: Lunch: '${item}' (${label}). Replace it in alsoNeeds.`,
+    ]);
+    assert.deepEqual(about(["1 lemon"]), []);
+  }
+});
+
+test("a rule break left in what a pantry meal needs is a warning on the proposal and the day", async () => {
+  const store = storeWith(planFor(TODAY), { constraints: ["dairy_free"] });
+  const { asker, calls } = estimateAsker(() =>
+    pantryAnswer(PLAIN, { alsoNeeds: ["50 g parmesan cheese", "1 lemon"] }),
+  );
+  const planner = new Planner(asker, store, () => NOW);
+  const req = parsePantryRequest({ date: TODAY, replaces: LUNCH, ingredients: HAVE });
+  const proposal = await proposePantryMeal(planner, store, req, NOW);
+  const warning = "Lunch: '50 g parmesan cheese' (dairy)";
+  assert.equal(calls.length, 2);
+  assert.match(String(calls[1]!.messages.at(-1)!.content), /parmesan cheese' \(dairy\)/);
+  assert.deepEqual(proposal.warnings, [warning]);
+  assert.deepEqual(proposal.issues, [], "it isn't repeated under the time limits");
+
+  const added = acceptPantryMeal(planner, store, proposal.id, NOW);
+  assert.deepEqual(added.meals.warnings, [warning]);
+  const allergic = profile({ allergies: "lemon" });
+  assert.deepEqual(
+    withCurrentWarnings(added, allergic, TODAY)?.meals.warnings,
+    ["Lunch: '1 lemon' (allergy: lemon)"],
+    "a saved day follows the profile as it is now",
+  );
+  const undone = undoSwap(planner, store, TODAY, { index: 1, title: PLAIN.title }, NOW);
+  assert.deepEqual(undone.meals.warnings, []);
+});
+
 test("a pantry meal with an allergen or alcohol never beats a safe one with more problems", async () => {
   const safe = pantryAnswer({ ingredients: ["2 slices bread"], recipe: [], instructions: "" });
   for (const unsafe of [
     pantryAnswer({ ingredients: ["150 g chicken thighs", "peanut sauce"] }),
     pantryAnswer({ alcoholDrinks: 1 }),
+    pantryAnswer({}, { alsoNeeds: ["2 tbsp peanut butter"] }),
   ]) {
     const store = storeWith(planFor(TODAY), { allergies: "peanut" });
     const { asker, calls } = estimateAsker((attempt) => (attempt === 1 ? unsafe : safe));
