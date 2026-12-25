@@ -527,6 +527,124 @@ test("alcohol is found in drinks and ingredients but not in alcohol-free swaps",
   }
 });
 
+test("cocktails, spirits, liqueurs, wines and beers are found by name", () => {
+  for (const text of [
+    "Mojito",
+    "2 mojitos",
+    "Classic negroni",
+    "Baileys on ice",
+    "Bailey’s hot chocolate",
+    "Piña colada",
+    "Caipirinha",
+    "Daiquiri",
+    "Espresso martini",
+    "Moscow mule",
+    "Old Fashioned",
+    "Old-fashioned with orange peel",
+    "Bloody Mary",
+    "White Russian",
+    "Manhattan",
+    "Aperol and soda",
+    "Campari and orange juice",
+    "Kahlúa coffee",
+    "1 tbsp Cointreau",
+    "Triple sec",
+    "Amaretto sour",
+    "Limoncello",
+    "Jägermeister",
+    "Crème de menthe",
+    "Irish cream",
+    "Absinthe",
+    "Cachaça",
+    "Assorted whiskies",
+    "Jack and Coke",
+    "Soda water with bitters",
+    "Glass of port",
+    "Port-poached pears",
+    "Glass of rosé",
+    "Pinot noir",
+    "Pilsner",
+    "White Claw",
+    "Spiked lemonade",
+  ]) {
+    assert.ok(mentionsAlcohol(text), text);
+  }
+});
+
+test("alcohol-free versions of a drink aren't alcohol", () => {
+  for (const text of [
+    "Virgin mojito",
+    "Virgin margarita",
+    "Virgin frozen strawberry daiquiri",
+    "Virgin piña colada",
+    "Virgin gin and tonic",
+    "Mojito (virgin)",
+    "Mojito mocktail",
+    "Mocktail mojito",
+    "Non-alcoholic negroni",
+    "Negroni (non-alcoholic)",
+    "Mojito, alcohol-free",
+    "Heineken 0.0",
+    "Heineken 0.0 beer",
+    "Guinness 0.0 (330 ml)",
+  ]) {
+    assert.ok(!mentionsAlcohol(text), text);
+  }
+  for (const text of [
+    "Virgin mojito with a shot of rum",
+    "Virgin mojito or a margarita",
+    "Virgin avocado oil and gin",
+    "Red wine, virgin mojito",
+    "Gin or a mocktail",
+    "Extra virgin olive oil and white wine",
+    "Extra-virgin olive oil, vodka sauce",
+    "Hard seltzer, zero sugar",
+  ]) {
+    assert.ok(mentionsAlcohol(text), text);
+  }
+});
+
+test("foods that share a word with a drink aren't alcohol", () => {
+  for (const text of [
+    "1/2 cup old-fashioned oats",
+    "Old-fashioned (rolled) oats",
+    "Old-fashioned or quick oats",
+    "Rolled oats, old-fashioned",
+    "Old-fashioned chicken soup",
+    "Campari tomatoes",
+    "Campari or cherry tomatoes",
+    "Black Russian tomatoes",
+    "Manhattan clam chowder",
+    "Malibu chicken",
+    "Port Salut cheese",
+    "Porterhouse steak",
+    "Corona beans",
+    "Maraschino cherries",
+    "Shrimp cocktail with cocktail sauce",
+    "Fruit cocktail",
+    "Scotch bonnet pepper",
+    "Scotch egg",
+    "Margarita pizza",
+    "Champagne vinegar",
+    "Red wine vinaigrette",
+    "Champagne mango",
+    "Bourbon vanilla extract",
+    "Sugar alcohols",
+    "Piña colada smoothie",
+    "Irish cream coffee creamer",
+    "Rosé pasta sauce",
+    "Rose water",
+    "Extra virgin olive oil",
+    "Crostini",
+    "Spritz of lemon juice",
+    "Clam liquor",
+    "Bitter greens",
+    "Sour cream",
+  ]) {
+    assert.ok(!mentionsAlcohol(text), text);
+  }
+});
+
 test("a plan inside the targets and limits has no problems", () => {
   assert.deepEqual(checkMealLimits(profile(), day(), TARGETS, LIMITS), []);
   const guidance = mealGuidance(day(), LIMITS);

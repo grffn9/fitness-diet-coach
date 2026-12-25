@@ -625,20 +625,101 @@ export function mealLimits(
   };
 }
 
-const ALCOHOL =
-  /\b(alcohol|alcoholic|beers?|wines?|ales?|lagers?|stouts?|ipas?|ciders?|vodka|gin|rum|whiske?y|bourbon|scotch|tequila|mezcal|brandy|cognac|sake|soju|mirin|liqueurs?|prosecco|champagne|cava|cocktails?|margaritas?|sangria|spritz|mimosas?|hard seltzers?|sherry|vermouth|marsala)\b/;
-const ALCOHOL_ALLOW =
-  /(\b(non[- ]?alcoholic|alcohol[- ]free|zero[- ]proof|de-?alcoholi[sz]ed)|\b0\.0%?)[\w ]*|\b(no|without|skip|avoid) (alcohol|beer|wine)\b|\b(red wine|white wine|rice wine|wine|cider|sherry|malt|beer) vinegar\b|\bginger (ale|beer)\b|\broot beer\b|\bvanilla extract\b/g;
+/** Zero-alcohol versions of these are sold as "0.0" or "zero". */
+const BEER =
+  "beers?|ales?|lagers?|stouts?|ipas?|pilsn?ers?|pilseners?|porters?|heineken|budweiser|guinness|peroni|" +
+  "corona(?! beans?)";
+// Names match text cleaned by `drinkText`: lower case, without accents or curly apostrophes. A name that
+// is also a food says here which foods it isn't.
+const ALCOHOL = new RegExp(
+  "\\b(?:" +
+    [
+      "alcohol|alcoholic|booze|boozy|cocktails?|liquors?|spirits|aperitifs?|digestifs?|bitters",
+      BEER,
+      "ciders?|hefeweizens?|witbiers?|lambics?|saisons?|kolsch|dunkels?|doppelbocks?|bocks?|dubbels?|tripels?",
+      "radlers?|shand(?:y|ies)|modelo|bud light|coors|miller lite|michelob|stella artois|tecate|dos equis",
+      "white claws?|(?:hard|spiked) (?:seltzers?|lemonades?|kombuchas?|(?:iced )?teas?|coffees?|punch|eggnog|cocoa|hot chocolate)",
+      "wines?|prosecco|champagnes?|cava|sherry|vermouth|marsala|sangrias?|frose|gluhwein|glogg|mead|vin santo|vinho verde",
+      "merlot|cabernet|sauvignon|chardonnay|pinot|riesling|shiraz|syrah|zinfandel|malbec|tempranillo|moscato",
+      "rioja|chianti|bordeaux|burgundy(?! truffles?)|beaujolais|sancerre|chablis|barolo|lambrusco|sauternes",
+      // "Port" alone is also a place, and Port Salut is a cheese.
+      "madeira(?! cakes?)|(?:tawny|ruby) port|port(?=[- ](?:reduction|sauce|jus|glaze|poached|braised)|\\s*(?:$|[,.;:()/]|(?:and|or|with|for|in|on)\\b))",
+      "vodkas?|gins?|rums?|whisk(?:e?ys?|ies)|bourbons?|scotch|tequilas?|reposado|mezcals?|brand(?:y|ies)|cognacs?|armagnac|calvados",
+      "grappa|pisco|cachaca|absinthe|a[kq][uv]avit|schnapps|ouzo|raki|arak|eau de vie|slivovitz|moonshine|everclear|pulque",
+      "sake|soju|mirin|shochu|umeshu|makgeolli|baijiu|shaoxing",
+      "smirnoff|absolut|grey goose|tito'?s|bacardi|captain morgan|jack daniel'?s?|jim beam|jameson|maker'?s mark",
+      "johnnie walker|hennessy|jose cuervo|don julio|casamigos|tanqueray|bombay sapphire|beefeater|hendrick'?s",
+      "liqueurs?|bailey'?s|kahlua|cointreau|triple sec|grand marnier|curacao|amaretto|disaronno|frangelico|chambord",
+      "aperol|campari|cynar|amaro|fernet|chartreuse|drambuie|galliano|midori|sambuca|limoncello|kirsch(?:wasser)?",
+      "jagermeister|st\\.?[- ]germain|tia maria|malibu(?! (?:chicken|burgers?))|southern comfort|pimm'?s|advocaat",
+      "irish cream|creme de (?:menthe|cacao|cassis|violette|mure|banane)",
+      "margaritas?|spritz|mimosas?|mojitos?|negronis?|daiquiris?|(?:apple|mar)tinis?|cosmopolitans?|cosmos?|caipirinhas?",
+      "caipiroskas?|mai[- ]tais?|pina coladas?|palomas?|bellinis?|gimlets?|sidecars?(?! of\\b)|boulevardiers?|sazeracs?",
+      "manhattans?(?![- ](?:style|clam|chowder|strip|steak))|mint juleps?|highballs?|hot todd(?:y|ies)|bloody (?:mar(?:ys?|ies)|caesars?)",
+      "(?:black|white) russians?(?! (?:tomato(?:es)?|rye|bread|kale|dressing)\\b)|micheladas?|cheladas?|long island iced teas?",
+      "(?:tom|john) collins|french 75|mules?|dark (?:and|&|'?n'?) stormy|sex on the beach|harvey wallbangers?|screwdrivers?",
+      "fuzzy navels?|singapore slings?|planter'?s punch|kir royales?|irish coffees?(?! creamer)|carajillos?|cuba libres?|mezcalitas?",
+      "kamikazes?|mudslides?(?! (?:pie|cake|cookies?|brownies?))|jack (?:and|&) coke|jell-?o shots?|lynchburg lemonades?",
+      // An "old-fashioned" is a drink, but old-fashioned oats or soup is a food.
+      "old[- ]fashioneds?(?=\\s*(?:$|[,.;:()/]|(?:cocktail|and|or|with|made|for|on|in)\\b))",
+    ].join("|") +
+    ")\\b",
+);
+/** Up to two words before a drink, as in "virgin frozen strawberry margarita". */
+const DRINK_STYLE =
+  "(?:(?!(?:and|or|with|plus|for|add|to|the|an?|oil|olive|coconut)\\b)[\\w'-]+ ){0,2}?";
+const ALCOHOL_FREE = "non[- ]?alcoholic|alcohol[- ]free|zero[- ]proof|de-?alcoholi[sz]ed";
+// Alcohol-free drinks, and foods named after a drink or with one in their name.
+const ALCOHOL_ALLOW = new RegExp(
+  [
+    "(?:\\b(?:" + ALCOHOL_FREE + ")|\\b0\\.0%?)[\\w ]*",
+    "\\b(?:no|without|skip|avoid) (?:alcohol|beer|wine)\\b",
+    // Only the drink named goes: "virgin mojito with rum" still has the rum.
+    "(?<!\\bextra[- ])\\b(?:virgin|mocktail) " + DRINK_STYLE + ALCOHOL.source,
+    ALCOHOL.source + " " + DRINK_STYLE + "mocktails?\\b",
+    // After the drink, as in "mojito (virgin)". What follows must end there, so that "red wine,
+    // virgin mojito" keeps the wine.
+    ALCOHOL.source +
+      "[ ,(]+(?:virgin|mocktail|no alcohol|without alcohol|" +
+      ALCOHOL_FREE +
+      ")(?=\\s*(?:$|[),.;]))",
+    "\\b(?:" + BEER + ") (?:0\\.0\\b%?(?: beer)?|zero\\b(?! (?:sugar|carbs?|calories?)))",
+    ALCOHOL.source + "(?: wine)? (?:vinegar|vinaigrette)\\b",
+    "\\b(?:red wine|white wine|rice wine|wine|cider|sherry|malt|beer|spirits?) vinegar\\b",
+    "\\bginger (?:ale|beer)\\b|\\b(?:root|birch) beer\\b|\\bvanilla extract\\b|\\bbourbon vanilla\\b",
+    "\\bsugar alcohols?\\b|\\b(?:clam|oyster|mussel|mushroom|pot|cooking) liquor\\b",
+    "\\b(?:shrimp|prawn|crab|lobster|oyster|seafood|fruit|juice) cocktails?\\b",
+    "\\bcocktail (?:sauce|tomato(?:es)?|onions?|sausages?|shrimp|wieners?|franks?|cucumbers?|peanuts|nuts)\\b",
+    "\\bcampari(?:[- ](?:or|vine|on|the|cherry|style))*[- ]tomato(?:es)?\\b|\\btomato(?:es)?[ ,(]+campari\\b",
+    "\\bscotch (?:bonnets?|eggs?|broth)\\b|\\bchampagne (?:mango(?:e?s)?|grapes?)\\b",
+    "\\bmargarita (?:pizzas?|flatbreads?)\\b|\\bmimosa (?:salad|eggs?)\\b|\\beggs? mimosa\\b|\\bspritz (?:of|cookies?)\\b",
+    "\\b(?:pina colada|mojito|daiquiri|margarita)[- ](?:flavou?red |inspired |style )?(?:protein |green )?(?:smoothies?|overnight oats|oatmeal|yogurt|parfaits?|chia|fruit salad|shakes?)\\b",
+    "\\b(?:irish cream|bailey'?s|amaretto|kahlua) (?:flavou?red )?(?:coffee )?(?:creamer|syrup)\\b",
+    "\\boat(?:s|meal)[ ,(]+old[- ]fashioned\\b|\\bold[- ]fashioned[ ,(]+(?:(?!with\\b)\\w+[-, )(]+){0,3}?oat(?:s|meal)\\b",
+  ].join("|"),
+  "g",
+);
+
+/** The text as the alcohol patterns read it. Rosé becomes "rose wine", unlike rose water. */
+function drinkText(text: string): string {
+  return text
+    .toLowerCase()
+    .normalize("NFC")
+    .replace(/\brosé(?: wine)?(?! (?:pasta|sauce|tteokbokki))/g, "rose wine")
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .replace(/[‘’]/g, "'");
+}
 
 /** True when the text names an alcoholic drink or ingredient, ignoring alcohol-free swaps. */
 export function mentionsAlcohol(text: string): boolean {
-  return ALCOHOL.test(text.toLowerCase().replace(ALCOHOL_ALLOW, " "));
+  return ALCOHOL.test(drinkText(text).replace(ALCOHOL_ALLOW, " "));
 }
 
 /** Words that may come between "skip the" and the alcohol, as in "a shot of" or "red" wine. */
 const ALCOHOL_MEASURE = new RegExp(
   "\\b(?:(?:shots?|splash(?:es)?|dash(?:es)?|glass(?:es)?|bottles?|cans?|pints?|floats?) of (?:the )?|" +
-    `(?:red|white|ros[eé]|sparkling|dry|dark|light|spiced|house) )+(?=${ALCOHOL.source})`,
+    `(?:red|white|rose|sparkling|dry|dark|light|spiced|house) )+(?=${ALCOHOL.source})`,
   "g",
 );
 
@@ -648,8 +729,7 @@ const ALCOHOL_MEASURE = new RegExp(
  * it does.
  */
 export function addsAlcohol(change: string): boolean {
-  const text = change
-    .toLowerCase()
+  const text = drinkText(change)
     .replace(ALCOHOL_ALLOW, (allowed) => {
       // "No beer" stays, so isTakenOff can read the whole of "no beer or wine".
       if (/^(?:no|without|skip|avoid) /.test(allowed)) return allowed;
