@@ -363,6 +363,25 @@ test("a planned meal replaced by a logged one leaves its cooking time to an extr
   assert.equal(cooking(), 20, "lunch was never cooked");
 });
 
+test("a planned meal replaced by a logged one leaves its cooking time to a pantry meal replacing another", () => {
+  const store = storeWith(
+    planFor(TODAY, () => ({ prepMinutes: 20 })),
+    { cookingMinutes: 60 },
+  );
+  const planner = new Planner(estimateAsker(() => ({})).asker, store, () => NOW);
+  const req = parsePantryRequest({
+    date: TODAY,
+    replaces: { index: 2, title: "Dinner bowl" },
+    ingredients: HAVE,
+  });
+  const cooking = () => pantryDay(planner, store, req, NOW).limits.cookingMinutes;
+  assert.equal(cooking(), 20, "with nothing logged, breakfast and lunch are still cooked");
+  store.saveMealLog(logged({ title: "Pretzel" }));
+  assert.equal(cooking(), 20, "a logged extra replaces nothing");
+  store.saveMealLog(logged({ replaces: { slot: "Lunch", title: "Lunch bowl" } }));
+  assert.equal(cooking(), 40, "lunch was never cooked");
+});
+
 test("a pantry meal's shopping list is only what it also needs", () => {
   const plan = planFor(TODAY);
   plan.meals.meals[1] = {
