@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import http from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isIP } from "node:net";
 import path from "node:path";
 import { BackendError } from "model-backends";
 import { ACCESS_HEADER, ACCESS_LOGOUT_PATH, AccessDenied, type AccessVerifier } from "./access.ts";
@@ -278,6 +279,11 @@ export interface ServerDeps {
   planners?: Map<string, Planner>;
   host?: string;
   allowedOrigins?: readonly string[];
+  /**
+   * Counts failed sign-ins by the last X-Forwarded-For address, not the connection's. Only safe
+   * when every request comes through a proxy that sets it, since anyone else can make one up.
+   */
+  trustProxy?: boolean;
   publicDir: string;
   now?: () => Date;
   log?: (message: string) => void;
@@ -579,6 +585,13 @@ function getUserPlanner(
   return planner;
 }
 
+function clientAddress(req: IncomingMessage, trustProxy: boolean): string | undefined {
+  // The nearest proxy adds the address it saw to the end. The rest is whatever the client sent.
+  const forwarded = trustProxy ? req.headers["x-forwarded-for"] : undefined;
+  const last = forwarded?.toString().split(",").at(-1)?.trim();
+  return last && isIP(last) ? last : req.socket.remoteAddress;
+}
+
 /** A file the server couldn't read or write. The text of such an error has the file's path. */
 const isFileError = (error: unknown): boolean =>
   error instanceof DataFileError || (error instanceof Error && "path" in error);
@@ -737,7 +750,7 @@ export function createServer(deps: ServerDeps): http.Server {
         switch (route) {
           case "POST /api/auth/register": {
             const body = (await readJson(req)) as Record<string, unknown>;
-            const { user, token } = deps.auth.register(body?.username, body?.password, {
+            const { user, token } = await deps.auth.register(body?.username, body?.password, {
               previousToken: currentToken,
             });
             return sendJson(
@@ -752,8 +765,9 @@ export function createServer(deps: ServerDeps): http.Server {
           }
           case "POST /api/auth/login": {
             const body = (await readJson(req)) as Record<string, unknown>;
-            const { user, token } = deps.auth.login(body?.username, body?.password, {
+            const { user, token } = await deps.auth.login(body?.username, body?.password, {
               previousToken: currentToken,
+              address: clientAddress(req, deps.trustProxy ?? false),
             });
             return sendJson(
               res,
@@ -1144,7 +1158,9 @@ export function createServer(deps: ServerDeps): http.Server {
         return sendJson(res, 400, { error: error.message, problems: error.problems }, cors);
       }
       if (error instanceof AuthError) {
-        return sendJson(res, error.status, { error: error.message }, cors);
+        const wait = error.retryAfterSeconds;
+        const headers = wait === undefined ? cors : { ...cors, "retry-after": String(wait) };
+        return sendJson(res, error.status, { error: error.message }, headers);
       }
       if (error instanceof InvalidMenuImageError) {
         return sendJson(
