@@ -324,6 +324,88 @@ test("a change that removes an allergen isn't reported", () => {
   }
 });
 
+/** What's wrong with a cola ordered with this change, with `maxDrinks` left today. */
+function colaCheck(change: string, maxDrinks = 0) {
+  const { value, problems } = checkDiningRecommendations(
+    { meals: [], drinks: [{ name: "Cola", modifications: [change] }] },
+    profile(),
+    maxDrinks,
+    "No alcohol: you don't drink.",
+  );
+  return { warnings: value!.drinks[0]!.warnings, problems };
+}
+
+test("a change that adds alcohol is reported when none is allowed", () => {
+  for (const change of [
+    "Add a shot of rum",
+    "Swap the cola for a beer",
+    "Swap the wine for a glass of prosecco",
+    "Swap the sparkling water for red wine",
+    "Swap the alcohol-free beer for a lager",
+    "Use alcohol-free beer and add a shot of vodka",
+    "Swap in a beer for the cola",
+    "Hold the ice and add rum",
+    "Skip the wine and add a beer",
+    "Don't skip the rum",
+    "No extra shot of rum",
+    "Rum on the side",
+  ]) {
+    const { warnings, problems } = colaCheck(change);
+    assert.deepEqual(warnings, ["no alcohol allowed"], change);
+    assert.deepEqual(
+      problems,
+      [`'${change}' adds alcohol to Cola. No alcohol: you don't drink.`],
+      change,
+    );
+  }
+});
+
+test("a change that takes alcohol out isn't reported", () => {
+  for (const change of [
+    "Swap the wine for sparkling water",
+    "Swap the glass of red wine for sparkling water",
+    "Swap the beer for an alcohol-free beer",
+    "Replace the rum and cola with a plain cola",
+    "Hold the rum",
+    "Skip the shot of rum",
+    "Don't add a splash of brandy",
+    "No alcohol",
+    "No beer or wine",
+    "No red wine or brandy",
+    "Leave out the white wine",
+    "Sparkling water instead of wine",
+    "Ask for the rum-free version",
+    "Swap the cola for ginger beer",
+    "Red wine vinegar on the side",
+  ]) {
+    assert.deepEqual(colaCheck(change), { warnings: [], problems: [] }, change);
+  }
+});
+
+test("a change that adds alcohol is left alone when a drink is allowed", () => {
+  assert.deepEqual(colaCheck("Add a shot of rum", 1), { warnings: [], problems: [] });
+});
+
+test("a pick whose changes add alcohol is sent back, then dropped before saving", async () => {
+  const store = new Store(":memory:");
+  store.saveProfile(profile());
+  const { asker, calls } = diningAsker(() =>
+    goodDiningResponse({
+      drinks: [{ name: "Sparkling water", modifications: ["Add a shot of rum"] }],
+    }),
+  );
+  const record = await recommendDining(
+    asker,
+    store,
+    parseDiningRequest({ menuText: "Grilled Salmon, Herb Chicken Salad, Sparkling Water" }, TODAY),
+    { now: () => NOW },
+  );
+  assert.equal(calls.length, 2);
+  assert.match(calls[1]!.messages.at(-1)!.content, /'Add a shot of rum' adds alcohol/);
+  assert.deepEqual(record.recommendations.drinks, []);
+  assert.match(record.recommendations.warnings.join(), /^Excluded drink .*\(no alcohol allowed\)$/);
+});
+
 test("a wheat bun or tortilla can be swapped out or skipped, but not swapped in", () => {
   const warnings = (change: string) =>
     checkDiningRecommendations(

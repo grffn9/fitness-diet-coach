@@ -634,6 +634,34 @@ export function mentionsAlcohol(text: string): boolean {
   return ALCOHOL.test(text.toLowerCase().replace(ALCOHOL_ALLOW, " "));
 }
 
+/** Words that may come between "skip the" and the alcohol, as in "a shot of" or "red" wine. */
+const ALCOHOL_MEASURE = new RegExp(
+  "\\b(?:(?:shots?|splash(?:es)?|dash(?:es)?|glass(?:es)?|bottles?|cans?|pints?|floats?) of (?:the )?|" +
+    `(?:red|white|ros[eé]|sparkling|dry|dark|light|spiced|house) )+(?=${ALCOHOL.source})`,
+  "g",
+);
+
+/**
+ * True when a change to a dish or drink, such as "add a shot of rum", puts alcohol in. Alcohol the
+ * change takes off, as in "swap the wine for sparkling water", doesn't count; when that's unclear,
+ * it does.
+ */
+export function addsAlcohol(change: string): boolean {
+  const text = change
+    .toLowerCase()
+    .replace(ALCOHOL_ALLOW, (allowed) => {
+      // "No beer" stays, so isTakenOff can read the whole of "no beer or wine".
+      if (/^(?:no|without|skip|avoid) /.test(allowed)) return allowed;
+      // An alcohol-free drink ends where the change goes on, as in "alcohol-free beer and add rum".
+      const rest = allowed.search(/\b(?:for|with|and|plus|add)\b/);
+      return rest < 0 ? " " : ` ${allowed.slice(rest)}`;
+    })
+    .replace(ALCOHOL_MEASURE, "");
+  return [...text.matchAll(new RegExp(`${ALCOHOL.source}(?!-free\\b)`, "g"))].some(
+    ({ 0: found, index }) => !isTakenOff(text, index, index + found.length),
+  );
+}
+
 /** Standard drinks a meal counts for: its own count, or 1 when its drink is alcoholic. */
 export function mealDrinks(meal: Pick<Meal, "alcoholDrinks" | "drink">): number {
   const counted = Number.isFinite(meal.alcoholDrinks) ? Math.max(0, meal.alcoholDrinks) : 0;

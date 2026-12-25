@@ -14,7 +14,13 @@ import {
   progressOf,
 } from "./agents.ts";
 import { ImageBackendUnavailableError, isInvalidImageError, isTextOnlyRejection } from "./app.ts";
-import { brokenRules, dietRules, drinkingAllowance, mentionsAlcohol } from "./nutrition.ts";
+import {
+  addsAlcohol,
+  brokenRules,
+  dietRules,
+  drinkingAllowance,
+  mentionsAlcohol,
+} from "./nutrition.ts";
 import { dayIntake } from "./intake.ts";
 import { dayTargets, drinksBetween } from "./planner.ts";
 import { calendarDateProblem, isCalendarDate, Reader, ValidationError } from "./profile.ts";
@@ -570,6 +576,13 @@ function inspectItemRules(
     problems.push(
       `${item.name} has ${effectiveAlcohol} standard drinks, above today's limit of ${maxDrinksToday}`,
     );
+  }
+
+  if (maxDrinksToday === 0) {
+    for (const change of item.modifications.filter(addsAlcohol)) {
+      hardReasons.add("no alcohol allowed");
+      problems.push(`'${change}' adds alcohol to ${item.name}. ${drinkingNote}`);
+    }
   }
 
   return {
