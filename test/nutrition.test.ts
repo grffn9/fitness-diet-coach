@@ -12,7 +12,7 @@ import {
   mentionsAlcohol,
   weightTrend,
 } from "../src/nutrition.ts";
-import type { CheckIn, Meal, MealLimits, Targets } from "../src/types.ts";
+import type { CheckIn, Meal, MealLimits, Profile, Targets } from "../src/types.ts";
 import { profile } from "./helpers.ts";
 
 const meal = (
@@ -82,10 +82,63 @@ test("too little weight data gives no trend", () => {
   assert.equal(weightTrend(p, [{ date: "2026-11-26", weightKg: 79 }]).latestKg, 79);
 });
 
-test("pregnancy never gets a deficit", () => {
-  const p = profile({ goal: "lose_fat", sex: "female", conditions: ["pregnancy"] });
-  const t = dailyTargets(p, [], { trainingDay: true, pregnancy: true });
-  assert.ok(t.why.includes("No calorie deficit during pregnancy."));
+/** Weigh-ins a week apart, the last on 2026-11-26. */
+const weighIns = (...kgs: [number, number, number]): CheckIn[] =>
+  ["2026-11-12", "2026-11-19", "2026-11-26"].map((date, i) => ({ date, weightKg: kgs[i]! }));
+
+const pregnant = (goal: Profile["goal"]) =>
+  profile({
+    goal,
+    sex: "female",
+    heightCm: 165,
+    weightKg: 70,
+    activityLevel: "light",
+    conditions: ["pregnancy"],
+  });
+
+const TREND_CUT = /flat|Gaining over|−150|−100 kcal to limit/;
+
+test("pregnancy never gets a deficit from the goal", () => {
+  for (const goal of ["lose_fat", "recomposition"] as const) {
+    const t = dailyTargets(pregnant(goal), [], { trainingDay: true, pregnancy: true });
+    // 1420.25 × 1.375 = 1953, +100 for training.
+    assert.equal(t.calories, 2050);
+    assert.ok(t.why.includes("No weight-loss calorie deficit during pregnancy."));
+  }
+});
+
+test("a flat or rising weight never lowers calories during pregnancy", () => {
+  const options = { trainingDay: true, pregnancy: true };
+  const flat = dailyTargets(pregnant("lose_fat"), weighIns(70, 70, 70), options);
+  assert.equal(flat.calories, 2050);
+  // At the latest 70.8 kg: 1428.25 × 1.375 = 1964, +100 for training.
+  const rising = dailyTargets(pregnant("lose_fat"), weighIns(70, 70.4, 70.8), options);
+  assert.equal(rising.calories, 2060);
+  for (const t of [flat, rising]) {
+    assert.ok(t.why.includes("No weight-loss calorie deficit during pregnancy."));
+    assert.doesNotMatch(t.why.join(" "), TREND_CUT);
+  }
+});
+
+test("gaining fast doesn't lower a muscle or strength target during pregnancy", () => {
+  for (const goal of ["build_muscle", "strength"] as const) {
+    const p = pregnant(goal);
+    const gaining = weighIns(70, 70.5, 71);
+    const options = { trainingDay: true, pregnancy: true };
+    const steady = dailyTargets(p, gaining.slice(-1), options);
+    const t = dailyTargets(p, gaining, options);
+    assert.equal(t.calories, steady.calories);
+    assert.doesNotMatch(t.why.join(" "), TREND_CUT);
+    // The same weigh-ins still trim the target without a pregnancy.
+    assert.equal(dailyTargets(p, gaining, { trainingDay: true }).calories, steady.calories - 100);
+  }
+});
+
+test("losing weight fast still raises calories during pregnancy", () => {
+  const options = { trainingDay: true, pregnancy: true };
+  const t = dailyTargets(pregnant("lose_fat"), weighIns(72, 71, 70), options);
+  assert.equal(t.calories, 2200);
+  assert.ok(t.why.some((w) => w.includes("+150 kcal")));
 });
 
 test("the constraint check catches gluten but allows gluten-free swaps", () => {
