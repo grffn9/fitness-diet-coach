@@ -9,6 +9,7 @@ WORKDIR /app
 COPY .npmrc package.json package-lock.json ./
 RUN npm ci --omit=dev
 
+COPY config ./config
 COPY public ./public
 COPY src ./src
 
