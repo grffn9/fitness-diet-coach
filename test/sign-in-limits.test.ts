@@ -204,13 +204,97 @@ test("behind a trusted proxy, the address is the last one forwarded", async () =
   });
 });
 
+function signUp(base: string, username: string, forwardedFor?: string): Promise<Response> {
+  return fetch(`${base}/api/auth/register`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      ...(forwardedFor ? { "x-forwarded-for": forwardedFor } : {}),
+    },
+    body: JSON.stringify({ username, password: PASSWORD }),
+  });
+}
+
+test("after ten sign-ups from one address, more are refused until the window ends", async () => {
+  let now = Date.parse("2026-12-01T12:00:00Z");
+  const auth = new AuthStore(":memory:", { now: () => now });
+  for (let i = 0; i < 10; i++) {
+    await auth.register(`user-${i}`, PASSWORD, { address: HOME });
+  }
+
+  now += 5 * 60_000;
+  await assert.rejects(auth.register("late", PASSWORD, { address: HOME }), (error: unknown) => {
+    assert.ok(error instanceof AuthError);
+    assert.equal(error.status, 429);
+    assert.equal(error.message, "Too many sign-ups. Try again in 10 minutes.");
+    assert.equal(error.retryAfterSeconds, 600);
+    return true;
+  });
+  assert.equal(auth.findUser("late"), null);
+  assert.ok(await auth.register("neighbor", PASSWORD, { address: ELSEWHERE }));
+  assert.ok(await auth.login("user-0", PASSWORD, { address: HOME }), "sign-in still works");
+
+  now += 10 * 60_000;
+  assert.ok(await auth.register("late", PASSWORD, { address: HOME }));
+});
+
+test("sign-ups refused for their username or password don't count", async () => {
+  const auth = new AuthStore(":memory:");
+  await auth.register("alice", PASSWORD, { address: HOME });
+  for (let i = 0; i < 15; i++) {
+    await assert.rejects(auth.register("alice", PASSWORD, { address: HOME }), status(409));
+    await assert.rejects(auth.register("bob", "short", { address: HOME }), /8–200 characters/);
+  }
+  assert.ok(await auth.register("bob", PASSWORD, { address: HOME }));
+});
+
+test("a burst of sign-ups can't get past the limit, and a refused one isn't hashed", async () => {
+  const auth = new AuthStore(":memory:");
+  let hashed = 0;
+  const signUps = Array.from({ length: 10 }, async (_, i) => {
+    await auth.register(`user-${i}`, PASSWORD, { address: HOME });
+    hashed++;
+  });
+  // Hashes wait in line, so a refusal that comes before the first is done didn't join it.
+  await assert.rejects(auth.register("late", PASSWORD, { address: HOME }), status(429));
+  assert.equal(hashed, 0);
+  await Promise.all(signUps);
+  assert.equal(auth.listUsers().length, 10);
+});
+
+test("the server limits sign-ups by the connection's address, not a forwarded one", async () => {
+  await withServer(new AuthStore(":memory:"), {}, async (base) => {
+    for (let i = 0; i < 10; i++) {
+      assert.equal((await signUp(base, `user-${i}`, `192.0.2.${i}`)).status, 201);
+    }
+    const refused = await signUp(base, "late", "192.0.2.50");
+    assert.equal(refused.status, 429);
+    const seconds = Number(refused.headers.get("retry-after"));
+    assert.ok(seconds > 0 && seconds <= 900, String(seconds));
+    assert.match(
+      ((await refused.json()) as { error: string }).error,
+      /^Too many sign-ups\. Try again in \d+ minutes?\.$/,
+    );
+  });
+});
+
+test("behind a trusted proxy, sign-ups are limited by the last address forwarded", async () => {
+  await withServer(new AuthStore(":memory:"), { trustProxy: true }, async (base) => {
+    for (let i = 0; i < 10; i++) {
+      assert.equal((await signUp(base, `user-${i}`, `198.51.100.${i}, ${HOME}`)).status, 201);
+    }
+    assert.equal((await signUp(base, "late", HOME)).status, 429);
+    assert.equal((await signUp(base, "late", `${HOME}, ${ELSEWHERE}`)).status, 201);
+  });
+});
+
 test("other requests are answered while passwords are hashed", async () => {
   const auth = new AuthStore(":memory:");
   await withServer(auth, {}, async (base) => {
     await fetch(`${base}/health`);
     let saved = 0;
     const signUps = Array.from({ length: 24 }, async (_, i) => {
-      await auth.register(`user-${i}`, PASSWORD);
+      await auth.register(`user-${i}`, PASSWORD, { address: `192.0.2.${i}` });
       saved++;
     });
     assert.equal((await fetch(`${base}/health`)).status, 200);

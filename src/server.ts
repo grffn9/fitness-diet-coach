@@ -283,8 +283,9 @@ export interface ServerDeps {
   host?: string;
   allowedOrigins?: readonly string[];
   /**
-   * Counts failed sign-ins by the last X-Forwarded-For address, not the connection's. Only safe
-   * when every request comes through a proxy that sets it, since anyone else can make one up.
+   * Counts sign-ups and failed sign-ins by the last X-Forwarded-For address, not the connection's.
+   * Only safe when every request comes through a proxy that sets it, since anyone else can make
+   * one up.
    */
   trustProxy?: boolean;
   publicDir: string;
@@ -727,6 +728,7 @@ export function createServer(deps: ServerDeps): http.Server {
             const body = (await readJson(req)) as Record<string, unknown>;
             const { user, token } = await deps.auth.register(body?.username, body?.password, {
               previousToken: currentToken,
+              address: clientAddress(req, deps.trustProxy ?? false),
             });
             return sendJson(
               res,

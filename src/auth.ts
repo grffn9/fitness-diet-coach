@@ -3,7 +3,7 @@ import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { ValidationError } from "./profile.ts";
-import { SignInLimiter } from "./sign-in-limits.ts";
+import { SignInLimiter, SignUpLimiter } from "./sign-in-limits.ts";
 import { loadCoachData, readJsonFile, Store, updateJsonFile } from "./store.ts";
 import type { PublicUser, UserAccount } from "./types.ts";
 
@@ -40,6 +40,16 @@ export class AuthError extends Error {
     this.status = status;
     this.retryAfterSeconds = retryAfterSeconds;
   }
+}
+
+function refuseLimited(waitMs: number, tooMany: string): void {
+  if (waitMs <= 0) return;
+  const minutes = Math.ceil(waitMs / 60_000);
+  throw new AuthError(
+    429,
+    `Too many ${tooMany}. Try again in ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`,
+    Math.ceil(waitMs / 1000),
+  );
 }
 
 export interface AuthStoreOptions {
@@ -126,6 +136,7 @@ export class AuthStore {
   private readonly now: () => number;
   private readonly sessionTtlMs: number;
   private readonly signInLimiter: SignInLimiter;
+  private readonly signUpLimiter: SignUpLimiter;
   private memory: AuthData = emptyAuth();
   private readonly memoryStores = new Map<string, Store>();
 
@@ -135,6 +146,7 @@ export class AuthStore {
     this.now = options.now ?? Date.now;
     this.sessionTtlMs = options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
     this.signInLimiter = new SignInLimiter({ now: this.now });
+    this.signUpLimiter = new SignUpLimiter({ now: this.now });
     if (this.file) this.load();
   }
 
@@ -193,13 +205,16 @@ export class AuthStore {
     return token;
   }
 
+  /** Sign-ups without an `address` are limited together, as if they came from one place. */
   async register(
     rawUsername: unknown,
     rawPassword: unknown,
-    options: { previousToken?: string } = {},
+    options: { previousToken?: string; address?: string } = {},
   ): Promise<{ user: PublicUser; token: string }> {
     const { username, password } = parseCredentials(rawUsername, rawPassword, true);
     refuseTaken(this.load(), username);
+    // Counted before hashing, which is the work a flood of sign-ups would pile up.
+    refuseLimited(this.signUpLimiter.start(options.address ?? "unknown"), "sign-ups");
     const passwordHash = await hashPassword(password);
     // Nothing below waits, so two sign-ups at once can't overwrite each other or share a name.
     const legacyFile = this.file ? path.join(this.dataDir, "coach.json") : null;
@@ -250,15 +265,7 @@ export class AuthStore {
     const address = options.address ?? "unknown";
     const account = accountNamed(this.load(), username);
 
-    const waitMs = this.signInLimiter.start(address, key);
-    if (waitMs > 0) {
-      const minutes = Math.ceil(waitMs / 60_000);
-      throw new AuthError(
-        429,
-        `Too many failed sign-ins. Try again in ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`,
-        Math.ceil(waitMs / 1000),
-      );
-    }
+    refuseLimited(this.signInLimiter.start(address, key), "failed sign-ins");
     const matches = await verifyPassword(password, account?.passwordHash ?? DUMMY_HASH);
     if (!account?.passwordHash || !matches) {
       throw new AuthError(401, "Invalid username or password");
