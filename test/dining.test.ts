@@ -406,7 +406,7 @@ test("a pick whose changes add alcohol is sent back, then dropped before saving"
   assert.match(record.recommendations.warnings.join(), /^Excluded drink .*\(no alcohol allowed\)$/);
 });
 
-test("a wheat bun or tortilla can be swapped out or skipped, but not swapped in", () => {
+test("wheat buns, tortillas and noodles can be swapped out or skipped, but not swapped in", () => {
   const warnings = (change: string) =>
     checkDiningRecommendations(
       { meals: [{ name: "Chicken plate", modifications: [change] }] },
@@ -416,6 +416,7 @@ test("a wheat bun or tortilla can be swapped out or skipped, but not swapped in"
     ).value!.warnings;
   for (const change of [
     "Swap the brioche bun for a gluten-free bun",
+    "Swap the noodles for zucchini noodles",
     "Skip the flour tortilla",
     "No garlic bread",
   ]) {
@@ -423,6 +424,7 @@ test("a wheat bun or tortilla can be swapped out or skipped, but not swapped in"
   }
   for (const change of [
     "Swap the gluten-free bun for a brioche bun",
+    "Swap the zucchini noodles for egg noodles",
     "Swap the salad and add garlic bread for a treat",
   ]) {
     assert.deepEqual(warnings(change), ["gluten"], change);
