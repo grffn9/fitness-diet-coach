@@ -528,6 +528,8 @@ export interface DayPlan {
   place?: PlanPlace;
   /** The day's gym-or-home choice it was made for. Missing when the day had none. */
   trainingChoice?: TrainingChoice;
+  /** A hash of the diet rules its meals were planned for, to tell when they have changed. */
+  dietRules?: string;
 }
 
 /** One earlier day's main meals and workout, kept to avoid repeating them. */
