@@ -20,11 +20,11 @@ const BROKEN = '{"profile": {"allergies": ["peanut"';
  * Local accounts that each have a profile. The command line has no AI to use here, so it fails for
  * anyone without a saved plan and prints the plan of anyone who has one.
  */
-function accounts(people: Record<string, "saved plan" | "no plan" | "broken file">) {
+async function accounts(people: Record<string, "saved plan" | "no plan" | "broken file">) {
   const dir = mkdtempSync(path.join(tempRoot, "data-"));
   const auth = new AuthStore(dir);
   for (const [name, state] of Object.entries(people)) {
-    const { user } = auth.register(name, `${name}-password-123`);
+    const { user } = await auth.register(name, `${name}-password-123`);
     const store = auth.storeFor(user.id);
     store.saveProfile(profile());
     if (state === "saved plan") store.savePlan(planFor(DATE));
@@ -44,7 +44,9 @@ const plan = (dir: string, ...args: string[]) =>
 const plansIn = (stdout: string) => stdout.match(/^Written by/gm)?.length ?? 0;
 
 test("`plan` goes on to the next local account when the first one's plan fails", async () => {
-  const run = await plan(accounts({ alice: "no plan", bob: "saved plan", carol: "saved plan" }));
+  const run = await plan(
+    await accounts({ alice: "no plan", bob: "saved plan", carol: "saved plan" }),
+  );
   assert.equal(run.code, 1, "a failed plan is never reported as success");
   assert.match(run.stderr, /^alice: No AI is ready/m);
   assert.doesNotMatch(run.stderr, /^(bob|carol):/m);
@@ -54,7 +56,7 @@ test("`plan` goes on to the next local account when the first one's plan fails",
 });
 
 test("`plan` goes on when an account's data file can't be read", async () => {
-  const dir = accounts({ alice: "broken file", bob: "saved plan" });
+  const dir = await accounts({ alice: "broken file", bob: "saved plan" });
   const run = await plan(dir);
   assert.equal(run.code, 1);
   assert.match(run.stderr, /^alice: .*coach\.json is not valid JSON/m);
@@ -68,7 +70,7 @@ test("`plan` goes on when an account's data file can't be read", async () => {
 });
 
 test("`plan` goes on when the single-user data can't be read", async () => {
-  const dir = accounts({ alice: "saved plan" });
+  const dir = await accounts({ alice: "saved plan" });
   writeFileSync(path.join(dir, "coach.json"), BROKEN);
   const run = await plan(dir);
   assert.equal(run.code, 1);
@@ -77,14 +79,14 @@ test("`plan` goes on when the single-user data can't be read", async () => {
 });
 
 test("`plan` says what is wrong, not that there's no profile, when no file can be read", async () => {
-  const run = await plan(accounts({ alice: "broken file" }));
+  const run = await plan(await accounts({ alice: "broken file" }));
   assert.equal(run.code, 1);
   assert.match(run.stderr, /coach\.json is not valid JSON/);
   assert.doesNotMatch(run.stderr, /No profile yet/);
 });
 
 test("`plan` succeeds when every account gets a plan, and a lone person isn't named", async () => {
-  const both = await plan(accounts({ alice: "saved plan", bob: "saved plan" }));
+  const both = await plan(await accounts({ alice: "saved plan", bob: "saved plan" }));
   assert.equal(both.code, 0, both.stderr);
   assert.equal(plansIn(both.stdout), 2);
 
