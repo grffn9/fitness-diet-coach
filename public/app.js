@@ -4461,6 +4461,17 @@ function travelMessage(text, isError = false) {
   $("#travel-msg").className = isError ? "error small" : "muted small";
 }
 
+/**
+ * Says a trip was started or ended. `next` is the state read after it, or null when that was lost:
+ * the trip is then shown from the server's reply, and the rest of the page waits for a reload.
+ */
+function showTripChange(next, trip, saved) {
+  state = next ?? { ...state, trip };
+  travelMessage(next ? saved : `${saved} To see the updated plans, reload the page.`);
+  renderDashboard();
+  loadDining();
+}
+
 async function startTrip(event) {
   event.preventDefault();
   const f = event.target;
@@ -4473,12 +4484,9 @@ async function startTrip(event) {
     foodNotes: f.foodNotes.value.trim(),
   };
   const epoch = sessionEpoch;
+  let saved;
   try {
-    await api("POST", "/api/travel", body);
-    if (epoch !== sessionEpoch) return;
-    const next = await api("GET", "/api/state");
-    if (epoch !== sessionEpoch) return;
-    state = next;
+    saved = await api("POST", "/api/travel", body);
   } catch (error) {
     if (epoch !== sessionEpoch) return;
     travelMessage(
@@ -4487,28 +4495,27 @@ async function startTrip(event) {
     );
     return;
   }
+  if (epoch !== sessionEpoch) return;
+  const next = await api("GET", "/api/state").catch(() => null);
+  if (epoch !== sessionEpoch) return;
   f.reset();
-  travelMessage("Trip started. Upcoming plans will be built for the trip.");
-  renderDashboard();
-  loadDining();
+  showTripChange(next, saved.trip, "Trip started. Upcoming plans will be built for the trip.");
 }
 
 async function endTrip() {
   const epoch = sessionEpoch;
+  let saved;
   try {
-    await api("POST", "/api/travel/end", {});
-    if (epoch !== sessionEpoch) return;
-    const next = await api("GET", "/api/state");
-    if (epoch !== sessionEpoch) return;
-    state = next;
+    saved = await api("POST", "/api/travel/end", {});
   } catch (error) {
     if (epoch !== sessionEpoch) return;
     travelMessage(`Couldn't end the trip: ${error.message}`, true);
     return;
   }
-  travelMessage("Welcome home. Upcoming plans use your home profile again.");
-  renderDashboard();
-  loadDining();
+  if (epoch !== sessionEpoch) return;
+  const next = await api("GET", "/api/state").catch(() => null);
+  if (epoch !== sessionEpoch) return;
+  showTripChange(next, saved.trip, "Welcome home. Upcoming plans use your home profile again.");
 }
 
 /**
@@ -5199,16 +5206,9 @@ async function buildShopping() {
   $("#shopping-status").textContent = "Building the list… planning any missing days.";
   $("#shopping-status").className = "muted small";
   renderShopping();
+  let made;
   try {
-    const made = await api("POST", "/api/shopping-list", {
-      startDate: start,
-      days: SHOPPING_DAYS,
-    });
-    if (epoch !== sessionEpoch) return;
-    shopping = made;
-    const next = await api("GET", "/api/state");
-    if (epoch !== sessionEpoch) return;
-    state = next;
+    made = await api("POST", "/api/shopping-list", { startDate: start, days: SHOPPING_DAYS });
   } catch (error) {
     if (epoch !== sessionEpoch) return;
     generatingShopping = false;
@@ -5218,8 +5218,17 @@ async function buildShopping() {
     loadModels();
     return;
   }
+  if (epoch !== sessionEpoch) return;
+  shopping = made;
+  const next = await api("GET", "/api/state").catch(() => null);
+  if (epoch !== sessionEpoch) return;
+  state = next ?? state;
   generatingShopping = false;
   renderDashboard();
+  // The list is shown from the reply, but not the days that were planned for it.
+  if (!next) {
+    $("#shopping-status").textContent += ". To see any newly planned days, reload the page.";
+  }
   loadModels();
 }
 
