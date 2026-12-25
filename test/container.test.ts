@@ -42,9 +42,22 @@ test("the container runs unprivileged, with a read-only root filesystem and no c
 test("the image workflow publishes only from main, and only to a private package", async () => {
   const workflow = await fs.readFile(path.join(ROOT, ".github/workflows/image.yml"), "utf8");
   assert.match(workflow, /PUBLISH: \$\{\{ github\.ref == 'refs\/heads\/main' \}\}/);
-  assert.match(workflow, /push: \$\{\{ env\.PUBLISH == 'true' \}\}/);
+  const push = workflow.indexOf("push: true");
+  assert.ok(push > 0 && push === workflow.lastIndexOf("push: true"));
+  const step = workflow.slice(workflow.lastIndexOf("\n      - ", push), push);
+  assert.match(step, /if: env\.PUBLISH == 'true'/);
   const guard = workflow.indexOf("name: Check that the package is private");
   assert.ok(guard > 0 && guard < workflow.indexOf("uses: docker/build-push-action"));
+});
+
+test("the image workflow starts the image on every run, before it signs in or publishes", async () => {
+  const workflow = await fs.readFile(path.join(ROOT, ".github/workflows/image.yml"), "utf8");
+  const start = workflow.indexOf("name: Check that accounts survive a new container");
+  assert.ok(start > 0, "the workflow should start the image");
+  assert.ok(start < workflow.indexOf("uses: docker/login-action"));
+  assert.ok(start < workflow.indexOf("push: true"));
+  const step = workflow.slice(start, workflow.indexOf("\n      - ", start));
+  assert.doesNotMatch(step, /^ {8}(if|continue-on-error):/m);
 });
 
 test("docker-compose.yml binds 0.0.0.0 and persists APP_DATA_DIR via a volume", async () => {
