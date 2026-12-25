@@ -9,6 +9,7 @@ import type { AccountStatus } from "./app.ts";
 import { type Asker, collectText } from "./agents.ts";
 import { AuthStore } from "./auth.ts";
 import { Planner, targetDate, withCurrentWarnings } from "./planner.ts";
+import { calendarDateProblem, isCalendarDate } from "./profile.ts";
 import { askerFor, createServer, parseAllowedOrigins, startScheduler } from "./server.ts";
 import { Store } from "./store.ts";
 import { EQUIPMENT_LABELS, FOOD_SOURCE_INFO } from "./travel.ts";
@@ -168,9 +169,7 @@ export async function buildOrLoadPlan(
       : options.tomorrow
         ? addDays(today, 1)
         : targetDate(profile, new Date()));
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-    return { error: "--date must be YYYY-MM-DD" };
-  }
+  if (!isCalendarDate(date)) return { error: calendarDateProblem("--date") };
   const existing = withCurrentWarnings(store.plan(date), profile, today);
   const plan =
     existing && !options.force

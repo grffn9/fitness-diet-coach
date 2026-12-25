@@ -16,7 +16,7 @@ import {
 import { errorMessage, isImageUnavailableError, parseImage } from "./dining.ts";
 import { isInvalidImageError } from "./app.ts";
 import { checkMeals } from "./nutrition.ts";
-import { Reader, ValidationError } from "./profile.ts";
+import { calendarDateProblem, isCalendarDate, Reader, ValidationError } from "./profile.ts";
 import type { Store } from "./store.ts";
 import type {
   LoggedMeal,
@@ -30,7 +30,6 @@ import type {
 } from "./types.ts";
 
 export const MAX_MEAL_DESCRIPTION_CHARS = 2000;
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const CONFIDENCE = ["low", "medium", "high"] as const;
 /** Calories in one standard drink's 14 g of alcohol. */
 const KCAL_PER_DRINK = 98;
@@ -98,7 +97,7 @@ export function parseReplaces(raw: unknown, problems: string[]): ReplacedMeal | 
 /** A logging date: "YYYY-MM-DD", today when missing, never after today. */
 export function parseLogDate(raw: unknown, today: string, problems: string[]): string {
   const date = typeof raw === "string" && raw.trim() ? raw.trim() : today;
-  if (!DATE_RE.test(date)) problems.push("date must be YYYY-MM-DD");
+  if (!isCalendarDate(date)) problems.push(calendarDateProblem("date"));
   else if (date > today) problems.push("date can't be in the future");
   return date;
 }
