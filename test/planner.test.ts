@@ -41,6 +41,19 @@ test("a plan combines both agents and is saved", async () => {
   assert.equal(calls.length, 2);
 });
 
+test("the exercise agent gets the body measurements with one decimal", async () => {
+  // As stored for someone who typed 150 lb, a 140 lb target and 70.1 in.
+  const { store, targets } = setup({ weightKg: 68.04, targetWeightKg: 63.5, heightCm: 178.05 });
+  const { asker, calls } = scriptedAsker((agent) =>
+    agent === "exercise" ? WORKOUT : meals(targets.calories, targets.proteinG),
+  );
+  await new Planner(asker, store).plan(MONDAY);
+  const prompt = JSON.parse(calls.find((c) => c.agent === "exercise")?.messages[0]?.content ?? "");
+  assert.equal(prompt.athlete.weightKg, 68);
+  assert.equal(prompt.athlete.targetWeightKg, 63.5);
+  assert.equal(prompt.athlete.heightCm, 178.1);
+});
+
 test("the exercise agent gets medical rules and recent history", async () => {
   const { store, targets } = setup({ injuries: "torn meniscus, right knee" });
   store.saveCheckIn({ date: "2026-11-29", pain: "knee ache on stairs", rpe: 6 });
