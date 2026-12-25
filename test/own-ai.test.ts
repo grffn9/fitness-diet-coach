@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -8,7 +7,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, beforeEach, test } from "node:test";
 import type { TestContext } from "node:test";
-import { inspect, promisify } from "node:util";
+import { inspect } from "node:util";
 import vm from "node:vm";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { BackendError, UsageLedger } from "model-backends";
@@ -31,6 +30,7 @@ import {
   openrouterKey,
   PROFILE_TOKEN,
 } from "./fake-profiles.ts";
+import { runCli } from "./cli-harness.ts";
 import { meals, profile, WORKOUT } from "./helpers.ts";
 
 // Alice is on the owner's AI list and Bob isn't.
@@ -945,24 +945,13 @@ backends:
   }
   if (options.legacy) new Store(dir).saveProfile(profile());
   try {
-    const run = await promisify(execFile)(
-      process.execPath,
-      [path.join(ROOT, "src", "main.ts"), "plan", ...(options.args ?? [])],
-      {
-        env: {
-          ...process.env,
-          ...ACCESS_ENV,
-          ALLOWED_EMAILS: `${ALICE},${BOB},carol@example.com`,
-          APP_CONFIG: config,
-          APP_DATA_DIR: dir,
-          ANTHROPIC_API_KEY: OWNER_KEY,
-          AI_PROFILE_URL: "",
-          AI_PROFILE_TOKEN: "",
-          ...options.env,
-        },
-        timeout: 20_000,
-      },
-    ).then(
+    const run = await runCli(["plan", ...(options.args ?? [])], dir, {
+      ...ACCESS_ENV,
+      ALLOWED_EMAILS: `${ALICE},${BOB},carol@example.com`,
+      APP_CONFIG: config,
+      ANTHROPIC_API_KEY: OWNER_KEY,
+      ...options.env,
+    }).then(
       (done) => ({ code: 0, ...done }),
       (error: { code: number; stdout: string; stderr: string }) => error,
     );
