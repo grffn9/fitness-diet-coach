@@ -183,6 +183,8 @@ export const num = (v: unknown, fallback = 0): number => {
   const n = typeof v === "string" ? Number.parseFloat(v) : v;
   return typeof n === "number" && Number.isFinite(n) ? n : fallback;
 };
+/** One decimal, for body measurements stored with more so that pounds read back as typed. */
+const round1 = (n: number): number => Math.round(n * 10) / 10;
 export const strings = (v: unknown): string[] =>
   Array.isArray(v) ? v.map((x) => str(x)).filter(Boolean) : [];
 export const obj = (v: unknown): Record<string, unknown> =>
@@ -324,10 +326,10 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
       athlete: {
         age: profile.age,
         sex: profile.sex,
-        heightCm: profile.heightCm,
-        weightKg: profile.weightKg,
+        heightCm: round1(profile.heightCm),
+        weightKg: round1(profile.weightKg),
         goal: profile.goal,
-        targetWeightKg: profile.targetWeightKg,
+        targetWeightKg: profile.targetWeightKg && round1(profile.targetWeightKg),
         goalNotes: profile.goalNotes,
         experience: profile.experience,
         trainingLocation: ctx.trip ? `travelling in ${ctx.trip.location}` : equip.location,
