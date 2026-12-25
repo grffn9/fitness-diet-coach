@@ -78,8 +78,13 @@ let buildFailure = null;
 let selectedDay = "today";
 /** The past day chosen in the calendar, as GET /api/day sends it. */
 let pastDay = null;
+/** The day the dashboard was last laid out as today, or "" before it first shows. */
+let shownDay = "";
 let sessionEpoch = 0;
+/** Set while the check-in form holds something unsaved, so a refresh doesn't fill it in again. */
 let checkInDraft = null;
+/** The day the check-in form is for, and that day's plan. An unsaved form stays on its day. */
+let checkInForm = { date: "", plan: null };
 /**
  * The check-in answers the saved day may hold, from filling in the form or sending it. Only these
  * are cleared when left empty, so an answer saved on another device since then isn't lost.
@@ -197,7 +202,8 @@ function toggleServerPanel(open) {
   if (open) syncServerUi();
 }
 
-async function api(method, url, body) {
+/** Calls the server. A `quiet` request nobody asked for leaves an expired sign-in for the next one. */
+async function api(method, url, body, { quiet = false } = {}) {
   const headers = {};
   if (body) headers["content-type"] = "application/json";
   const token = tokenKey ? readStorage(tokenKey) : "";
@@ -221,7 +227,12 @@ async function api(method, url, body) {
       // Stay on the page, so a half-filled form survives signing in again.
       data.error =
         "Your sign-in has expired. Open this page in a new tab to sign in, then try again here.";
-    } else if (res.status === 401 && url !== "/api/auth/login" && url !== "/api/auth/register") {
+    } else if (
+      res.status === 401 &&
+      !quiet &&
+      url !== "/api/auth/login" &&
+      url !== "/api/auth/register"
+    ) {
       if (tokenKey && readStorage(tokenKey) === token) writeStorage(tokenKey, "");
       resetUserState();
       show("auth");
@@ -323,6 +334,7 @@ function resetUserState() {
   currentUser = null;
   selectedDay = "today";
   pastDay = null;
+  shownDay = "";
   closeCalendar();
   building = false;
   buildFailure = null;
@@ -331,6 +343,7 @@ function resetUserState() {
   profileReached = 0;
   $("#checkin-form").reset();
   checkInDraft = null;
+  checkInForm = { date: "", plan: null };
   const checkInSave = $("#checkin-save");
   if (checkInSave) checkInSave.disabled = false;
   $("#external-workouts")?.replaceChildren();
@@ -341,7 +354,7 @@ function resetUserState() {
   $("#models-line").textContent = "";
   fill($("#workout-card"));
   stopPlayer();
-  justFinished = "";
+  justFinished = null;
   renderFinishedNote();
   fill($("#meals-card"));
   mealLog = null;
@@ -1020,7 +1033,52 @@ function renderTabLinks(plan) {
   );
 }
 
+/** True when the server has moved to another day since the dashboard was laid out. */
+const dayTurned = () => Boolean(shownDay) && state.today !== shownDay;
+
+/**
+ * Moves the page to the server's new day. What was typed for the old day keeps that day: see
+ * renderCheckIn() and mealLogSection(). Anything that only made sense on the old day is dropped.
+ */
+function startNewDay() {
+  const before = shownDay;
+  shownDay = state.today;
+  selectedDay = "today";
+  pastDay = null;
+  closeCalendar();
+  rebalance = null;
+  mealSwapNotice = "";
+  if (!checkInDraft) $("#checkin-msg").textContent = "";
+  const { photo, reading, note, estimate, busy, edit } = mealLog ?? {};
+  if (!edit && !photo && !reading && !note?.trim() && !estimate && !busy) mealLog = null;
+  dining = null;
+  fill($("#dining-eaten-slots"));
+  const eaten = $("#dining-form");
+  for (const [field] of EATEN_FIELDS) if (eaten[field]) eaten[field].value = "";
+  const stay = $("#stay-form");
+  for (const field of [stay.stayFrom, stay.stayTo]) if (field.value === before) field.value = "";
+  loadDining();
+  loadShopping();
+}
+
+/** How often an open page asks the server whether the day has changed. */
+const DAY_CHECK_MS = 60_000;
+
+/** Shows the new day once the server's date has moved on. Until then, nothing is redrawn. */
+async function checkDay() {
+  // A guided workout stays on its day. Leaving it checks again.
+  if (document.hidden || player || !state?.profile) return;
+  const epoch = sessionEpoch;
+  const next = await api("GET", "/api/state", undefined, { quiet: true }).catch(() => null);
+  if (epoch !== sessionEpoch || player) return;
+  if (!next?.profile || next.today <= state.today) return;
+  state = next;
+  if (!$("#dashboard-view").hidden) renderDashboard();
+}
+
 function renderDashboard() {
+  if (dayTurned()) startNewDay();
+  shownDay = state.today;
   const p = state.profile;
   const date = new Date(`${dayDate()}T12:00:00`);
   const pretty = date.toLocaleDateString(undefined, {
@@ -1135,6 +1193,8 @@ function pollWhilePlanning() {
   polling = setInterval(async () => {
     const next = await api("GET", "/api/state").catch(() => null);
     if (!next || epoch !== sessionEpoch) return;
+    // A guided workout stays on its day, so the new one waits until it's left.
+    if (player && next.today !== state.today) return;
     if (!next.planning?.length) {
       clearInterval(polling);
       polling = null;
@@ -1325,8 +1385,8 @@ const MAIN_SESSION = "main:workout";
 /** The session being walked through: { session, date, step, set, resting, restUntil, skipped }. */
 let player = null;
 let playerTimer = null;
-/** The title of a session just finished, while the check-in asks about it. */
-let justFinished = "";
+/** The session just finished, while the check-in asks about it: { title, date }. */
+let justFinished = null;
 
 /** The day's sessions, the main one first, each with the steps its walk-through takes. */
 function sessionsOf(plan) {
@@ -1381,9 +1441,9 @@ function sessionMark(session) {
   return mark;
 }
 
-/** Where this session was left today, or null when it hasn't been started or its plan changed. */
-function progressOf(session) {
-  const saved = readProgress(state.today)[session.key];
+/** Where this session was left that day, or null when it wasn't started or its plan changed. */
+function progressOf(session, date = state.today) {
+  const saved = readProgress(date)[session.key];
   return saved?.mark === sessionMark(session) && session.steps[saved.step] ? saved : null;
 }
 
@@ -1454,6 +1514,7 @@ function leavePlayer() {
   stopPlayer();
   renderDashboard();
   show("dashboard");
+  checkDay();
 }
 
 /** Saves the place, runs the rest timer only while resting, and shows the step from its top. */
@@ -1524,16 +1585,24 @@ function previousStep() {
 const finishedStatus = (session, skipped) =>
   session.rest ? "rest" : skipped.length ? "partial" : "done";
 
-/** Opens the check-in with this session's answer filled in. Nothing is sent until they save. */
+/**
+ * Opens the check-in with this session's answer filled in. Nothing is sent until they save. A
+ * workout that ran past midnight is checked in on the day it was planned for.
+ */
 function finishSession() {
-  const { session, skipped } = player;
+  const { session, skipped, date } = player;
   saveProgress(true);
-  justFinished = session.title;
+  justFinished = { title: session.title, date };
+  // An earlier day's unsaved check-in is still open: this answer is filled in once that's dealt with.
+  const fits = checkInForm.date === date;
+  if (fits && date !== state.today) keepCheckIn();
   leavePlayer();
-  setCheckInStatus(session, finishedStatus(session, skipped));
-  checkInDraft = { date: state.today };
+  if (fits) {
+    setCheckInStatus(session, finishedStatus(session, skipped));
+    keepCheckIn();
+  }
   openTab("checkin");
-  $("#checkin-finished").focus();
+  $(fits ? "#checkin-finished" : "#checkin-held").focus();
 }
 
 function setCheckInStatus(session, status) {
@@ -1551,11 +1620,12 @@ const formStatus = (session) =>
     : extraSessionFields.find(({ key }) => key === session.key)?.status
   )?.value ?? "";
 
-/** The sessions finished today whose check-in answer the person left empty. */
+/** The sessions finished on the form's day whose check-in answer the person left empty. */
 function finishedLeftEmpty() {
-  const plan = state.plans?.[state.today];
+  const { date } = checkInForm;
+  const plan = state.plans?.[date] ?? checkInForm.plan;
   if (!plan) return [];
-  return sessionsOf(plan).filter((s) => progressOf(s)?.finished && !formStatus(s));
+  return sessionsOf(plan).filter((s) => progressOf(s, date)?.finished && !formStatus(s));
 }
 
 /** Remembers that these finished sessions were saved without an answer, so none is suggested. */
@@ -1580,18 +1650,19 @@ function fillFinishedSessions() {
 
 function renderFinishedNote() {
   const note = $("#checkin-finished");
-  note.hidden = !justFinished;
+  const shown = justFinished?.date === checkInForm.date;
+  note.hidden = !shown;
   fill(
     note,
-    justFinished
+    shown
       ? [
-          h("p", {}, h("strong", {}, `${justFinished} complete. `), "How did it go?"),
+          h("p", {}, h("strong", {}, `${justFinished.title} complete. `), "How did it go?"),
           h(
             "button",
             {
               type: "button",
               onclick: () => {
-                justFinished = "";
+                justFinished = null;
                 renderFinishedNote();
                 openTab("exercise", true);
               },
@@ -2152,6 +2223,7 @@ let mealLogReadId = 0;
 
 function openMealLog(replaces) {
   mealLog = {
+    date: state.today,
     replaces: replaces ?? "extra",
     photo: null,
     photoName: "",
@@ -2176,12 +2248,6 @@ function setMealLogMessage(message, isError = false) {
   if (!mealLog) return;
   mealLog.message = Array.isArray(message) ? message : [message];
   mealLog.isError = isError;
-}
-
-/** The planned meal a choice in the "Instead of" list stands for, or null for an extra meal. */
-function replacedMeal(choice) {
-  const meal = choice === "extra" ? null : currentPlan()?.meals.meals[Number(choice)];
-  return meal ? { slot: meal.slot, title: meal.title } : null;
 }
 
 /** Base64 of a blob or file, without its data-URL prefix. */
@@ -2284,9 +2350,9 @@ async function estimateMealPhoto() {
   renderMeals(currentPlan());
   try {
     const estimate = await api("POST", "/api/meal-log/estimate", {
-      date: state.today,
+      date: sent.date,
       description: sent.note.trim(),
-      replaces: replacedMeal(sent.replaces),
+      replaces: sent.meal ?? null,
       ...(sent.photo ? { photo: sent.photo } : {}),
     });
     if (epoch !== sessionEpoch || mealLog !== sent) return;
@@ -2326,7 +2392,7 @@ async function approveMealLog() {
     const next = await api("POST", "/api/meal-log", {
       date: estimate.date,
       title,
-      replaces: estimate.source === "menu" ? replacedMeal(sent.replaces) : estimate.replaces,
+      replaces: estimate.source === "menu" ? (sent.meal ?? null) : estimate.replaces,
       items: estimate.items,
       source: estimate.source,
       model: estimate.model,
@@ -2421,6 +2487,7 @@ function orderDiningItem(item, record) {
     venue: record.venue,
   };
   mealLog = {
+    date: estimate.date,
     replaces: "extra",
     photo: null,
     photoName: "",
@@ -2473,6 +2540,10 @@ async function saveMealEdit() {
 
 /** Logged meals change the meals card, the history and what dining says is left today. */
 function afterMealLogChange() {
+  if (dayTurned()) {
+    renderDashboard();
+    return;
+  }
   renderMeals(currentPlan());
   renderHistory();
   if (dining) loadDining();
@@ -2564,16 +2635,38 @@ function mealLogStatus(log) {
   );
 }
 
-/** The choice of which of today's planned meals, not yet replaced, a logged one was eaten instead of. */
+/** Says which day a meal goes to when it was started before midnight, or nothing. */
+const mealLogDay = (log) =>
+  log.date === state.today
+    ? null
+    : h(
+        "p",
+        { class: "banner warn" },
+        `You started this on ${dayInWords(log.date)}. It will be logged on that day.`,
+      );
+
+/**
+ * The choice of which of today's planned meals, not yet replaced, a logged one was eaten instead
+ * of. `log.meal` keeps the chosen one, so it still holds once the day's plan is off the page.
+ */
 function replacesField(log, intake) {
+  if (log.date !== state.today) {
+    return h("p", {}, log.meal ? `Eaten instead of ${log.meal.title}.` : "An extra meal.");
+  }
   const planned = intake?.planned ?? [];
   const open = planned.map((meal, i) => ({ meal, i })).filter(({ meal }) => !meal.replacedBy);
   if (log.replaces !== "extra" && !open.some(({ i }) => String(i) === String(log.replaces))) {
     log.replaces = "extra";
   }
+  const choose = (choice) => {
+    log.replaces = choice;
+    const meal = choice === "extra" ? null : planned[Number(choice)];
+    log.meal = meal ? { slot: meal.slot, title: meal.title } : null;
+  };
+  choose(log.replaces);
   const select = h(
     "select",
-    { name: "mealReplaces", onchange: (event) => (log.replaces = event.target.value) },
+    { name: "mealReplaces", onchange: (event) => choose(event.target.value) },
     open.map(({ meal, i }) => h("option", { value: String(i) }, `${meal.slot}: ${meal.title}`)),
     h("option", { value: "extra" }, "Nothing, it was an extra meal"),
   );
@@ -2595,6 +2688,7 @@ function mealCapture(log, intake) {
     "div",
     { class: "meal-log-form" },
     h("p", { class: "eyebrow" }, "Log a meal"),
+    mealLogDay(log),
     replacesField(log, intake),
     h(
       "label",
@@ -2683,6 +2777,7 @@ function mealReview(log, intake) {
     "div",
     { class: "meal-log-form" },
     h("p", { class: "eyebrow" }, fromMenu ? "Log what you ordered" : "Check the estimate"),
+    mealLogDay(log),
     fromMenu
       ? [
           h(
@@ -3537,7 +3632,7 @@ function addExternalWorkoutRow(workout) {
   }
   row.querySelector("[data-remove-workout]").addEventListener("click", () => {
     row.remove();
-    checkInDraft = { date: state.today };
+    keepCheckIn();
     syncExternalWorkoutButton();
     $("#add-external-workout").focus();
   });
@@ -3546,12 +3641,55 @@ function addExternalWorkoutRow(workout) {
   if (!workout) type.focus();
 }
 
+/** Marks the check-in form as holding something unsaved for its day. */
+function keepCheckIn() {
+  checkInDraft = { date: checkInForm.date };
+}
+
+/** Drops an earlier day's unsaved check-in, so the form is today's again. */
+function discardCheckIn() {
+  checkInDraft = null;
+  if (justFinished?.date === checkInForm.date) justFinished = null;
+  $("#checkin-msg").textContent = "";
+  renderCheckIn();
+  $("#checkin-form").workout.focus();
+}
+
+/** Says which day the check-in is saved to, and why when that isn't today. */
+function renderCheckInDay() {
+  const { date } = checkInForm;
+  const held = date !== state.today;
+  $("#checkin-date").textContent = held ? dayInWords(date) : `today, ${shortDate(date)}`;
+  $("#checkin-held").hidden = !held;
+  fill(
+    $("#checkin-held"),
+    held
+      ? [
+          h(
+            "p",
+            {},
+            `This unsaved check-in is for ${dayInWords(date)} and will be saved to that day. Save or discard it to check in for today.`,
+          ),
+          h("button", { type: "button", onclick: discardCheckIn }, "Discard it"),
+        ]
+      : null,
+  );
+}
+
+/**
+ * Fills in the check-in form for today. A form with something unsaved is left as it is, on the day
+ * it was started, and so is the form for a guided workout that ran past midnight.
+ */
 function renderCheckIn() {
   renderReadiness();
+  const keep = Boolean(checkInDraft) || (player && player.date !== state.today);
+  if (!keep || !checkInForm.date) {
+    checkInForm = { date: state.today, plan: state.plans?.[state.today] ?? null };
+  }
   renderFinishedNote();
-  if (checkInDraft?.date === state.today) return;
+  renderCheckInDay();
+  if (keep) return;
   const f = $("#checkin-form");
-  $("#checkin-date").textContent = "today";
   const existing = state.checkIns.find((c) => c.date === state.today) ?? {};
   for (const key of [
     "workout",
@@ -3591,7 +3729,7 @@ const sessionReport = (status, rpe, pain) =>
     .filter(Boolean)
     .join(" · ");
 
-/** A past day's check-in, to read, in place of the form, which is always today's. */
+/** A past day's check-in, to read, in place of the form. */
 function renderPastCheckIn() {
   const past = viewingPast();
   $("#checkin-card").hidden = past;
@@ -3636,7 +3774,7 @@ function renderPastCheckIn() {
 
 const sentence = (word) => word[0].toUpperCase() + word.slice(1);
 
-/** The check-in fields for today's extra sessions, with the key and title each one reports. */
+/** The check-in fields for the form's extra sessions, with the key and title each one reports. */
 let extraSessionFields = [];
 
 /**
@@ -3705,14 +3843,14 @@ function renderExtraSessionCheckIns(existing) {
 }
 
 /**
- * The extra-session check-ins to save: today's, plus any kept from sessions an earlier version of
- * today's plan had. Undefined on days without extra sessions, so those save as before. A session
+ * The extra-session check-ins to save: the form's, plus any kept from sessions an earlier version of
+ * that day's plan had. Undefined on days without extra sessions, so those save as before. A session
  * with effort, pain or notes but no done, partly done or skipped choice is listed in `missing`.
  */
 function extraSessionCheckIns() {
   if (!extraSessionFields.length) return { reports: undefined, missing: [] };
   const keys = new Set(extraSessionFields.map((field) => field.key));
-  const earlier = state.checkIns.find((c) => c.date === state.today)?.extraSessions ?? [];
+  const earlier = state.checkIns.find((c) => c.date === checkInForm.date)?.extraSessions ?? [];
   const missing = extraSessionFields
     .filter(
       (field) =>
@@ -3757,7 +3895,7 @@ async function saveCheckIn(event) {
   const epoch = sessionEpoch;
   const draft = checkInDraft;
   const body = {
-    date: state.today,
+    date: checkInForm.date,
     externalWorkouts: Array.from($("#external-workouts").children, (row) => ({
       type: row.querySelector('[name="externalWorkoutType"]').value.trim(),
       durationMinutes: row.querySelector('[name="externalWorkoutMinutes"]').valueAsNumber,
@@ -3798,7 +3936,7 @@ async function saveCheckIn(event) {
     await api("POST", "/api/checkin", body);
     if (epoch !== sessionEpoch) return;
     stopSuggesting(leftEmpty, body.date);
-    justFinished = "";
+    if (justFinished?.date === body.date) justFinished = null;
     renderFinishedNote();
     const refreshed = await api("GET", "/api/state").catch(() => null);
     if (epoch !== sessionEpoch) return;
@@ -3810,7 +3948,10 @@ async function saveCheckIn(event) {
     state = refreshed;
     if (checkInDraft === draft) checkInDraft = null;
     renderDashboard();
-    msg.textContent = "Saved. The next plan will use it.";
+    msg.textContent =
+      body.date === state.today
+        ? "Saved. The next plan will use it."
+        : `Saved to ${dayInWords(body.date)}.${checkInDraft ? "" : " The form is now for today."}`;
     msg.className = "small ok";
   } catch (error) {
     if (epoch !== sessionEpoch) return;
@@ -4165,6 +4306,14 @@ function syncPlacesCard() {
 const shortDate = (iso) =>
   new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 
+/** A day with its weekday: "Monday, Dec 21". */
+const dayInWords = (iso) =>
+  new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, {
+    weekday: "long",
+    month: "short",
+    day: "numeric",
+  });
+
 /** Days from one "YYYY-MM-DD" to another. */
 const daysBetween = (from, to) =>
   Math.round((new Date(`${to}T12:00:00`) - new Date(`${from}T12:00:00`)) / 86_400_000);
@@ -4325,17 +4474,19 @@ function selectedConsumedSlots() {
   );
 }
 
+/** The dining form's boxes for what was already eaten today, and what each one holds. */
+const EATEN_FIELDS = [
+  ["eatenCalories", "calories"],
+  ["eatenProteinG", "proteinG"],
+  ["eatenCarbsG", "carbsG"],
+  ["eatenFatG", "fatG"],
+  ["eatenDrinks", "drinks"],
+];
+
 function readEatenInputs() {
   const f = $("#dining-form");
   const eaten = {};
-  const map = [
-    ["eatenCalories", "calories"],
-    ["eatenProteinG", "proteinG"],
-    ["eatenCarbsG", "carbsG"],
-    ["eatenFatG", "fatG"],
-    ["eatenDrinks", "drinks"],
-  ];
-  for (const [field, key] of map) {
+  for (const [field, key] of EATEN_FIELDS) {
     const val = f[field]?.value;
     if (val !== undefined && val !== "") eaten[key] = Number(val);
   }
@@ -5098,11 +5249,9 @@ async function start() {
       .join("\n\n");
   });
   $("#checkin-form").addEventListener("submit", saveCheckIn);
-  $("#checkin-form").addEventListener("input", () => {
-    checkInDraft = { date: state.today };
-  });
+  $("#checkin-form").addEventListener("input", keepCheckIn);
   $("#add-external-workout").addEventListener("click", () => {
-    checkInDraft = { date: state.today };
+    keepCheckIn();
     addExternalWorkoutRow();
   });
   $("#build-plan").addEventListener("click", buildPlan);
@@ -5132,7 +5281,9 @@ async function start() {
   // is depends on the person only behind Access, which is also what gives a logout address.
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && logoutUrl && state?.profile) loadModels();
+    checkDay();
   });
+  setInterval(checkDay, DAY_CHECK_MS);
   document.querySelectorAll(".day-switch [data-day]").forEach((b) =>
     b.addEventListener("click", () => {
       chooseDay(b.dataset.day === "today" ? state.today : state.tomorrow);
@@ -5143,6 +5294,7 @@ async function start() {
       if (b.dataset.view === "profile") openProfile();
       else renderDashboard();
       show(b.dataset.view);
+      checkDay(); // Leaving a guided workout this way ends its hold on the day.
     }),
   );
 
