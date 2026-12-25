@@ -208,6 +208,67 @@ test("brackets that narrow a restriction don't widen it to the whole movement", 
   assertFlags("No squats (within 2 hours of OT)", [], ["Goblet squat"]);
 });
 
+test("the first movement in a bracketed list is checked like the rest", () => {
+  const lifts = ["Goblet squat", "Overhead press"];
+  const fine = ["Bench dips", "Easy run"];
+  for (const list of [
+    "(squats, overhead press)",
+    "[squats, overhead press]",
+    "(squats, overhead press",
+    "(squats and overhead press)",
+    "(squats/overhead press)",
+    "(like squats, overhead press)",
+    "(squats, overhead press) for 6 weeks",
+    "(squats, overhead press hurts my shoulder)",
+  ]) {
+    assertFlags(`No heavy lifting ${list}`, lifts, fine);
+    assertFlags(`Avoid:\n- heavy lifting ${list}\n- lunges`, [...lifts, "Walking lunges"], fine);
+  }
+  assertFlags("No plyometrics (burpees, box jumps)", ["Burpees", "Box jumps"], fine);
+  assertFlags("No plyometrics (including burpees, box jumps)", ["Burpees", "Box jumps"], fine);
+  assertFlags(
+    "No running, heavy lifting (squats, rows)",
+    ["Easy run", "Goblet squat"],
+    ["Leg press"],
+  );
+  assertFlags("No lifting (barbell or dumbbell rows)", ["Barbell row"], ["Barbell curl"]);
+  assertFlags("No heavy lifting (bench, squat, deadlift)", ["Bench press"], ["Bench dips"]);
+});
+
+test("a bracketed list of varieties, places or body parts isn't read as movements", () => {
+  assertFlags("No pressing (overhead, incline)", ["Overhead press"], ["Overhead carry"]);
+  assertFlags("No pressing (bench, overhead)", ["Bench press"], ["Bench dips"]);
+  assertFlags("No running (treadmill, outdoors)", ["Treadmill run"], ["Treadmill walk"]);
+  assertFlags("No stretching (hamstrings, calves)", ["Hamstring stretch"], ["Hamstring curl"]);
+  assertFlags("No jumping (shoulder, back)", [], ["Shoulder press"]);
+});
+
+test("an example in brackets doesn't loosen the restrictions around it", () => {
+  // Read as "overhead squats", this would let the overhead press through.
+  assertFlags("Avoid impact (overhead or squats) if it hurts", ["Overhead press"]);
+});
+
+test("a bracketed list that forbids nothing itself isn't restricted", () => {
+  const names = ["Goblet squat"];
+  for (const note of [
+    "No heavy lifting (squats, rows are fine)",
+    "No heavy lifting (squats, rows are fine",
+    "No running (do squats, rows)",
+    "No running (can squat, row)",
+    "No running (squats or rows preferred)",
+    "No heavy lifting (other than squats, rows)",
+    "No pain with lifting (squats, rows)",
+    "No running, lifting is fine (squats, rows)",
+    "No running, lifting (squats, rows) is fine",
+    "No heavy lifting (squats, rows) within 2 hours of OT",
+    "No heavy lifting (squats, rows), within 2 hours of OT",
+    "No heavy lifting (squats, rows) before or after OT",
+  ]) {
+    assertFlags(note, [], names);
+  }
+  assert.equal(cautioned("No heavy lifting (squats, rows) if it hurts", names).length, 1);
+});
+
 test("brackets that may be a reason or a variety add a caution", () => {
   for (const note of [
     "No jumping (knee)",
@@ -499,6 +560,7 @@ test("a long note is read quickly, whatever it repeats", () => {
     "e.g. ",
     "(",
     "(my knee ",
+    "(a, ",
     "with a bad ",
     "as my ",
     ": ",

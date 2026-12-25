@@ -1180,6 +1180,54 @@ function unclearAsideStart(item: string): number {
   return !words.length || isVariety ? item.length : at;
 }
 
+// Words that on their own say which kind of a movement is meant, where it's done or what it works:
+// "running (treadmill, outdoors)". Other exercises have them in their names too.
+const VARIETY = new Set([
+  ...MODIFIERS,
+  ...stems(
+    "bench military conventional trap hex hack rope treadmill indoor indoors outdoor outdoors outside road track trail hill stairs interval tempo long short fast slow static dynamic explosive hamstring hamstrings calf calves quad glute groin bicep tricep lat pec",
+  ),
+]);
+// Brackets that say what to do, or leave out, instead of what is off limits.
+const NOT_EXAMPLES =
+  /\b(?:not|other than|apart from|aside from|excluding|besides|unlike|can|may|only|better|rather|prefer\w*|recommended)\b/i;
+
+/**
+ * The first movement of a list in brackets, given the text before and after the bracket that opens
+ * it: "squats" in "heavy lifting (squats, overhead press)". The rest of the list is split off and
+ * read anyway. Null if the brackets don't list what is restricted.
+ */
+function firstExample(before: string, after: string): string | null {
+  const [contents = "", rest = ""] = after.split(")");
+  const first = withoutLimit(
+    contents.split(/,|\s-+\s|[\u2013\u2014]/)[0]?.split(LIST_SEPARATOR)[0] ?? "",
+  );
+  if (
+    first.trim() === contents.trim() ||
+    PERMITTED.test(contents) ||
+    // "Lifting (squats, rows) is fine".
+    PERMITTED.test(rest.split(",")[0] ?? "") ||
+    NOT_EXAMPLES.test(contents) ||
+    NOT_A_BAN.test(first.trim()) ||
+    INSTRUCTION.test(first) ||
+    /^\s*(?:do|use|perform)\b/i.test(first) ||
+    EXCESS.test(first) ||
+    isReason(first) ||
+    // "(squats, rows) within 2 hours of OT" is about when to do them.
+    `${contents}${rest.split(",")[0]}`
+      .split(",")
+      .some((part) => TIMING_RESTRICTION.test(withoutLimit(part)))
+  ) {
+    return null;
+  }
+  // "Bench" is short for the press in a list of lifts, but not in "dips (bench, ring)".
+  const movement =
+    /^\s*bench\s*$/i.test(first) && /\b(?:lift|press|weight)/i.test(before) ? "bench press" : first;
+  // "(squats, rows) if it hurts" puts the condition on both.
+  const shared = withoutLimit(rest.split(",")[0]?.split(LIST_SEPARATOR)[0] ?? "");
+  return `${movement} ${shared.slice(qualifierStart(shared))}`.trim();
+}
+
 function restrictedMovements(text: string): RestrictedMovement[] {
   const clause =
     text
@@ -1194,11 +1242,13 @@ function restrictedMovements(text: string): RestrictedMovement[] {
     (!isList && /^\s*(?:do|use|perform)\b/i.test(item));
 
   const isBan = !NOT_A_BAN.test(clause);
-  const items: string[] = [];
+  const items: { text: string; isExample?: boolean }[] = [];
   if (!isBan) {
     const phrase = withoutLimit(segments[0] ?? "");
-    if (!TIMING_RESTRICTION.test(phrase)) items.push(phrase);
+    if (!TIMING_RESTRICTION.test(phrase)) items.push({ text: phrase });
   } else {
+    const bracketed = clause.split("(");
+    let opened = 0;
     segments: for (const [i, segment] of segments.entries()) {
       if (i > 0 && isAllowed(withoutLimit(segment))) break;
       if (TIMING_RESTRICTION.test(withoutLimit(segment))) {
@@ -1211,17 +1261,24 @@ function restrictedMovements(text: string): RestrictedMovement[] {
       for (const part of segment.split(LIST_SEPARATOR)) {
         const item = withoutLimit(part);
         if (items.length && isAllowed(item)) break segments;
-        items.push(item);
+        items.push({ text: item });
+        // A list that starts in this part, as in "lifting (squats", goes on into the next.
+        const brackets = part.split("(").length - 1;
+        opened += brackets;
+        if (brackets && part.lastIndexOf(")") < part.lastIndexOf("(") && item.includes("(")) {
+          const example = firstExample(item, bracketed[opened] ?? "");
+          if (example) items.push({ text: example, isExample: true });
+        }
       }
     }
   }
 
-  const movements: (RestrictedMovement & { plural: boolean })[] = [];
-  for (const item of items) {
+  const movements: (RestrictedMovement & { plural: boolean; isExample?: boolean })[] = [];
+  for (const { text: item, isExample } of items) {
     let words = keywords(item).filter((w) => !FILLER.has(w));
     if (words.every((w) => GENERIC.has(w))) continue;
     // "Loading knees and shoulders" is about loading both.
-    const previous = movements.at(-1)?.words ?? [];
+    const previous = movements.findLast((m) => !m.isExample)?.words ?? [];
     if (words.every((w) => BODY_PARTS.has(w)) && BODY_PARTS.has(previous.at(-1) ?? "")) {
       words = [...previous.filter((w) => !BODY_PARTS.has(w)), ...words];
     }
@@ -1232,18 +1289,24 @@ function restrictedMovements(text: string): RestrictedMovement[] {
       words,
       ...(named ? { qualified: own } : {}),
       plural: /s\s*$/i.test(item),
+      ...(isExample ? { isExample } : {}),
     });
   }
   // "Barbell or dumbbell rows" is about rows with either, but "barbells or dumbbell rows" isn't.
   for (let i = movements.length - 2; i >= 0; i--) {
     const movement = movements[i];
-    const next = movements[i + 1]?.words ?? [];
+    // An example is read on its own, so it changes nothing about the movements around it.
+    const next = movements.slice(i + 1, i + 3).find((m) => !m.isExample)?.words ?? [];
     if (!movement || movement.plural || !movement.words.every((w) => MODIFIERS.has(w))) continue;
     if (next.some((w) => MODIFIERS.has(w))) {
       movement.words = [...movement.words, ...next.filter((w) => !MODIFIERS.has(w))];
     }
   }
-  return movements;
+  // "Pressing (overhead, incline)" doesn't restrict everything overhead.
+  return movements.filter(
+    ({ isExample, words, qualified }) =>
+      !isExample || !(qualified ?? words).every((w) => VARIETY.has(w)),
+  );
 }
 
 const EXERCISE_EQUIPMENT_PATTERNS: [EquipmentCategory, RegExp][] = [
