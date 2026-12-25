@@ -8,7 +8,13 @@ import { all, Node, text, TODAY, uiState } from "./checkin-harness.ts";
 /** Runs the real public/app.js with a small DOM, a clock the test moves and a kept localStorage. */
 export function workoutHarness(
   plan: DayPlan,
-  options: { checkIn?: object; storage?: Map<string, string>; user?: string } = {},
+  options: {
+    checkIn?: object;
+    storage?: Map<string, string>;
+    user?: string;
+    /** Browser features the page finds, such as AudioContext. It has none of them otherwise. */
+    browser?: object;
+  } = {},
 ) {
   const storage = options.storage ?? new Map<string, string>();
   const elements = new Map<string, Node>();
@@ -70,6 +76,7 @@ export function workoutHarness(
       }
       return new Response(JSON.stringify(init.method === "POST" ? {} : state));
     },
+    ...options.browser,
   });
   const source = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
   vm.runInContext(source.slice(0, source.lastIndexOf("start().catch")), context);

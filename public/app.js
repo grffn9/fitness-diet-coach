@@ -1576,6 +1576,76 @@ const clockText = (seconds) =>
   `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 const restLeft = () => Math.max(0, Math.ceil((player.restUntil - Date.now()) / 1000));
 
+// Whether a rest ends with a sound is chosen per device, whoever is signed in.
+const REST_SOUND_KEY = "fdc_rest_sound";
+let restSoundOff = readStorage(REST_SOUND_KEY) === "off";
+/** The Web Audio context of the open walk-through, or null without sound. */
+let restAudio = null;
+
+/** Gets the sound ready. Browsers only allow that during a tap, so taps that lead to a rest call it. */
+function readyRestSound() {
+  if (restSoundOff || !globalThis.AudioContext) return;
+  try {
+    restAudio ??= new globalThis.AudioContext();
+    // A phone pauses it when the page is hidden or a call comes in.
+    if (restAudio.state !== "running") restAudio.resume().catch(() => {});
+  } catch {
+    // Without sound, the timer still works.
+  }
+}
+
+/** Two short rising tones. Paused audio is skipped, or they would play whenever it came back. */
+function playRestSound() {
+  if (restSoundOff || restAudio?.state !== "running") return;
+  for (const [delay, pitch] of [
+    [0, 660],
+    [0.2, 880],
+  ]) {
+    const from = restAudio.currentTime + delay;
+    const tone = restAudio.createOscillator();
+    const volume = restAudio.createGain();
+    tone.frequency.value = pitch;
+    // Fading in and out keeps the tone from clicking.
+    volume.gain.setValueAtTime(0, from);
+    volume.gain.linearRampToValueAtTime(0.5, from + 0.02);
+    volume.gain.setValueAtTime(0.5, from + 0.12);
+    volume.gain.linearRampToValueAtTime(0, from + 0.18);
+    tone.connect(volume).connect(restAudio.destination);
+    tone.start(from);
+    tone.stop(from + 0.2);
+  }
+}
+
+const restSoundLabel = () => (restSoundOff ? "Turn on rest sound" : "Mute rest sound");
+
+function toggleRestSound(event) {
+  restSoundOff = !restSoundOff;
+  writeStorage(REST_SOUND_KEY, restSoundOff ? "off" : "");
+  readyRestSound();
+  fill(event.target, restSoundLabel());
+}
+
+/** Keeps the screen on during a walk-through. The browser drops this when the page is hidden. */
+let wakeLock = null;
+const screenHeld = () => Boolean(wakeLock && !wakeLock.released);
+
+async function keepScreenAwake() {
+  if (!player || screenHeld()) return;
+  try {
+    const lock = await globalThis.navigator?.wakeLock?.request("screen");
+    // By now the workout may have been left, or another request answered first.
+    if (player && !screenHeld()) wakeLock = lock ?? null;
+    else await lock?.release();
+  } catch {
+    // Refused, on low battery for example. The screen sleeps as it would have.
+  }
+}
+
+function letScreenSleep() {
+  wakeLock?.release().catch(() => {});
+  wakeLock = null;
+}
+
 function startSession(session) {
   const saved = progressOf(session);
   player = {
@@ -1588,6 +1658,7 @@ function startSession(session) {
     skipped: saved?.skipped ?? [],
   };
   if (player.resting && player.restUntil && !restLeft()) nextSet();
+  readyRestSound();
   show("workout");
   playerChanged();
 }
@@ -1597,6 +1668,9 @@ function stopPlayer() {
   clearInterval(playerTimer);
   playerTimer = null;
   player = null;
+  letScreenSleep();
+  restAudio?.close().catch(() => {});
+  restAudio = null;
   fill($("#workout-player"));
   $("#player-status").textContent = "";
 }
@@ -1611,6 +1685,7 @@ function leavePlayer() {
 /** Saves the place, runs the rest timer only while resting, and shows the step from its top. */
 function playerChanged(status = "") {
   saveProgress();
+  keepScreenAwake();
   clearInterval(playerTimer);
   playerTimer = player.resting && player.restUntil ? setInterval(tickRest, 250) : null;
   renderPlayer();
@@ -1628,6 +1703,7 @@ function tickRest() {
   }
   nextSet();
   globalThis.navigator?.vibrate?.(300);
+  playRestSound();
   const { sets } = player.session.steps[player.step].exercise;
   playerChanged(`Rest over. Set ${player.set} of ${sets}.`);
 }
@@ -1637,6 +1713,7 @@ function nextSet() {
 }
 
 function finishSet() {
+  readyRestSound();
   const seconds = restSeconds(player.session.steps[player.step].exercise.rest);
   if (seconds === 0) nextSet();
   else {
@@ -1798,6 +1875,7 @@ function renderPlayer() {
           "div",
           { class: "player-set" },
           resting ? restPanel(exercise) : h("p", {}, `Set ${set} of ${exercise.sets}`),
+          globalThis.AudioContext ? button(restSoundLabel(), toggleRestSound, "link") : null,
         )
       : null,
     h(
@@ -5482,6 +5560,10 @@ async function start() {
   // is depends on the person only behind Access, which is also what gives a logout address.
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && logoutUrl && state?.profile) loadModels();
+    if (!document.hidden && player) {
+      keepScreenAwake();
+      readyRestSound();
+    }
     checkDay();
   });
   setInterval(checkDay, DAY_CHECK_MS);
