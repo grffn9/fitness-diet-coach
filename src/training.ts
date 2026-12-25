@@ -910,18 +910,37 @@ const FLAG_FORBIDDEN_EXERCISES: [string, RegExp, string][] = [
   ],
 ];
 
+interface SafetyContext {
+  trainingDay: boolean;
+  flags: string[];
+  recent: RecentDay[];
+  recovery?: "reduced" | "recovery";
+}
+
 /** Validates a generated workout against OT/PT and injury restrictions, equipment, time, and safety guardrails. */
 export function checkWorkoutSafety(
   profile: Profile,
   plan: WorkoutPlan,
-  ctx: {
-    trainingDay: boolean;
-    flags: string[];
-    recent: RecentDay[];
-    recovery?: "reduced" | "recovery";
-  },
+  ctx: SafetyContext,
 ): string[] {
+  return inspectWorkout(profile, plan, ctx).problems;
+}
+
+/**
+ * The problems checkWorkoutSafety finds, and whether any of them breaks an injury, clinician or
+ * intensity (RPE or load) limit, rather than only time, equipment or number of sets.
+ */
+export function inspectWorkout(
+  profile: Profile,
+  plan: WorkoutPlan,
+  ctx: SafetyContext,
+): { problems: string[]; unsafe: boolean } {
   const problems: string[] = [];
+  let unsafe = false;
+  const breaksLimit = (problem: string) => {
+    unsafe = true;
+    problems.push(problem);
+  };
   const guardrails = workoutGuardrails(profile, ctx.flags, ctx.recent, ctx.recovery);
   const equip = availableEquipment(profile);
   // Extra sessions at other times of day follow the same rules as the main one.
@@ -975,12 +994,12 @@ export function checkWorkoutSafety(
   for (const name of movementNames) {
     for (const { text, movements } of restrictions) {
       if (movements.some((words) => matchesKeywords(name, words))) {
-        problems.push(`breaks clinician/injury restriction ("${text}"): "${name}"`);
+        breaksLimit(`breaks clinician/injury restriction ("${text}"): "${name}"`);
       }
     }
     for (const [flag, pattern, reason] of FLAG_FORBIDDEN_EXERCISES) {
       if (ctx.flags.includes(flag) && pattern.test(name)) {
-        problems.push(`breaks ${reason}: "${name}"`);
+        breaksLimit(`breaks ${reason}: "${name}"`);
       }
     }
     if (
@@ -990,7 +1009,7 @@ export function checkWorkoutSafety(
         name,
       )
     ) {
-      problems.push(`breaks lower_back restriction (heavy axial loading): "${name}"`);
+      breaksLimit(`breaks lower_back restriction (heavy axial loading): "${name}"`);
     }
     if (
       guardrails.clearanceHold &&
@@ -998,7 +1017,7 @@ export function checkWorkoutSafety(
         name,
       )
     ) {
-      problems.push(`breaks clinician-clearance hold (high-impact/heavy lift): "${name}"`);
+      breaksLimit(`breaks clinician-clearance hold (high-impact/heavy lift): "${name}"`);
     }
   }
 
@@ -1007,7 +1026,7 @@ export function checkWorkoutSafety(
   for (const ex of allExercises) {
     const rpe = parseRpe(ex.intensity);
     if (ctx.recovery === "reduced" && ctx.trainingDay && main.has(ex) && rpe === null) {
-      problems.push(`"${ex.name}" needs an RPE to check the readiness limit`);
+      breaksLimit(`"${ex.name}" needs an RPE to check the readiness limit`);
     }
     if (rpe !== null && rpe > guardrails.maxRpe) {
       const why = ctx.recovery
@@ -1019,7 +1038,7 @@ export function checkWorkoutSafety(
             : guardrails.deload
               ? "deload (max RPE 7)"
               : `safety guardrail (max RPE ${guardrails.maxRpe})`;
-      problems.push(`"${ex.name}" intensity (${ex.intensity}) exceeds ${why}`);
+      breaksLimit(`"${ex.name}" intensity (${ex.intensity}) exceeds ${why}`);
     }
     if (ex.sets > guardrails.maxSetsPerExercise) {
       problems.push(
@@ -1031,13 +1050,13 @@ export function checkWorkoutSafety(
       const load = parseLoad(ex.intensity);
       if (load && load.unit === prev.unit) {
         if (guardrails.holdOrReduce && load.value > prev.value) {
-          problems.push(
+          breaksLimit(
             `"${ex.name}" load (${load.value} ${load.unit}) increases over recent (${prev.value} ${prev.unit}) during hold/deload`,
           );
         } else {
           const maxJump = Math.max(prev.unit === "kg" ? 5 : 10, prev.value * 0.1);
           if (load.value > prev.value + maxJump) {
-            problems.push(
+            breaksLimit(
               `"${ex.name}" load (${load.value} ${load.unit}) exceeds progression bound from ${prev.value} ${prev.unit}`,
             );
           }
@@ -1055,7 +1074,7 @@ export function checkWorkoutSafety(
     }
   }
 
-  return problems;
+  return { problems, unsafe };
 }
 
 const exerciseKey = (names: string[]): string =>

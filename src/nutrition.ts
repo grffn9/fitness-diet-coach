@@ -475,6 +475,11 @@ export function checkMeals(profile: Profile, meals: Meal[]): string[] {
   return [...new Set(problems)];
 }
 
+/** True when a meal breaks an allergy, constraint or diet style, not only a dislike. */
+export function breaksDietRule(profile: Profile, meals: Meal[]): boolean {
+  return checkMeals({ ...profile, dislikes: "" }, meals).length > 0;
+}
+
 const BUDGET_DAYS: Record<BudgetPeriod, number> = { daily: 1, weekly: 7, monthly: 365 / 12 };
 
 const money = (n: number) => (Math.round(n * 100) / 100).toFixed(2);
@@ -693,7 +698,16 @@ export function checkMealLimits(
     }
   }
 
-  // Drinking.
+  problems.push(...checkDrinks(meals, limits));
+  return [...new Set(problems)];
+}
+
+/** Checks a day's meals against the drinking limit alone. Returns one line per problem. */
+export function checkDrinks(
+  meals: Meal[],
+  limits: Pick<MealLimits, "maxDrinks" | "drinkingNote">,
+): string[] {
+  const problems: string[] = [];
   if (limits.maxDrinks === 0) {
     for (const meal of meals) {
       for (const item of [meal.title, ...meal.ingredients, meal.drink]) {
@@ -713,7 +727,7 @@ export function checkMealLimits(
       );
     }
   }
-  return [...new Set(problems)];
+  return problems;
 }
 
 /** Days an identical main meal must stay off the plan after it was last planned. */
