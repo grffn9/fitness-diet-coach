@@ -76,9 +76,9 @@ type Answer = (method: string, url: string) => Response | null;
 
 /**
  * Opens the page served at `base` and waits for it to load. `control.intercept` can answer in the
- * server's place.
+ * server's place, or throw as a dropped connection does. `cookie` signs someone in.
  */
-export async function openPage(base: string) {
+export async function openPage(base: string, { cookie = "" } = {}) {
   const elements = new Map<string, ReturnType<typeof element>>();
   const $ = (selector: string) => {
     if (!elements.has(selector)) elements.set(selector, element());
@@ -98,6 +98,14 @@ export async function openPage(base: string) {
   let waiting = 0;
   let nextTimer = 1;
   const control: { intercept: Answer } = { intercept: () => null };
+  const holds = new Map<string, (reply: Promise<Response>) => Promise<Response>>();
+  /** Sends a request with the page's cookie, and keeps the cookie a sign-in or sign-out sets. */
+  const send = async (url: string, options: RequestInit) => {
+    const headers = { ...(options.headers as Record<string, string>), ...(cookie && { cookie }) };
+    const reply = await fetch(base + url, { ...options, headers });
+    cookie = reply.headers.get("set-cookie")?.split(";")[0] ?? cookie;
+    return reply;
+  };
   const context = vm.createContext({
     URL,
     Node,
@@ -118,7 +126,11 @@ export async function openPage(base: string) {
       requests.push(`${options.method} ${url}`);
       waiting++;
       try {
-        return control.intercept(String(options.method), url) ?? (await fetch(base + url, options));
+        const request = `${options.method} ${url}`;
+        const hold = holds.get(request);
+        // Not awaited, so run() goes on without a reply that is being held back.
+        if (hold && holds.delete(request)) return hold(send(url, options));
+        return control.intercept(String(options.method), url) ?? (await send(url, options));
       } finally {
         waiting--;
       }
@@ -153,6 +165,33 @@ export async function openPage(base: string) {
     control,
     eval: (code: string) => vm.runInContext(code, context) as unknown,
     run,
+    /**
+     * Keeps back the reply to the next such request, like "POST /api/plan". `answered` settles once
+     * the server has replied, and `release` passes that reply on, or another one in its place.
+     */
+    hold(request: string) {
+      const answered = Promise.withResolvers<Response>();
+      const released = Promise.withResolvers<Response | undefined>();
+      holds.set(request, async (reply) => {
+        const real = await reply;
+        answered.resolve(real);
+        return (await released.promise) ?? real;
+      });
+      return { answered: answered.promise, release: released.resolve };
+    },
+    /** Everything the page shows and holds, to compare before and after. */
+    snapshot: () => ({
+      elements: Object.fromEntries(
+        [...elements].map(([selector, el]) => [
+          selector,
+          [el.textContent, el.className, el.value, el.hidden, el.disabled],
+        ]),
+      ),
+      state: vm.runInContext(
+        "JSON.stringify({ state, currentUser, shopping, building, generatingShopping, buildFailure })",
+        context,
+      ) as string,
+    }),
     greeting: () => $("#greeting").textContent,
     day: () => $("#checkin-date").textContent,
     message: () => $("#checkin-msg").textContent,
