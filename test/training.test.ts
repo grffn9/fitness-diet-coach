@@ -581,3 +581,108 @@ test("the exercise prompt carries the lower back rule and one effort cap", () =>
   assert.deepEqual(prompt.medical.hardRules, [FLAG_RULES.hypertension, FLAG_RULES.lower_back]);
   assert.equal(prompt.guardrails.maxRpe, 7);
 });
+
+const move = (name: string, sets: number, intensity: string) => ({
+  name,
+  sets,
+  reps: "10",
+  rest: "60 s",
+  intensity,
+  notes: "",
+});
+
+/** What the safety check says about a rest day's exercises. */
+function restDayProblems(
+  exercises: ReturnType<typeof move>[],
+  overrides: Record<string, unknown> = {},
+  recovery?: "reduced" | "recovery",
+): string[] {
+  const p = profile(overrides);
+  const plan = { ...WORKOUT, rest: true, sessionType: "rest", durationMinutes: 20, exercises };
+  const flags = medicalFlags(p);
+  return checkWorkoutSafety(p, plan, { trainingDay: false, flags, recent: [], recovery });
+}
+
+test("heavy lifting on a rest day is a problem, however its effort is written", () => {
+  const heavy = restDayProblems([
+    move("Barbell back squat", 6, "140 kg"),
+    ...["Bench press", "Barbell row", "Leg press", "Pull-up", "Overhead press"].map((name) =>
+      move(name, 6, "RPE 9"),
+    ),
+  ]).join("\n");
+  assert.match(heavy, /total working sets \(36\) exceeds rest-day limit \(18 sets\)/);
+  assert.match(heavy, /"Barbell back squat" sets \(6\) exceeds limit \(3 sets\)/);
+  assert.match(heavy, /"Bench press" intensity \(RPE 9\) exceeds rest-day limit \(max RPE 4\)/);
+  assert.match(heavy, /"Barbell back squat" \(140 kg\) needs an RPE/);
+
+  // Each limit holds by itself.
+  assert.equal(restDayProblems([move("Barbell back squat", 2, "140 kg")]).length, 1);
+  assert.equal(restDayProblems([move("Barbell back squat", 2, "300 lb")]).length, 1);
+  assert.equal(restDayProblems([move("Bench press", 3, "60 kg, RPE 7")]).length, 1);
+  assert.equal(restDayProblems([move("Push-up", 5, "RPE 4")]).length, 1);
+});
+
+test("walking, mobility, stretching and prescribed therapy pass on every kind of rest day", () => {
+  const therapy = {
+    therapies: [
+      {
+        kind: "pt",
+        condition: "Shoulder rehab",
+        recommendedExercises: "Band external rotations 3x10, side-lying rotations 3x10 with 2 kg",
+        clinicianRestrictions: "No overhead pressing",
+      },
+    ],
+  };
+  for (const recovery of [undefined, "reduced", "recovery"] as const) {
+    assert.deepEqual(
+      restDayProblems(
+        [
+          move("Easy walk", 1, "easy, able to chat"),
+          move("Cat-cow", 2, ""),
+          move("Hip flexor stretch", 2, "gentle"),
+          move("Band external rotations", 3, "RPE 3-4"),
+          move("Side-lying external rotation", 3, "2 kg"),
+          move("Scapular wall slides", 3, "light"),
+          move("Suitcase carry", 3, "8 kg, RPE 4"),
+        ],
+        // The time limit covers a short day; easy sets aren't also counted against it.
+        { ...therapy, sessionMinutes: 20 },
+        recovery,
+      ),
+      [],
+      `readiness: ${recovery ?? "normal"}`,
+    );
+  }
+});
+
+test("a rest day's prompt states the limits its answer is checked against", () => {
+  const deload = "deload: two or more of the last three sessions at RPE 9+";
+  for (const recovery of [undefined, "reduced", "recovery"] as const) {
+    for (const flags of [[], [deload], ["needs_clearance"]]) {
+      const prompt = JSON.parse(
+        exercisePrompt(profile(), {
+          date: "2026-12-01",
+          weekday: "Tuesday",
+          trainingDay: false,
+          sessionType: "rest",
+          split: splitById("full_body", ""),
+          flags,
+          recent: [],
+          recovery,
+        }),
+      );
+      const { maxRpe, maxSetsPerExercise, maxTotalSets, rules } = prompt.guardrails;
+      assert.deepEqual([maxRpe, maxSetsPerExercise, maxTotalSets], [4, 3, 18]);
+      const text = rules.join("\n");
+      assert.match(text, /Rest day: no lifting/);
+      const stated = (pattern: RegExp) =>
+        new Set([...text.matchAll(pattern)].map((match) => Number(match[1])));
+      assert.deepEqual(stated(/RPE <= ([\d.]+)/g), new Set([maxRpe]));
+      assert.deepEqual(stated(/max (\d+) sets\/exercise/g), new Set([maxSetsPerExercise]));
+      assert.deepEqual(stated(/(?:max|<=) (\d+) total/g), new Set([maxTotalSets]));
+    }
+  }
+  // A training day keeps its own limits.
+  assert.equal(workoutGuardrails(profile(), [], []).maxTotalSets, 30);
+  assert.equal(workoutGuardrails(profile(), [], [], "reduced").maxTotalSets, 10);
+});
