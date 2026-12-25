@@ -494,7 +494,18 @@ export interface RecentLoad {
   sets: number;
 }
 
+/**
+ * What a rest day may hold, whatever the reason for the rest. Effort is what keeps lifting out: the
+ * sets leave room for a therapy program written as 3 sets of each exercise. They aren't cut to the
+ * session length, because easy sets are short and durationMinutes is checked by itself.
+ */
+const REST_DAY = { maxRpe: 4, maxSetsPerExercise: 3, maxTotalSets: 18 };
+
+/** The heaviest weight a rest day's exercise may use without an RPE to show that it is easy. */
+const REST_DAY_LIGHT_LOAD = { kg: 5, lb: 10 };
+
 export interface WorkoutGuardrails {
+  restDay: boolean;
   clearanceHold: boolean;
   deload: boolean;
   holdOrReduce: boolean;
@@ -532,13 +543,18 @@ function parseRpe(text: string): number | null {
   return Number.isFinite(rpe) ? rpe : null;
 }
 
-/** Computes progression bounds, deloads, and clinician-clearance holds from profile and history. */
+/**
+ * Computes progression bounds, deloads, clinician-clearance holds and rest-day limits from profile
+ * and history. A recovery day is always a rest day.
+ */
 export function workoutGuardrails(
   profile: Profile,
   flags: string[],
   recent: RecentDay[],
   recovery?: "reduced" | "recovery",
+  trainingDay = true,
 ): WorkoutGuardrails {
+  const restDay = !trainingDay || recovery === "recovery";
   const clearanceHold = needsClearance(profile, flags) || flags.includes("needs_clearance");
   const deload = flags.some((f) => f.startsWith("deload"));
   const sorted = [...recent].sort((a, b) => b.date.localeCompare(a.date));
@@ -565,15 +581,17 @@ export function workoutGuardrails(
     );
 
   const baseMaxRpe = clearanceHold ? 6 : deload ? 7 : holdOrReduce ? 8 : 9.5;
-  const recoveryMaxRpe = recovery === "recovery" ? 4 : recovery === "reduced" ? 6 : Infinity;
-  const maxRpe = Math.min(baseMaxRpe, recoveryMaxRpe, conditionMaxRpe(flags));
-  const maxSetsPerExercise =
-    recovery === "recovery" ? 2 : recovery || clearanceHold || deload ? 3 : 6;
+  const dayMaxRpe = restDay ? REST_DAY.maxRpe : recovery ? 6 : Infinity;
+  const maxRpe = Math.min(baseMaxRpe, dayMaxRpe, conditionMaxRpe(flags));
+  const maxSetsPerExercise = restDay
+    ? REST_DAY.maxSetsPerExercise
+    : recovery || clearanceHold || deload
+      ? 3
+      : 6;
   const minutes = sessionLength(profile).minutes;
   const timeCapSets = Math.max(4, Math.floor(minutes / 2));
-  const volumeCap =
-    recovery === "recovery" ? 6 : recovery === "reduced" ? 10 : deload ? 12 : timeCapSets;
-  const maxTotalSets = Math.min(timeCapSets, volumeCap);
+  const volumeCap = recovery ? 10 : deload ? 12 : timeCapSets;
+  const maxTotalSets = restDay ? REST_DAY.maxTotalSets : Math.min(timeCapSets, volumeCap);
 
   // The latest load of each exercise, from main sessions first. Extra sessions fill in only the
   // exercises no main session had, so a lighter evening variation doesn't cap the next workout.
@@ -596,12 +614,12 @@ export function workoutGuardrails(
   const rules: string[] = [];
   if (clearanceHold) {
     rules.push(
-      `Clinician-clearance hold active: keep RPE <= ${maxRpe}, max 3 sets/exercise, no high-impact or heavy axial lifts.`,
+      `Clinician-clearance hold active: keep RPE <= ${maxRpe}, max ${maxSetsPerExercise} sets/exercise, no high-impact or heavy axial lifts.`,
     );
   }
   if (deload) {
     rules.push(
-      `Deload active: reduce volume (max 3 sets/exercise, <= 12 total sets) and keep RPE <= ${maxRpe}.`,
+      `Deload active: reduce volume (max ${maxSetsPerExercise} sets/exercise, <= ${maxTotalSets} total sets) and keep RPE <= ${maxRpe}.`,
     );
   } else if (holdOrReduce && !recovery) {
     rules.push(
@@ -612,18 +630,20 @@ export function workoutGuardrails(
       "Progression bound: increase load by at most 10% (or 5 kg / 10 lb) and sets by at most +2 over recent sessions.",
     );
   }
-  if (recovery) {
+  if (restDay) {
+    const { kg, lb } = REST_DAY_LIGHT_LOAD;
     rules.push(
-      `Readiness limit: RPE <= ${maxRpe}, max ${maxSetsPerExercise} sets/exercise, no load increases. ${
-        recovery === "recovery"
-          ? "Keep the session to easy recovery and prescribed OT/PT work."
-          : "Use lighter loads and include an RPE in each working exercise's intensity."
-      } Follow clinician restrictions in all cases.`,
+      `Rest day: no lifting, only easy recovery and prescribed OT/PT work. RPE <= ${maxRpe}, max ${maxSetsPerExercise} sets/exercise${recovery ? ", no load increases" : ""}. Include an RPE in the intensity of any exercise using more than ${kg} kg (${lb} lb). Follow clinician restrictions in all cases.`,
+    );
+  } else if (recovery) {
+    rules.push(
+      `Readiness limit: RPE <= ${maxRpe}, max ${maxSetsPerExercise} sets/exercise, no load increases. Use lighter loads and include an RPE in each working exercise's intensity. Follow clinician restrictions in all cases.`,
     );
   }
   rules.push(`Time bound: fit within ${minutes} minutes (max ${maxTotalSets} total working sets).`);
 
   return {
+    restDay,
     clearanceHold,
     deload,
     holdOrReduce,
@@ -941,7 +961,13 @@ export function inspectWorkout(
     unsafe = true;
     problems.push(problem);
   };
-  const guardrails = workoutGuardrails(profile, ctx.flags, ctx.recent, ctx.recovery);
+  const guardrails = workoutGuardrails(
+    profile,
+    ctx.flags,
+    ctx.recent,
+    ctx.recovery,
+    ctx.trainingDay,
+  );
   const equip = availableEquipment(profile);
   // Extra sessions at other times of day follow the same rules as the main one.
   const extras = plan.extraSessions ?? [];
@@ -962,10 +988,11 @@ export function inspectWorkout(
     }
   }
   const totalSets = plan.exercises.reduce((sum, e) => sum + e.sets, 0);
-  if ((ctx.trainingDay || ctx.recovery) && totalSets > guardrails.maxTotalSets) {
-    problems.push(
-      `total working sets (${totalSets}) exceeds time/volume limit (${guardrails.maxTotalSets} sets for ${minutes} min)`,
-    );
+  if (totalSets > guardrails.maxTotalSets) {
+    const limit = guardrails.restDay
+      ? `rest-day limit (${guardrails.maxTotalSets} sets)`
+      : `time/volume limit (${guardrails.maxTotalSets} sets for ${minutes} min)`;
+    problems.push(`total working sets (${totalSets}) exceeds ${limit}`);
   }
 
   // 2. Equipment constraints
@@ -1021,23 +1048,29 @@ export function inspectWorkout(
     }
   }
 
-  // 4. Safety guardrails: progression bounds, deloads, clearance holds
+  // 4. Safety guardrails: rest days, progression bounds, deloads, clearance holds
   const main = new Set(plan.exercises);
   for (const ex of allExercises) {
     const rpe = parseRpe(ex.intensity);
     if (ctx.recovery === "reduced" && ctx.trainingDay && main.has(ex) && rpe === null) {
       breaksLimit(`"${ex.name}" needs an RPE to check the readiness limit`);
     }
+    const load = parseLoad(ex.intensity);
+    if (guardrails.restDay && rpe === null && load && load.value > REST_DAY_LIGHT_LOAD[load.unit]) {
+      breaksLimit(`"${ex.name}" (${ex.intensity}) needs an RPE to check the rest-day limit`);
+    }
     if (rpe !== null && rpe > guardrails.maxRpe) {
-      const why = ctx.recovery
-        ? `readiness limit (max RPE ${guardrails.maxRpe})`
-        : guardrails.clearanceHold
-          ? "clinician-clearance hold (max RPE 6)"
-          : conditionMaxRpe(ctx.flags) === guardrails.maxRpe
-            ? `medical condition limit (max RPE ${guardrails.maxRpe})`
-            : guardrails.deload
-              ? "deload (max RPE 7)"
-              : `safety guardrail (max RPE ${guardrails.maxRpe})`;
+      const why = guardrails.restDay
+        ? `rest-day limit (max RPE ${guardrails.maxRpe})`
+        : ctx.recovery
+          ? `readiness limit (max RPE ${guardrails.maxRpe})`
+          : guardrails.clearanceHold
+            ? "clinician-clearance hold (max RPE 6)"
+            : conditionMaxRpe(ctx.flags) === guardrails.maxRpe
+              ? `medical condition limit (max RPE ${guardrails.maxRpe})`
+              : guardrails.deload
+                ? "deload (max RPE 7)"
+                : `safety guardrail (max RPE ${guardrails.maxRpe})`;
       breaksLimit(`"${ex.name}" intensity (${ex.intensity}) exceeds ${why}`);
     }
     if (ex.sets > guardrails.maxSetsPerExercise) {
@@ -1047,7 +1080,6 @@ export function inspectWorkout(
     }
     const prev = guardrails.recentLoads.get(normalizeExerciseName(ex.name));
     if (prev) {
-      const load = parseLoad(ex.intensity);
       if (load && load.unit === prev.unit) {
         if (guardrails.holdOrReduce && load.value > prev.value) {
           breaksLimit(

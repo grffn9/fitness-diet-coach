@@ -11,6 +11,7 @@ import {
   type Asker,
   type Check,
   type Progress,
+  progressOf,
 } from "./agents.ts";
 import { errorMessage, isImageUnavailableError, parseImage } from "./dining.ts";
 import { isInvalidImageError } from "./app.ts";
@@ -234,7 +235,7 @@ export async function estimateMeal(
         ...(attachments.length ? { attachments } : {}),
       },
       (raw) => checkMealEstimate(raw, profile),
-      (m) => progress(`meal estimate: ${m}`),
+      progressOf("meal estimate", progress),
     );
   } catch (error) {
     if (attachments.length && isImageUnavailableError(error)) throw new MealTextRequiredError();

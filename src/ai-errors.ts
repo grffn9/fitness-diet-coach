@@ -108,9 +108,28 @@ export class AiError extends BackendError {
   }
 }
 
-/** An error for the log, without a provider's text. */
+/** "1 problem" or "3 problems": all the log says about what was wrong with an answer. */
+export const problemCount = (problems: string[]) =>
+  `${problems.length} problem${problems.length === 1 ? "" : "s"}`;
+
+/**
+ * No answer could be used. The message is for the person: its problems can quote their allergies,
+ * rules and restrictions, so the log gets only `brief`.
+ */
+export class UnusableAnswerError extends Error {
+  readonly brief: string;
+
+  constructor(problems: string[]) {
+    super(`The model did not return a usable plan: ${problems.join("\n")}`);
+    this.name = "UnusableAnswerError";
+    this.brief = `the model gave no usable answer (${problemCount(problems)})`;
+  }
+}
+
+/** An error for the log, without a provider's text or anything about the person. */
 export function errorForLog(error: unknown): string {
   if (error instanceof BackendError) return AiError.from(error).brief;
+  if (error instanceof UnusableAnswerError) return error.brief;
   return error instanceof Error ? error.message : String(error);
 }
 
