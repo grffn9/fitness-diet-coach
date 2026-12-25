@@ -1,0 +1,186 @@
+// Starts the shipped public/app.js in front of a real server, with a stand-in for the browser's page.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { ROOT } from "../src/app.ts";
+
+export class Node {
+  tagName = "";
+  className = "";
+  ownText = "";
+  hidden = false;
+  disabled = false;
+  checked = false;
+  value = "";
+  validity = { badInput: false };
+  attrs: Record<string, string> = {};
+  dataset: Record<string, string> = {};
+  style: Record<string, string> = {};
+  childNodes: Node[] = [];
+  listeners: Record<string, ((event: unknown) => unknown)[]> = {};
+  classList = { toggle() {} };
+  get children() {
+    return this.childNodes;
+  }
+  get textContent(): string {
+    return this.ownText + this.childNodes.map((n) => n.textContent).join(" ");
+  }
+  set textContent(value: string) {
+    this.ownText = value;
+    this.childNodes = [];
+  }
+  setAttribute(key: string, value: string) {
+    this.attrs[key] = value;
+    if (key === "value") this.value = value;
+  }
+  append(...children: Node[]) {
+    this.childNodes.push(...children);
+  }
+  replaceChildren(...children: Node[]) {
+    this.ownText = "";
+    this.childNodes = children;
+  }
+  addEventListener(type: string, listener: (event: unknown) => unknown) {
+    (this.listeners[type] ??= []).push(listener);
+  }
+  querySelectorAll() {
+    return [];
+  }
+  closest() {
+    return null;
+  }
+  getBoundingClientRect() {
+    return { top: 0 };
+  }
+  focus() {}
+  reset() {}
+  scrollIntoView() {}
+}
+
+/** An element whose form controls exist as soon as the page asks for one. */
+const element = (): Node & Record<string, Node> =>
+  new Proxy(new Node(), {
+    get(el, name) {
+      if (typeof name === "string" && !(name in el)) Object.assign(el, { [name]: element() });
+      return Reflect.get(el, name, el);
+    },
+  }) as Node & Record<string, Node>;
+
+export const all = (node: Node, match: (n: Node) => boolean): Node[] => [
+  ...(match(node) ? [node] : []),
+  ...node.childNodes.flatMap((c) => all(c, match)),
+];
+
+type Answer = (method: string, url: string) => Response | null;
+
+/**
+ * Opens the page served at `base` and waits for it to load. `control.intercept` can answer in the
+ * server's place.
+ */
+export async function openPage(base: string) {
+  const elements = new Map<string, ReturnType<typeof element>>();
+  const $ = (selector: string) => {
+    if (!elements.has(selector)) elements.set(selector, element());
+    return elements.get(selector)!;
+  };
+  for (const view of ["auth", "profile", "workout"]) $(`#${view}-view`).hidden = true;
+  const navigate = Object.assign(new Node(), { dataset: { view: "dashboard" } });
+  const timers = new Map<number, { run: () => unknown; every: number }>();
+  const storage = new Map<string, string>();
+  const requests: string[] = [];
+  const page = Object.assign(new Node(), {
+    querySelector: $,
+    querySelectorAll: (selector: string) => (selector === "nav [data-view]" ? [navigate] : []),
+    createElement: (tag: string) => Object.assign(new Node(), { tagName: tag.toUpperCase() }),
+    createTextNode: (value: string) => Object.assign(new Node(), { ownText: value }),
+  });
+  let waiting = 0;
+  let nextTimer = 1;
+  const control: { intercept: Answer } = { intercept: () => null };
+  const context = vm.createContext({
+    URL,
+    Node,
+    navigator: {},
+    window: { location: { protocol: "http:" }, scrollTo() {} },
+    document: page,
+    localStorage: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    },
+    setInterval: (run: () => unknown, every: number) => {
+      timers.set(nextTimer, { run, every });
+      return nextTimer++;
+    },
+    clearInterval: (id: number) => timers.delete(id),
+    fetch: async (url: string, options: RequestInit) => {
+      requests.push(`${options.method} ${url}`);
+      waiting++;
+      try {
+        return control.intercept(String(options.method), url) ?? (await fetch(base + url, options));
+      } finally {
+        waiting--;
+      }
+    },
+  });
+  const source = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
+  vm.runInContext(source.slice(0, source.lastIndexOf("start().catch")), context);
+
+  /** Does something on the page and waits for every request that follows from it. */
+  const run = async (action: () => unknown) => {
+    await action();
+    let quiet = 0;
+    while (quiet < 5) {
+      await new Promise((r) => setTimeout(r, 1));
+      quiet = waiting ? 0 : quiet + 1;
+    }
+  };
+  const fire = (node: Node, type: string) =>
+    run(async () => {
+      for (const listener of node.listeners[type] ?? []) {
+        await listener({ target: node, preventDefault() {} });
+      }
+    });
+  await run(() => vm.runInContext("start()", context));
+  // In the evening the page opens on tomorrow's plan. These tests start on today's.
+  await run(() => vm.runInContext("chooseDay(state.today)", context));
+  const form = $("#checkin-form");
+  return {
+    $,
+    form,
+    requests,
+    control,
+    eval: (code: string) => vm.runInContext(code, context) as unknown,
+    run,
+    greeting: () => $("#greeting").textContent,
+    day: () => $("#checkin-date").textContent,
+    message: () => $("#checkin-msg").textContent,
+    /** The minutes pass with the page open: its timers run once. */
+    tick: () => run(() => Promise.all([...timers.values()].map((t) => t.run()))),
+    dayTimers: () => [...timers.values()].filter((t) => t.every >= 10_000 && t.every <= 300_000),
+    async hide() {
+      Object.assign(page, { hidden: true });
+      await fire(page, "visibilitychange");
+    },
+    async wake() {
+      Object.assign(page, { hidden: false });
+      await fire(page, "visibilitychange");
+    },
+    async type(name: string, value: string) {
+      form[name]!.value = value;
+      await fire(form, "input");
+    },
+    save: () => fire(form, "submit"),
+    async tap(label: RegExp, within: string) {
+      const buttons = all($(within), (n) => n.tagName === "BUTTON");
+      const found = buttons.find((b) => label.test(b.textContent));
+      assert.ok(found, `no ${label} among: ${buttons.map((b) => b.textContent).join(", ")}`);
+      await fire(found, "click");
+    },
+    field: (name: string, within: string) =>
+      all($(within), (n) => n.attrs.name === name)[0] as Node,
+    fire,
+    goToDashboard: () => fire(navigate, "click"),
+  };
+}

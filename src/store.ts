@@ -232,6 +232,16 @@ export class Store {
     return this.data.shoppingLists[startDate] ?? null;
   }
 
+  /** The list made last among those that cover any day from `from` to `to`, or null. */
+  newestShoppingList(from: string, to: string): ShoppingList | null {
+    return Object.values(this.data.shoppingLists)
+      .filter((list) => list.startDate <= to && list.endDate >= from)
+      .reduce<ShoppingList | null>(
+        (newest, list) => (newest && newest.createdAt >= list.createdAt ? newest : list),
+        null,
+      );
+  }
+
   saveShoppingList(list: ShoppingList): void {
     this.update((data) => {
       data.shoppingLists[list.startDate] = list;

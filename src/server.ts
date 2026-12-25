@@ -865,6 +865,15 @@ export function createServer(deps: ServerDeps): http.Server {
           if (!DATE.test(startDate)) throw new HttpError(400, "startDate must be YYYY-MM-DD");
           return sendJson(res, 200, store.shoppingList(startDate), cors);
         }
+        case "GET /api/shopping-list/current": {
+          // The list to shop from: the newest that still covers today or the next planned day.
+          const { store } = requireUserContext(req);
+          const profile = store.profile;
+          if (!profile) throw new HttpError(409, "Fill in your profile first");
+          const now = (deps.now ?? (() => new Date()))();
+          const list = store.newestShoppingList(isoDate(now), targetDate(profile, now));
+          return sendJson(res, 200, list, cors);
+        }
         case "POST /api/shopping-list":
         case "POST /api/shopping-list/generate": {
           const { store, planner } = requireUserContext(req);
@@ -892,7 +901,7 @@ export function createServer(deps: ServerDeps): http.Server {
             plans,
             startDate,
             days,
-            store.shoppingList(startDate),
+            store.newestShoppingList(startDate, addDays(startDate, days - 1)),
             now,
           );
           store.saveShoppingList(list);

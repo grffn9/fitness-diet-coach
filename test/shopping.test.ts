@@ -168,6 +168,47 @@ test("regenerating keeps ticks for items that are still on the list", () => {
   );
 });
 
+test("a list keeps ticks from an overlapping one unless its added days need the item too", () => {
+  const first = buildShoppingList(profile(), week(["200 g lentils", "2 eggs"]), START);
+  for (const item of first.items) item.checked = true;
+  // Two days on: the last two days are new. They use eggs again but no lentils.
+  const later = [
+    ...week(["200 g lentils", "2 eggs"]).slice(2),
+    dayPlan("2026-12-27", ["2 eggs"]),
+    dayPlan("2026-12-28", ["2 eggs"]),
+  ];
+  const next = buildShoppingList(profile(), later, "2026-12-22", 7, first);
+  const ticked = (name: string) => next.items.find((i) => i.name === name)?.checked;
+  assert.equal(ticked("lentil"), true, "all of it was on the first list");
+  assert.equal(ticked("egg"), false, "the first list had no eggs for the last two days");
+
+  // A day the first list had no plan for counts as added.
+  const gap = buildShoppingList(profile(), week().slice(0, 6), START);
+  for (const item of gap.items) item.checked = true;
+  const filled = buildShoppingList(profile(), week(), START, 7, gap);
+  assert.equal(filled.items.find((i) => i.name === "lentil")?.checked, false);
+});
+
+test("the store finds the newest list that covers any of the days", () => {
+  const store = new Store(":memory:");
+  const save = (startDate: string, createdAt: string) =>
+    store.saveShoppingList(
+      buildShoppingList(profile(), [], startDate, 7, null, new Date(createdAt)),
+    );
+  save("2026-12-20", "2026-12-19T20:00:00Z");
+  const found = (from: string, to: string) => store.newestShoppingList(from, to)?.startDate ?? null;
+  assert.equal(found("2026-12-18", "2026-12-19"), null);
+  assert.equal(found("2026-12-19", "2026-12-20"), "2026-12-20");
+  assert.equal(found("2026-12-26", "2026-12-27"), "2026-12-20", "its last day");
+  assert.equal(found("2026-12-27", "2026-12-28"), null, "its week has ended");
+
+  save("2026-12-23", "2026-12-22T20:00:00Z");
+  assert.equal(found("2026-12-23", "2026-12-24"), "2026-12-23");
+  // Newest means made last, not starting last.
+  save("2026-12-20", "2026-12-23T08:00:00Z");
+  assert.equal(found("2026-12-23", "2026-12-24"), "2026-12-20");
+});
+
 test("Store keeps lists and ticks per start date, in files for on-disk stores", () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "coach-shopping-"));
   try {
@@ -209,6 +250,7 @@ test("Planner.planRange builds missing days only", async () => {
 
 test("shopping list endpoints need a session and keep each user's list and ticks apart", async () => {
   const auth = new AuthStore(":memory:");
+  let clock = new Date("2026-12-19T20:30:00");
   const { asker } = scriptedAsker((agent) =>
     agent === "exercise" ? WORKOUT : meals(2700, 150, LUNCH),
   );
@@ -218,6 +260,7 @@ test("shopping list endpoints need a session and keep each user's list and ticks
     asker,
     publicDir: path.join(ROOT, "public"),
     log: () => {},
+    now: () => clock,
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -242,6 +285,7 @@ test("shopping list endpoints need a session and keep each user's list and ticks
     // No session, no list.
     for (const [method, url] of [
       ["GET", `/api/shopping-list?startDate=${START}`],
+      ["GET", "/api/shopping-list/current"],
       ["POST", "/api/shopping-list"],
       ["PUT", "/api/shopping-list/check"],
     ] as const) {
@@ -277,6 +321,7 @@ test("shopping list endpoints need a session and keep each user's list and ticks
     // Needs a profile; validates its input.
     const carl = await signUp("carl");
     assert.equal((await carl("POST", "/api/shopping-list", { startDate: START })).status, 409);
+    assert.equal((await carl("GET", "/api/shopping-list/current")).status, 409);
     assert.equal((await alice("POST", "/api/shopping-list", { startDate: "soon" })).status, 400);
     assert.equal(
       (await alice("POST", "/api/shopping-list", { startDate: START, days: 99 })).status,
@@ -311,6 +356,20 @@ test("shopping list endpoints need a session and keep each user's list and ticks
     ).json()) as ShoppingList;
     assert.equal(reread.items.find((i) => i.key === key)?.checked, true);
     assert.equal(reread.items.filter((i) => i.checked).length, 1);
+
+    // It stays her current list through its last day, and is never Bob's.
+    const current = async (who: typeof alice) =>
+      ((await (await who("GET", "/api/shopping-list/current")).json()) as ShoppingList | null)
+        ?.startDate;
+    for (const [now, start] of [
+      ["2026-12-19T20:30:00", START],
+      ["2026-12-26T23:59:00", START],
+      ["2026-12-27T00:01:00", undefined],
+    ] as const) {
+      clock = new Date(now);
+      assert.equal(await current(alice), start, now);
+      assert.equal(await current(bob), undefined);
+    }
 
     // Bob can't tick Alice's item: he has no such list.
     const bobTick = await bob("PUT", "/api/shopping-list/check", {
