@@ -229,6 +229,20 @@ function keepMeals(
   };
 }
 
+/**
+ * A saved plan to show, with its diet warnings worked out from the profile as it is now. A day
+ * before `today` keeps the warnings it had. The stored plan isn't changed: `keepMeals` needs the
+ * warnings its meals were planned with, to tell which problems are new.
+ */
+export function withCurrentWarnings(
+  plan: DayPlan | null,
+  profile: Profile,
+  today: string,
+): DayPlan | null {
+  if (!plan || plan.date < today) return plan;
+  return { ...plan, meals: { ...plan.meals, warnings: checkMeals(profile, plan.meals.meals) } };
+}
+
 /** Raised when a day's settings changed during every try at its plan, so none was saved. */
 export class SettingsChangedError extends Error {
   readonly status = 409;
