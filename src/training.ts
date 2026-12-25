@@ -676,10 +676,10 @@ export function restrictionStem(word: string): string {
 }
 
 function keywords(text: string): string[] {
-  // "Push-up" and "pull ups" are one word each, or "up" and "ups" wouldn't meet.
+  // "Push-up", "push ups" and "pushups" all become "push ups", or they wouldn't meet.
   return text
     .toLowerCase()
-    .replace(/([a-z]{3})[- ]up(s?)\b/g, "$1up$2")
+    .replace(/([a-z]{3})[- ]?ups?\b/g, "$1 ups")
     .replace(/[^a-z0-9\s]/g, " ")
     .split(/\s+/)
     .filter((w) => w.length >= 3 && !/\d/.test(w) && !STOP_WORDS.has(w))

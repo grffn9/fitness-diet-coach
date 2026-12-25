@@ -119,6 +119,7 @@ test("a restriction that names several movements covers each of them", () => {
   );
   assertFlags("No running/jumping", ["Easy run", "Box jumps"]);
   assertFlags("No push-ups or pull-ups", ["Push-up", "Pull-ups"], ["Push press", "Lat pulldown"]);
+  assertFlags("No pull-ups if painful", ["Pull-up", "Assisted pullups"], ["Push-up"]);
   assertFlags("Avoid: running, jumping, and burpees", ["Easy run", "Box jumps", "Burpees"]);
   assertFlags("Do not run, jump or do squats", ["Easy run", "Box jumps", "Goblet squat"]);
   assertFlags("Avoid impact, such as running", ["Easy run"]);
