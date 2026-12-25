@@ -127,6 +127,155 @@ test("dairy, nut, vegan, allergy and dislike rules", () => {
   ]);
 });
 
+/** Which of `foods` the check reports for this profile, each tried as a meal's only ingredient. */
+const reported = (p: ReturnType<typeof profile>, foods: string[]) =>
+  foods.filter((food) => checkMeals(p, [meal("Lunch", "Bowl", [food])]).length > 0);
+
+test("an allergy is caught in its plural, singular and food-group forms", () => {
+  const pairs: [allergy: string, food: string][] = [
+    ["peanuts", "2 tbsp peanut butter"],
+    ["eggs", "1 egg"],
+    ["tree nuts", "30 g almonds"],
+    ["nuts", "cashews"],
+    ["nuts", "peanuts"],
+    ["shellfish", "150 g shrimp"],
+    ["shellfish", "calamari"],
+    ["crustaceans", "crab"],
+    ["fish", "salmon fillet"],
+    ["fish", "swordfish steak"],
+    ["seafood", "cod"],
+    ["seafood", "prawns"],
+    ["dairy", "cheddar"],
+    ["milk", "1 scoop whey"],
+    ["cheese", "gouda"],
+    ["soy", "tofu"],
+    ["gluten", "2 slices wheat bread"],
+    ["celiac disease", "barley"],
+    ["wheat", "couscous"],
+    ["sesame", "tahini"],
+    ["strawberries", "1 strawberry"],
+    ["strawberry", "strawberries"],
+    ["tomatoes", "1 tomato"],
+    ["peaches", "1 peach"],
+    ["corn", "1 tbsp cornstarch"],
+    ["Severe peanut allergy", "peanuts"],
+    ["cow's milk", "yogurt"],
+    ["macadamia nuts", "macadamias"],
+    ["treenuts", "walnuts"],
+    ["shell fish", "lobster"],
+    ["dairy-free", "butter"],
+  ];
+  for (const [allergies, food] of pairs) {
+    assert.deepEqual(
+      checkMeals(profile({ allergies }), [meal("Lunch", "Bowl", [food])]),
+      [`Lunch: '${food}' (allergy: ${allergies.toLowerCase()})`],
+      `${allergies} with ${food}`,
+    );
+  }
+});
+
+test("allergies joined by and, & or a slash are checked separately", () => {
+  for (const allergies of ["peanuts and kiwis", "peanuts & kiwis", "Peanuts/kiwis"]) {
+    assert.deepEqual(
+      checkMeals(profile({ allergies }), [meal("Lunch", "Bowl", ["peanuts", "1 kiwi", "rice"])]),
+      ["Lunch: 'peanuts' (allergy: peanuts)", "Lunch: '1 kiwi' (allergy: kiwis)"],
+      allergies,
+    );
+  }
+  const both = profile({ allergies: "peanuts and shellfish" });
+  assert.deepEqual(reported(both, ["peanuts", "shrimp"]), ["peanuts", "shrimp"]);
+  // A disliked dish keeps its "and".
+  const dislikes = profile({ dislikes: "mac and cheese" });
+  assert.deepEqual(reported(dislikes, ["mac and cheese", "cheese"]), ["mac and cheese"]);
+});
+
+test("the drink is checked against the same rules as the ingredients", () => {
+  const p = profile({ allergies: "milk", constraints: ["dairy_free"], dislikes: "cola" });
+  const drinking = (drink: string) => checkMeals(p, [meal("Lunch", "Bowl", ["rice"], { drink })]);
+  assert.deepEqual(drinking("300 ml whole milk"), [
+    "Lunch: '300 ml whole milk' (dairy, allergy: milk)",
+  ]);
+  assert.deepEqual(drinking("Cola"), ["Lunch: 'Cola' (dislike: cola)"]);
+  assert.equal(drinking("Iced latte").length, 1);
+  for (const fine of ["", "Water", "Oat milk latte", "Latte with soy milk", "Coffee, no milk"]) {
+    assert.deepEqual(drinking(fine), [], fine);
+  }
+  const keto = profile({ dietStyle: "keto", constraints: ["gluten_free"] });
+  for (const drink of ["Tea without sugar", "Ginger beer"]) {
+    assert.deepEqual(checkMeals(keto, [meal("Lunch", "Bowl", [], { drink })]), [], drink);
+  }
+});
+
+test("dairy_free and gluten_free catch more cheeses, breads and plurals", () => {
+  const dairy = ["buttermilk", "gouda", "2 cheeses", "cheeseburger", "gruyère"];
+  assert.deepEqual(reported(profile({ constraints: ["dairy_free"] }), dairy), dairy);
+  const gluten = ["sourdough", "1 hamburger bun", "ciabatta", "flatbread", "toast", "baguettes"];
+  assert.deepEqual(reported(profile({ constraints: ["gluten_free"] }), gluten), gluten);
+});
+
+test("foods that only sound like an allergen still pass", () => {
+  const allowed: [Parameters<typeof profile>[0], string[]][] = [
+    [
+      { constraints: ["dairy_free"], allergies: "milk" },
+      ["almond milk", "peanut butter", "dairy-free cheddar", "vegan cream cheese", "butter beans"],
+    ],
+    [{ constraints: ["dairy_free"] }, ["lactose-free milk"]],
+    [{ allergies: "lactose" }, ["lactose-free cottage cheese"]],
+    [
+      { constraints: ["nut_free"], allergies: "nuts" },
+      [
+        "coconut",
+        "coconut milk",
+        "nutmeg",
+        "butternut squash",
+        "water chestnuts",
+        "nut-free pesto",
+      ],
+    ],
+    [{ allergies: "tree nuts" }, ["peanut butter"]],
+    [{ allergies: "pine nuts" }, ["almonds"]],
+    [{ allergies: "peanuts" }, ["peanut-free granola", "almonds", "peanut-free satay sauce"]],
+    [{ allergies: "eggs" }, ["eggplant", "egg-free mayo", "vegan mayo", "flax egg"]],
+    [{ allergies: "fish" }, ["shellfish", "crayfish"]],
+    [{ allergies: "shellfish" }, ["salmon", "oyster mushrooms", "oyster crackers"]],
+    [{ allergies: "soy" }, ["coconut aminos", "soy-free mayo"]],
+    [
+      { constraints: ["gluten_free"], allergies: "gluten" },
+      ["gluten-free hamburger bun", "rice noodles", "buckwheat", "lettuce bun", "tamari"],
+    ],
+    [{ allergies: "wheat" }, ["barley", "wheat-free bread"]],
+    [{ allergies: "coconut milk" }, ["cheddar"]],
+    [{ allergies: "peas" }, ["1 peach", "peanuts", "1 pear"]],
+    [{ allergies: "strawberries" }, ["strawberry-free jam", "blueberries"]],
+  ];
+  for (const [changes, foods] of allowed) {
+    assert.deepEqual(reported(profile(changes), foods), [], JSON.stringify(changes));
+  }
+});
+
+test("a swap or a free-from label excuses only the allergen it names", () => {
+  assert.deepEqual(reported(profile({ allergies: "milk" }), ["lactose-free milk"]), [
+    "lactose-free milk",
+  ]);
+  const cases: [string, string][] = [
+    ["peanuts", "tree nut-free peanut butter"],
+    ["nuts", "peanut-free almond butter"],
+    ["gluten", "wheat-free rye bread"],
+    ["gluten", "potato bun"],
+    ["gluten", "gluten-free pasta with breadcrumbs"],
+    ["milk", "almond milk and cheddar"],
+    ["milk", "hazelnut latte"],
+    ["milk", "coconut cheesecake"],
+    ["milk", "almond milk chocolate"],
+    ["milk", "pistachio ice cream"],
+    ["milk", "latte with whole milk"],
+    ["eggs", "vegan bowl with egg"],
+  ];
+  for (const [allergies, food] of cases) {
+    assert.deepEqual(reported(profile({ allergies }), [food]), [food], `${allergies}: ${food}`);
+  }
+});
+
 const TARGETS: Targets = { calories: 1500, proteinG: 90, carbsG: 150, fatG: 45, why: [] };
 const LIMITS: MealLimits = {
   dailyBudget: 12,

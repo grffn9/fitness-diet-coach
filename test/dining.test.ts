@@ -26,6 +26,7 @@ import {
 } from "../src/app.ts";
 import { AuthStore } from "../src/auth.ts";
 import {
+  checkDiningRecommendations,
   computeDiningContext,
   parseDiningRequest,
   recommendDining,
@@ -243,6 +244,22 @@ test("computeDiningContext subtracts eaten meals and enforces drinking allowance
     remainingMacros: null,
   });
   assert.equal(zeroCtx.maxDrinksToday, 0);
+});
+
+test("menu picks are checked against food-group allergies", () => {
+  const drink = { name: "House shake", ingredients: ["whole milk"], alcoholDrinks: 0 };
+  const check = (allergies: string) =>
+    checkDiningRecommendations(
+      { ...goodDiningResponse(), drinks: [drink] },
+      profile({ allergies }),
+      0,
+      "",
+    ).value!;
+  const flagged = check("seafood and dairy");
+  assert.deepEqual(flagged.meals[0]?.warnings, ["allergy: seafood"]);
+  assert.deepEqual(flagged.meals[1]?.warnings, []);
+  assert.deepEqual(flagged.drinks[0]?.warnings, ["allergy: dairy"]);
+  assert.deepEqual(check("tree nuts").warnings, []);
 });
 
 test("recommendDining checks allergies, constraints, and alcohol limits and retries violations", async () => {
