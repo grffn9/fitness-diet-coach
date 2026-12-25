@@ -636,19 +636,21 @@ test("each failure gets a sentence that fits, and its status in the log", async 
   const [own, gemini] = ["Your Anthropic key", "Your Google Gemini key"];
   const BILLING =
     "has no credit left, has reached its spending limit or has a payment problem. Check the billing with the provider, or connect another AI in your AI profile.";
+  const PAUSED = `${own} ${BILLING} The coach tries it again in about 15 minutes.`;
   const NO_MODEL =
     "can't use the coach's model. Check the key's access with the provider, or connect another AI in your AI profile.";
   const PHOTO =
     "The menu photo could not be read. It may be a corrupt image, too large or an unsupported type. Try another photo, or paste the menu text.";
   const CAPPED = "You have reached your API usage limits: access resumes next month";
   const cases: [string, () => Response, string, string | null][] = [
+    ["402", () => anthropic(402, "billing_error", "Payment failed"), PAUSED, "no_credit 402"],
+    ["cut off", () => cutOff("billing_error", "Payment failed"), PAUSED, "no_credit"],
     [
-      "402",
-      () => anthropic(402, "billing_error", "Payment failed"),
+      "400",
+      () => anthropic(400, "invalid_request_error", "Your credit balance is too low"),
       `${own} ${BILLING}`,
-      "no_credit 402",
+      "no_credit 400",
     ],
-    ["cut off", () => cutOff("billing_error", "Payment failed"), `${own} ${BILLING}`, "no_credit"],
     [
       "cut off, by its wording",
       () => cutOff("invalid_request_error", "Your credit balance is too low"),
@@ -659,7 +661,7 @@ test("each failure gets a sentence that fits, and its status in the log", async 
       "spending cap",
       () =>
         anthropic(429, "rate_limit_error", CAPPED, { error_code: "enforced_spend_limit_reached" }),
-      `${own} ${BILLING} The coach tries it again in about 15 minutes.`,
+      PAUSED,
       "no_credit 429",
     ],
     [
@@ -702,12 +704,12 @@ test("each failure gets a sentence that fits, and its status in the log", async 
     assert.equal(res.json.inProfile, logged ? true : undefined, name);
     const errors = () => logs.filter((line) => line.startsWith("error"));
     assert.deepEqual(errors(), logged ? [`error: ${backend}: ${logged}`] : [], name);
-    if (!logged?.endsWith("429")) continue;
+    if (!logged || !told.includes("again in about 15 minutes")) continue;
     // While it's paused nothing is asked, and the person reads the same.
     asked = 0;
     const again = await as(BOB, "POST", "/api/dining", menu);
     assert.equal(again.json.error, told, name);
-    assert.equal(asked, 0);
+    assert.equal(asked, 0, name);
     assert.equal(errors()[1], `error: ${backend}: ${logged.split(" ")[0]}`);
   }
 
