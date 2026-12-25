@@ -638,6 +638,8 @@ export function checkDiningRecommendations(
   }
 
   const warnings = [...new Set([...meals, ...drinks].flatMap((item) => item.warnings))];
+  // No `unsafe` here: recommendDining drops every pick that breaks a hard limit, so one bad pick
+  // shouldn't cost the good ones beside it.
   return {
     value: { meals, drinks, warnings, notes: str(o.notes) },
     problems: [...new Set(problems)],

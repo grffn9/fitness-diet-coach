@@ -482,6 +482,7 @@ export function checkPantryMeal(raw: unknown, day: PantryDay): Check<PantryValue
   return {
     value: { meal, alsoNeeds: strings(o.alsoNeeds), notes: str(o.notes) },
     problems,
+    unsafe: result.unsafe || meal.alcoholDrinks > 0,
   };
 }
 
