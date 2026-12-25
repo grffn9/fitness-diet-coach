@@ -82,6 +82,25 @@ test("rest days get a recovery plan", async () => {
   assert.equal(calls.length, 2, "an empty exercise list is fine on a rest day");
 });
 
+test("a rest day answered with heavy lifting is sent back, by the limits in the prompt", async () => {
+  const { store, p } = setup();
+  const rest = dailyTargets(p, [], { trainingDay: false });
+  const { asker, calls } = scriptedAsker((agent, attempt) => {
+    if (agent === "diet") return meals(rest.calories, rest.proteinG);
+    const lift = { ...WORKOUT.exercises[0], name: "Back squat", sets: 6, intensity: "RPE 9" };
+    return attempt === 1
+      ? { ...WORKOUT, exercises: [lift] }
+      : { ...WORKOUT, title: "Walk and mobility", exercises: [] };
+  });
+  const plan = await new Planner(asker, store).plan("2026-12-01");
+  const exercise = calls.filter((c) => c.agent === "exercise");
+  assert.equal(exercise.length, 2);
+  assert.equal(JSON.parse(exercise[0]?.messages[0]?.content ?? "{}").guardrails.maxRpe, 4);
+  assert.match(exercise[1]?.messages.at(-1)?.content ?? "", /exceeds rest-day limit \(max RPE 4\)/);
+  assert.equal(plan.workout.title, "Walk and mobility");
+  assert.deepEqual(plan.workout.cautions, []);
+});
+
 test("the diet agent is asked again when a meal breaks a constraint", async () => {
   const { store, targets } = setup({ constraints: ["gluten_free"] });
   const { asker, calls } = scriptedAsker((agent, attempt) => {

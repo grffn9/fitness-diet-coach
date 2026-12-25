@@ -251,7 +251,8 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
   const session = sessionLength(profile);
   const perDay = sessionsPerDay(profile);
   const guardrails =
-    ctx.guardrails ?? workoutGuardrails(profile, ctx.flags, ctx.recent, ctx.recovery);
+    ctx.guardrails ??
+    workoutGuardrails(profile, ctx.flags, ctx.recent, ctx.recovery, ctx.trainingDay);
   const rules = ctx.flags.flatMap((flag) => {
     const key = flag.split(":")[0] ?? flag;
     return FLAG_RULES[key] ? [FLAG_RULES[key]] : flag.includes(":") ? [flag] : [];
