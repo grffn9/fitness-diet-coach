@@ -14,7 +14,7 @@ import {
   progressOf,
 } from "./agents.ts";
 import { dayIntake } from "./intake.ts";
-import { checkMeals, mealGuidance, mealLimits, minutesOfDay } from "./nutrition.ts";
+import { breaksDietRule, checkMeals, mealGuidance, mealLimits, minutesOfDay } from "./nutrition.ts";
 import { dayProfile, type Planner } from "./planner.ts";
 import { Reader, ValidationError } from "./profile.ts";
 import { limitsOf } from "./rebalance.ts";
@@ -451,9 +451,18 @@ interface PantryValue {
 const MACRO_MISS = /^meals (add up to \d+ kcal|have \d+ g )/;
 const RULE_BREAK = /^breaks the user's rules: /;
 
+/** What a proposed meal also needs, as a meal of its own, so the same diet rules can check it. */
+const needsOf = (meal: Meal, alsoNeeds: string[]): Meal => ({
+  ...meal,
+  title: "",
+  ingredients: alsoNeeds,
+  drink: "",
+});
+
 /**
  * Reads and checks the model's meal: the day's checks on one meal aimed at `day.aim`, in the
- * planned meal's slot and time, using what the person has, with no alcohol.
+ * planned meal's slot and time, using what the person has, with no alcohol. What it also needs
+ * goes on the shopping list, so that follows the diet rules too.
  */
 export function checkPantryMeal(raw: unknown, day: PantryDay): Check<PantryValue> {
   const o = obj(raw);
@@ -480,10 +489,17 @@ export function checkPantryMeal(raw: unknown, day: PantryDay): Check<PantryValue
     );
   }
   if (meal.alcoholDrinks > 0) problems.push("Use no alcohol in this meal.");
+  const alsoNeeds = strings(o.alsoNeeds);
+  const needs = [needsOf(meal, alsoNeeds)];
+  problems.push(
+    ...checkMeals(day.profile, needs).map(
+      (p) => `breaks the user's rules: ${p}. Replace it in alsoNeeds.`,
+    ),
+  );
   return {
-    value: { meal, alsoNeeds: strings(o.alsoNeeds), notes: str(o.notes) },
+    value: { meal, alsoNeeds, notes: str(o.notes) },
     problems,
-    unsafe: result.unsafe || meal.alcoholDrinks > 0,
+    unsafe: result.unsafe || meal.alcoholDrinks > 0 || breaksDietRule(day.profile, needs),
   };
 }
 
@@ -539,7 +555,7 @@ export async function proposePantryMeal(
     meal: value.meal,
     alsoNeeds: value.alsoNeeds,
     notes: value.notes,
-    warnings: checkMeals(day.profile, [value.meal]),
+    warnings: checkMeals(day.profile, [value.meal, needsOf(value.meal, value.alsoNeeds)]),
     issues: problems.filter((p) => !MACRO_MISS.test(p) && !RULE_BREAK.test(p)),
   };
   PENDING.set(planner, { proposal, fingerprint: fingerprint(store, day.date) });
