@@ -355,3 +355,82 @@ test("a rebalance is refused once the day has changed, and can be discarded", as
   const tomorrow = new Date(2026, 11, 21, 9, 0);
   assert.throws(() => acceptRebalance(planner, store, third.id, tomorrow), /changed|no longer/);
 });
+
+/** Lunch logged as a 500 kcal burrito, and a planner whose model answers with `dinner()`. */
+function afterBurrito(onAsk: () => void = () => {}) {
+  const store = storeWith(planFor(TODAY));
+  const burrito = logged({ calories: 500, replaces: { slot: "Lunch", title: "Lunch bowl" } });
+  store.saveMealLog(burrito);
+  const { asker } = estimateAsker(() => {
+    onAsk();
+    return { meals: [dinner()], rationale: "Dinner." };
+  });
+  return { store, burrito, planner: new Planner(asker, store) };
+}
+
+test("a rebalance is refused once a logged meal's numbers were corrected", async () => {
+  for (const change of [
+    { calories: 1500 },
+    { proteinG: 10 },
+    { carbsG: 10 },
+    { fatG: 40 },
+    { alcoholDrinks: 1 },
+  ]) {
+    const { store, burrito, planner } = afterBurrito();
+    const { id } = await proposeRebalance(planner, store, AFTER_LUNCH);
+    store.replaceMealLog({ ...burrito, ...change, edited: true });
+    assert.throws(
+      () => acceptRebalance(planner, store, id, AFTER_LUNCH),
+      /changed.*corrected/,
+      JSON.stringify(change),
+    );
+    assert.deepEqual(store.plan(TODAY), planFor(TODAY), "the plan is left as it was");
+  }
+});
+
+test("a rebalance is refused when a logged meal was corrected while the coach was writing it", async () => {
+  const { store, burrito, planner } = afterBurrito(() =>
+    store.replaceMealLog({ ...burrito, calories: 1500, edited: true }),
+  );
+  const { id } = await proposeRebalance(planner, store, AFTER_LUNCH);
+  assert.throws(() => acceptRebalance(planner, store, id, AFTER_LUNCH), /changed/);
+});
+
+test("correcting a logged meal after a rebalance offers a new one, but renaming it doesn't", async () => {
+  const { store, burrito, planner } = afterBurrito();
+  const first = await proposeRebalance(planner, store, AFTER_LUNCH);
+  acceptRebalance(planner, store, first.id, AFTER_LUNCH);
+  assert.equal(rebalanceOffer(store, AFTER_LUNCH), null);
+
+  store.replaceMealLog({ ...burrito, title: "Beef burrito", edited: true });
+  assert.equal(rebalanceOffer(store, AFTER_LUNCH), null, "a new name changes no numbers");
+
+  store.replaceMealLog({ ...burrito, calories: 1500, edited: true });
+  assert.deepEqual(rebalanceOffer(store, AFTER_LUNCH), {
+    mealsToCome: [{ slot: "Dinner", title: "Salmon with greens" }],
+  });
+
+  const second = await proposeRebalance(planner, store, AFTER_LUNCH);
+  acceptRebalance(planner, store, second.id, AFTER_LUNCH);
+  assert.equal(rebalanceOffer(store, AFTER_LUNCH), null, "the new one took the correction in");
+});
+
+test("a plan rebalanced before logged numbers were saved with it gets no new offer", () => {
+  const store = storeWith(planFor(TODAY));
+  const burrito = logged({ replaces: { slot: "Lunch", title: "Lunch bowl" } });
+  store.saveMealLog(burrito);
+  const plan = planFor(TODAY);
+  plan.meals.rebalanced = {
+    at: AFTER_LUNCH.toISOString(),
+    model: "Vision model",
+    forLogs: [burrito.id],
+    replaced: ["Dinner bowl"],
+    note: "",
+    rationale: "",
+  };
+  store.savePlan(plan);
+  assert.equal(rebalanceOffer(store, AFTER_LUNCH), null);
+
+  store.saveMealLog(logged({ title: "Cookie", calories: 200 }));
+  assert.ok(rebalanceOffer(store, AFTER_LUNCH), "another logged meal is still offered one");
+});
