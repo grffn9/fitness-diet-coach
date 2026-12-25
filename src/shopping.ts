@@ -221,7 +221,10 @@ const money = (n: number) => (Math.round(n * 100) / 100).toFixed(2);
 /**
  * The shopping list for `days` days from `startDate`, built from the plans that exist in that
  * range. Quantities are summed, the cost estimate is compared with the profile's food budget,
- * and ingredients that may break a diet rule are flagged. Ticks from `previous` carry over.
+ * and ingredients that may break a diet rule are flagged.
+ *
+ * A tick from `previous` carries over, even when that list started on another day, unless a day it
+ * had no food for uses the item: what was bought then can't have covered that day.
  */
 export function buildShoppingList(
   profile: Profile,
@@ -239,8 +242,12 @@ export function buildShoppingList(
   const items = aggregateIngredients(inRange, (plan) => placeOf(profile, plan));
   if (places.length < 2) for (const item of items) delete item.places;
   flagItems(profile, items);
-  const ticked = new Set(previous?.items.filter((i) => i.checked).map((i) => i.key));
-  for (const item of items) item.checked = ticked.has(item.key);
+  if (previous) {
+    const ticked = new Set(previous.items.filter((i) => i.checked).map((i) => i.key));
+    const added = inRange.filter((p) => !previous.plannedDates.includes(p.date));
+    for (const { key } of aggregateIngredients(added)) ticked.delete(key);
+    for (const item of items) item.checked = ticked.has(item.key);
+  }
 
   const costs = inRange.flatMap((p) => p.meals.meals.map((m) => m.estimatedCost));
   const estimatedCost =
