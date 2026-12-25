@@ -2563,6 +2563,7 @@ async function saveMealEdit() {
     delete next.logged;
     state = next;
     if (mealLog === sent) mealLog = null;
+    rebalance = null;
     afterMealLogChange();
   } catch (error) {
     if (epoch !== sessionEpoch || mealLog !== sent) return;

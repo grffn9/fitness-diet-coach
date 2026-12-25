@@ -604,6 +604,40 @@ test("rebalanced meals can be discarded, and a refused rebalance says why", asyn
   assert.match(text(ui.card()), /no meals left to rebalance/);
 });
 
+test("correcting a logged meal drops the rebalanced meals made before it", async () => {
+  const plan = planFor(TODAY);
+  const burrito = logged({ calories: 500, replaces: { slot: "Lunch", title: "Lunch bowl" } });
+  const offer = { mealsToCome: [{ slot: "Dinner", title: "Dinner bowl" }] };
+  const ui = harness((url, body, method) => {
+    if (url === "/api/meals/rebalance") return { body: proposalFor() };
+    if (method === "PUT") {
+      const changed = { ...burrito, ...body, edited: true };
+      return { body: { ...stateWith(plan, [changed]), rebalance: offer, logged: changed } };
+    }
+    return { body: {} };
+  });
+  ui.setState({ ...stateWith(plan, [burrito]), rebalance: offer });
+  ui.render();
+  await ui.button(/rebalance the rest of today/i).fire("click");
+  assert.match(text(ui.card()), /Check the rebalanced meals/);
+
+  await ui.button(/^edit$/i).fire("click");
+  ui.field("calories").value = "1500";
+  await ui.field("calories").fire("input");
+  assert.match(
+    text(ui.card()),
+    /Check the rebalanced meals/,
+    "nothing is dropped until it's saved",
+  );
+  await ui.button(/save changes/i).fire("click");
+
+  const shown = text(ui.card());
+  assert.match(shown, /1500 kcal/);
+  assert.doesNotMatch(shown, /Check the rebalanced meals/);
+  assert.doesNotMatch(shown, /Turkey lettuce cups/);
+  assert.ok(ui.button(/rebalance the rest of today/i), "a new rebalance is offered instead");
+});
+
 // ---------- Changing a planned meal ----------
 
 /** The plan with `meal` swapped in for the lunch, as the server saves it. */
