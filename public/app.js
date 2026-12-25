@@ -80,6 +80,11 @@ let selectedDay = "today";
 let pastDay = null;
 let sessionEpoch = 0;
 let checkInDraft = null;
+/**
+ * The check-in answers the saved day may hold, from filling in the form or sending it. Only these
+ * are cleared when left empty, so an answer saved on another device since then isn't lost.
+ */
+let savedAnswers = new Set();
 
 /** Builds an element. Children may be strings (as text), nodes, or falsy (skipped). */
 function h(tag, attrs = {}, ...children) {
@@ -1526,13 +1531,35 @@ function setCheckInStatus(session, status) {
   }
 }
 
+/** The status the check-in form holds for a session, or "" when it's empty. */
+const formStatus = (session) =>
+  (session.key === MAIN_SESSION
+    ? $("#checkin-form").workout
+    : extraSessionFields.find(({ key }) => key === session.key)?.status
+  )?.value ?? "";
+
+/** The sessions finished today whose check-in answer the person left empty. */
+function finishedLeftEmpty() {
+  const plan = state.plans?.[state.today];
+  if (!plan) return [];
+  return sessionsOf(plan).filter((s) => progressOf(s)?.finished && !formStatus(s));
+}
+
+/** Remembers that these finished sessions were saved without an answer, so none is suggested. */
+function stopSuggesting(finished, date) {
+  if (!finished.length) return;
+  const sessions = readProgress(date);
+  for (const { key } of finished) if (sessions[key]) sessions[key].leftEmpty = true;
+  writeStorage(progressKey(), JSON.stringify({ date, sessions }));
+}
+
 /** Fills in the sessions finished today that the saved check-in doesn't mention yet. */
 function fillFinishedSessions() {
   const plan = state.plans?.[state.today];
   if (!plan) return;
   for (const session of sessionsOf(plan)) {
     const saved = progressOf(session);
-    if (saved?.finished && !reportedStatus(session)) {
+    if (saved?.finished && !saved.leftEmpty && !reportedStatus(session)) {
       setCheckInStatus(session, finishedStatus(session, saved.skipped));
     }
   }
@@ -3526,6 +3553,7 @@ function renderCheckIn() {
   ]) {
     f[key].value = existing[key] ?? "";
   }
+  savedAnswers = new Set(Object.keys(existing));
   f.weight.value = existing.weightKg ? round1(showWeight(existing.weightKg)) : "";
   $("#main-workout-title").textContent = state.plans?.[state.today]?.workout.title || "Workout";
   renderExtraSessionCheckIns(existing);
@@ -3694,6 +3722,19 @@ function extraSessionCheckIns() {
   return { reports: [...reports, ...earlier.filter((r) => !keys.has(r.key))].slice(0, 6), missing };
 }
 
+/** The check-in's number boxes holding something the browser can't read, such as "7-". */
+function unreadableNumbers(f) {
+  return [
+    ["RPE", f.rpe],
+    ...extraSessionFields.map((field) => [`RPE (${field.title})`, field.rpe]),
+    ["weight", f.weight],
+    ["sleep", f.sleepHours],
+    ["energy", f.energy],
+  ]
+    .filter(([, input]) => input.validity.badInput)
+    .map(([name]) => name);
+}
+
 async function saveCheckIn(event) {
   event.preventDefault();
   const f = $("#checkin-form");
@@ -3710,13 +3751,22 @@ async function saveCheckIn(event) {
       intensity: row.querySelector('[name="externalWorkoutIntensity"]').value,
     })),
   };
+  const answers = {
+    weightKg: f.weight.value === "" ? null : round1(toKg(Number(f.weight.value))),
+  };
   for (const key of ["workout", "mealAdherence", "pain", "workoutNotes", "mealNotes"]) {
-    if (f[key].value) body[key] = f[key].value;
+    answers[key] = f[key].value.trim() || null;
   }
   for (const key of ["rpe", "soreness", "energy", "sleepHours"]) {
-    if (f[key].value !== "") body[key] = Number(f[key].value);
+    answers[key] = f[key].value === "" ? null : Number(f[key].value);
   }
-  if (f.weight.value !== "") body.weightKg = round1(toKg(Number(f.weight.value)));
+  // An unreadable number reads as empty, which would clear the saved answer.
+  const unreadable = unreadableNumbers(f);
+  if (unreadable.length) {
+    msg.textContent = `Enter a number for ${unreadable.join(" and ")}, or empty the box.`;
+    msg.className = "small error";
+    return;
+  }
   const extraSessions = extraSessionCheckIns();
   if (extraSessions.missing.length) {
     msg.textContent = `Pick Done, Partly done or Skipped for ${extraSessions.missing.join(" and ")} to save how it went.`;
@@ -3724,10 +3774,17 @@ async function saveCheckIn(event) {
     return;
   }
   if (extraSessions.reports) body.extraSessions = extraSessions.reports;
+  for (const [key, value] of Object.entries(answers)) {
+    if (value === null && !savedAnswers.has(key)) continue;
+    body[key] = value; // null clears it
+    savedAnswers.add(key);
+  }
+  const leftEmpty = finishedLeftEmpty();
   button.disabled = true;
   try {
     await api("POST", "/api/checkin", body);
     if (epoch !== sessionEpoch) return;
+    stopSuggesting(leftEmpty, body.date);
     justFinished = "";
     renderFinishedNote();
     const refreshed = await api("GET", "/api/state").catch(() => null);

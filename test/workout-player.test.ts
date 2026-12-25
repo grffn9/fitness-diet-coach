@@ -312,6 +312,22 @@ test("the check-in can wait, and is still filled in after a reload", async () =>
   assert.equal(form.workout!.value, "done");
 });
 
+test("an answer cleared after a finished workout isn't filled in again", async () => {
+  const ui = workoutHarness(DAY);
+  const form = ui.$("#checkin-form") as unknown as Record<string, { value: string }>;
+  await finish(ui);
+  await ui.save();
+  assert.equal(form.workout!.value, "done");
+
+  form.workout!.value = "";
+  await ui.save();
+  assert.equal(ui.posts.at(-1)!.workout, null);
+  assert.equal(form.workout!.value, "", "the finished walk-through doesn't bring it back");
+  const reloaded = workoutHarness(DAY, { storage: ui.storage });
+  const again = reloaded.$("#checkin-form") as unknown as Record<string, { value: string }>;
+  assert.equal(again.workout!.value, "");
+});
+
 test("a workout with a skipped exercise is checked in as partly done", async () => {
   const ui = workoutHarness(DAY);
   await finish(ui, true);
