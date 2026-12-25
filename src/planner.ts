@@ -117,7 +117,7 @@ export function dayProfile(store: Store, date: string, today: string) {
   return { homeProfile, profile, trip, place, choice };
 }
 
-/** Shared by plan builds and the dashboard's target previews. */
+/** Whether `date` is for training, and which session, from the days before it and readiness. */
 export function trainingForDay(
   profile: Profile,
   date: string,
@@ -160,6 +160,28 @@ export function trainingForDay(
     recovery,
     rotationNote,
   } as const;
+}
+
+/**
+ * A day's training and its calorie and macro targets, with what they were worked out from: the
+ * check-ins and earlier plans in the day's own history window. The dashboard, plan builds and
+ * dining all get their targets here, so they agree. `profile` is the saved one: a trip, place or
+ * gym-or-home choice changes none of this.
+ */
+export function dayTargets(store: StoreReads, profile: Profile, date: string) {
+  const from = addDays(date, -profile.historyDays);
+  const checkIns = store.checkIns(from, date);
+  const plans = store.plans(from, addDays(date, -1));
+  const medical = medicalFlags(profile);
+  const split = chooseSplit(profile, medical);
+  const training = trainingForDay(profile, date, split, checkIns, plans);
+  const targets = dailyTargets(profile, checkIns, {
+    date,
+    trainingDay: training.trainingDay,
+    deferredRecovery: training.scheduled && training.recovery === "recovery",
+    pregnancy: medical.includes("pregnancy"),
+  });
+  return { checkIns, plans, medical, split, training, targets };
 }
 
 /** The most times one request writes a plan, when the day's settings keep changing under it. */
@@ -326,24 +348,17 @@ export class Planner {
 
   private async build(date: string, today: string, progress: Progress): Promise<DayPlan> {
     const { homeProfile, profile, trip, place, choice } = dayProfile(this.store, date, today);
-    const from = addDays(date, -profile.historyDays);
-    const yesterday = addDays(date, -1);
-    const checkIns = this.store.checkIns(from, date);
-    const plans = this.store.plans(from, yesterday);
+    const { checkIns, plans, medical, split, training, targets } = dayTargets(
+      this.store,
+      homeProfile,
+      date,
+    );
+    const { readiness, trainingDay, sessionType, recovery, rotationNote } = training;
     // Per-user main meals and sessions across the cooldown window (and the whole history window).
     const history = this.store.history(date, Math.max(profile.historyDays, MEAL_COOLDOWN_DAYS));
 
-    const medical = medicalFlags(profile);
     const flags = [...medical, ...recoveryFlags(checkIns, date)];
     if (needsClearance(profile, medical)) flags.push("needs_clearance");
-    const split = chooseSplit(homeProfile, medical);
-    const { readiness, trainingDay, sessionType, recovery, rotationNote } = trainingForDay(
-      profile,
-      date,
-      split,
-      checkIns,
-      plans,
-    );
     flags.push(...readiness.reasons.map((reason) => `readiness: ${reason}`));
     if (rotationNote) flags.push(`rotation: ${rotationNote}`);
 
@@ -357,11 +372,10 @@ export class Planner {
     const weekday = WEEKDAYS[parseDate(date).getDay()] ?? "";
 
     const pregnancy = medical.includes("pregnancy");
-    const targets = dailyTargets(profile, checkIns, { date, trainingDay, pregnancy });
     const trend = weightTrend(profile, checkIns);
     // Drinks this week count toward the weekly drinking amount: those in the plans, with logged
     // meals in place of the planned meals they replaced.
-    const recentDrinks = drinksBetween(this.store, addDays(date, -6), yesterday);
+    const recentDrinks = drinksBetween(this.store, addDays(date, -6), addDays(date, -1));
     const limits = mealLimits(profile, { pregnancy, recentDrinks });
     const equipment = availableEquipment(profile);
     const guardrails = workoutGuardrails(profile, flags, recent, recovery, trainingDay);
