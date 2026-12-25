@@ -17,12 +17,12 @@ import { dayIntake } from "./intake.ts";
 import { breaksDietRule, checkMeals, mealGuidance, mealLimits, minutesOfDay } from "./nutrition.ts";
 import { dayProfile, type Planner } from "./planner.ts";
 import { calendarDateProblem, isCalendarDate, Reader, ValidationError } from "./profile.ts";
-import { limitsOf } from "./rebalance.ts";
+import { fitMacros, limitsOf } from "./rebalance.ts";
 import type { Store } from "./store.ts";
 import { isoDate } from "./training.ts";
 import type {
+  DayIntake,
   DayPlan,
-  LoggedMeal,
   Macros,
   Meal,
   MealLimits,
@@ -342,34 +342,37 @@ const EXTRA_FLOOR: Macros = { calories: 200, proteinG: 10, carbsG: 15, fatG: 7 }
 /**
  * What the meal aims at: the coach's meal it replaces (the one the plan was sized with, even if
  * it was already swapped), or for an extra what the logged and still-planned meals leave of the
- * day, never under a small snack.
+ * day, never under a small snack. Once something is logged, that can be any mix of macros, so they
+ * are fitted to the calories.
  */
 function pantryAim(
   plan: DayPlan,
   target: PantryDay["target"],
-  logs: LoggedMeal[],
+  { logged, totals }: DayIntake,
+  keto: boolean,
 ): { aim: Macros; note: string } {
   if (target) return { aim: macrosOf(target.meal.swap?.original ?? target.meal), note: "" };
   const { targets } = plan.meals;
-  const { totals } = dayIntake(plan.date, plan, logs);
   const left = {} as Macros;
-  const aim = {} as Macros;
+  let aim = {} as Macros;
   for (const key of MACROS) {
     left[key] = Math.round(targets[key] - totals[key]);
     aim[key] = Math.max(left[key], EXTRA_FLOOR[key]);
   }
+  if (logged.length) {
+    const floor = keto ? { ...EXTRA_FLOOR, carbsG: 0 } : EXTRA_FLOOR;
+    aim = fitMacros(left, targets, floor, keto).aim;
+  }
   if (left.calories >= EXTRA_FLOOR.calories) return { aim, note: "" };
-  if (!logs.length) {
+  if (!logged.length) {
     return {
       aim,
       note: `The day's meals already reach ${targets.calories - Math.max(0, left.calories)} of its ${targets.calories} kcal, so this extra is aimed at a ${aim.calories} kcal snack and puts the day over its target.`,
     };
   }
-  // Logged meals can leave far more protein or carbs than a small snack can hold, so aim at the
-  // whole snack instead of asking the model for the impossible.
   return {
-    aim: { ...EXTRA_FLOOR },
-    note: `What you've logged and the meals still planned come to ${targets.calories - left.calories} of the day's ${targets.calories} kcal, so this extra is aimed at a ${EXTRA_FLOOR.calories} kcal snack and puts the day ${left.calories < 0 ? "further " : ""}over its target.`,
+    aim,
+    note: `What you've logged and the meals still planned come to ${targets.calories - left.calories} of the day's ${targets.calories} kcal, so this extra is aimed at a ${aim.calories} kcal snack and puts the day ${left.calories < 0 ? "further " : ""}over its target.`,
   };
 }
 
@@ -385,9 +388,13 @@ export function pantryDay(
   const target = req.replaces
     ? { index: req.replaces.index, meal: findMeal(store, plan, req.replaces) }
     : null;
-  const { aim, note } = pantryAim(plan, target, store.mealLogs(req.date));
+  const intake = dayIntake(req.date, plan, store.mealLogs(req.date));
+  const { aim, note } = pantryAim(plan, target, intake, profile.dietStyle === "keto");
   const day = planLimits(plan, profile);
-  const others = plan.meals.meals.filter((_, i) => i !== target?.index);
+  // Beside an extra, a planned meal that a logged one replaced is never cooked.
+  const others = plan.meals.meals.filter((_, i) =>
+    target ? i !== target.index : !intake.planned[i]?.replacedBy,
+  );
   const otherPrep = others.reduce((sum, meal) => sum + meal.prepMinutes, 0);
   return {
     date: req.date,
