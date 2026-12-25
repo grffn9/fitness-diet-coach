@@ -98,6 +98,25 @@ test("a variable left out of .env, which compose passes empty, means the same as
   assert.equal(takeAiProfileSettings({ ...empty }), takeAiProfileSettings({}));
 });
 
+test("the README's docker run command works with an unedited copy of .env.example", async () => {
+  const readme = await fs.readFile(path.join(ROOT, "README.md"), "utf8");
+  const command = /^docker run .*/m.exec(readme)?.[0] ?? "";
+  assert.match(command, /--env-file \.env\b/);
+  assert.match(command, /-p 4317:4317\b/);
+  assert.match(command, /-v \w+:\/data\b/);
+  // Docker passes an empty line in --env-file on as an empty value, which replaces the image's own.
+  // Only -e wins over it.
+  const envExample = await fs.readFile(path.join(ROOT, ".env.example"), "utf8");
+  const env = Object.fromEntries([
+    ...[...envExample.matchAll(/^(\w+)=(.*?)\r?$/gm)].map((match) => [match[1], match[2]]),
+    ...[...command.matchAll(/ -e (\w+)=(\S*)/g)].map((match) => [match[1], match[2]]),
+  ]) as Record<string, string>;
+  assert.equal(env.HOST, "0.0.0.0");
+  assert.equal(resolveDataDir(env), resolveDataDir({ APP_DATA_DIR: "/data" }));
+  // Empty means 4317, the port the command publishes.
+  assert.equal(env.PORT, "");
+});
+
 test(".dockerignore excludes secrets, local data, and node_modules", async () => {
   const dockerignore = await fs.readFile(path.join(ROOT, ".dockerignore"), "utf8");
   const lines = new Set(dockerignore.split(/\r?\n/).map((line) => line.trim()));
