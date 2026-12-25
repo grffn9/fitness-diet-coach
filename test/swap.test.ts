@@ -18,7 +18,7 @@ import {
   proposePantryMeal,
   undoSwap,
 } from "../src/swap.ts";
-import type { DayPlan, Macros, PantryMealProposal } from "../src/types.ts";
+import type { DayPlan, LoggedMeal, Macros, MealRef, PantryMealProposal } from "../src/types.ts";
 import { profile } from "./helpers.ts";
 import { estimateAsker, logged, planFor, TODAY } from "./meal-fixtures.ts";
 
@@ -594,4 +594,67 @@ test("a pantry meal is previewed, saved only when added, and refused once the da
   } finally {
     await close();
   }
+});
+
+/**
+ * Today with a logged soup and a pantry meal asked for. `during` runs while the model is writing
+ * it, and `accept` adds it to the day.
+ */
+async function pantryWithSoup(replaces: MealRef | null, during: (store: Store) => void = () => {}) {
+  const store = storeWith();
+  const soup = store.saveMealLog(logged({ title: "Soup", calories: 300 }));
+  const correct = (changes: Partial<LoggedMeal>) =>
+    assert.ok(store.replaceMealLog({ ...soup, ...changes }));
+  const { asker } = estimateAsker(() => {
+    during(store);
+    return pantryAnswer();
+  });
+  const planner = new Planner(asker, store, () => NOW);
+  const req = parsePantryRequest({ date: TODAY, replaces, ingredients: HAVE });
+  const { id } = await proposePantryMeal(planner, store, req, NOW);
+  return { store, correct, accept: () => acceptPantryMeal(planner, store, id, NOW) };
+}
+
+const correctSoup = (store: Store) => {
+  const soup = store.mealLogs(TODAY)[0]!;
+  assert.ok(store.replaceMealLog({ ...soup, calories: 900 }));
+};
+const REFUSED = { name: "SwapError", message: /changed.*corrected/ };
+
+test("an extra pantry meal is refused once a logged meal's numbers were corrected", async () => {
+  for (const changes of [{ calories: 900 }, { proteinG: 5 }, { carbsG: 5 }, { fatG: 40 }]) {
+    const { store, correct, accept } = await pantryWithSoup(null);
+    correct(changes);
+    assert.throws(accept, REFUSED, JSON.stringify(changes));
+    assert.equal(store.plan(TODAY)!.meals.meals.length, 3, "nothing was added");
+  }
+});
+
+test("an extra pantry meal is refused when a logged meal was corrected while it was being written", async () => {
+  const { accept } = await pantryWithSoup(null, correctSoup);
+  assert.throws(accept, REFUSED);
+});
+
+test("a pantry meal is refused when a meal was logged while it was being written", async () => {
+  for (const replaces of [null, LUNCH]) {
+    const { accept } = await pantryWithSoup(replaces, (store) =>
+      store.saveMealLog(logged({ title: "Pretzel" })),
+    );
+    assert.throws(accept, REFUSED);
+  }
+});
+
+test("an extra pantry meal is still added after a logged meal is only renamed", async () => {
+  const { correct, accept } = await pantryWithSoup(null);
+  correct({ title: "Tomato soup" });
+  assert.equal(accept().meals.meals.length, 4);
+});
+
+test("a pantry meal replacing a planned one is still added after a logged meal's numbers change", async () => {
+  const before = await pantryWithSoup(LUNCH);
+  before.correct({ calories: 900, proteinG: 5 });
+  assert.equal(before.accept().meals.meals[1]!.swap?.kind, "pantry");
+
+  const during = await pantryWithSoup(LUNCH, correctSoup);
+  assert.equal(during.accept().meals.meals[1]!.swap?.kind, "pantry");
 });
