@@ -1,8 +1,8 @@
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { removeFile } from "./data-file.ts";
+import { READ_PATIENCE_MS, removeFile, whenFree } from "./data-file.ts";
 import { ValidationError } from "./profile.ts";
 import { SignInLimiter, SignUpLimiter } from "./sign-in-limits.ts";
 import { type CoachData, loadCoachData, readJsonFile, Store, updateJsonFile } from "./store.ts";
@@ -220,13 +220,16 @@ export class AuthStore {
     // Nothing below waits, so two sign-ups at once can't overwrite each other or share a name.
     const legacyFile = this.file ? path.join(this.dataDir, "coach.json") : null;
 
-    const { user, token, adopted } = this.update((data) => {
+    const id = randomUUID();
+    let copying = false;
+
+    const signUp = (data: AuthData) => {
       refuseTaken(data, username);
 
-      const id = randomUUID();
       let adopted: CoachData | null = null;
       if (Object.keys(data.users).length === 0 && legacyFile && existsSync(legacyFile)) {
         const legacy = loadCoachData(legacyFile);
+        copying = true;
         updateJsonFile(path.join(this.userFolder(id), "coach.json"), () => legacy);
         adopted = legacy;
       }
@@ -241,8 +244,16 @@ export class AuthStore {
       data.users[id] = account;
       const token = this.createSession(data, id, options.previousToken);
       return { user: toPublicUser(account), token, adopted };
-    });
+    };
 
+    let saved: ReturnType<typeof signUp>;
+    try {
+      saved = this.update(signUp);
+    } catch (error) {
+      if (copying && legacyFile) this.removeCopy(legacyFile, id);
+      throw error;
+    }
+    const { user, token, adopted } = saved;
     if (adopted && legacyFile) this.finishAdopting(legacyFile, user.id, adopted);
     return { user, token };
   }
@@ -264,6 +275,23 @@ export class AuthStore {
         plans: { ...latest.plans, ...loadCoachData(file).plans },
       }));
     });
+  }
+
+  /**
+   * Removes the copy a failed sign-up made of the single-user data. It stays unless the account is
+   * known not to have been saved and the old file can still be read, so the data is never lost.
+   */
+  private removeCopy(legacyFile: string, id: string): void {
+    try {
+      if (this.load().users[id]) return;
+      loadCoachData(legacyFile);
+      // Checked after reading, since a missing file reads as empty data.
+      if (!existsSync(legacyFile)) return;
+      const folder = this.userFolder(id);
+      whenFree(() => rmSync(folder, { recursive: true, force: true }), READ_PATIENCE_MS);
+    } catch {
+      // The copy stays. What made the sign-up fail is the error to report.
+    }
   }
 
   private userFolder(id: string): string {

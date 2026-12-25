@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
@@ -44,6 +52,9 @@ function clockAfterCopy(dir: string, action: () => void): () => number {
     return Date.now();
   };
 }
+
+/** The folders under users/, one for each account or copy. */
+const copiesIn = (dir: string) => readdirSync(path.join(dir, "users"));
 
 test("a plan being built when the first account is created ends up in that account", async () => {
   const { dir, file } = oldData();
@@ -151,6 +162,89 @@ test("a first sign-up that fails keeps the old data, and plans are still saved t
   const { user } = await auth.register("alice", PASSWORD);
   assert.equal(auth.storeFor(user.id).plan(DATE)?.date, DATE);
   assert.equal(existsSync(file), false);
+});
+
+test("a first sign-up that fails after the copy leaves no copy behind", async () => {
+  const { dir, file } = oldData();
+  const before = readFileSync(file, "utf8");
+  const failures: [string, () => void, RegExp][] = [
+    [
+      "before the account is written",
+      () => {
+        throw new Error("disk full");
+      },
+      /disk full/,
+    ],
+    [
+      "while the account is written",
+      () => rmSync(path.join(dir, "auth.json.lock"), { recursive: true }),
+      /wasn't saved/,
+    ],
+  ];
+  for (const [when, fail, expected] of failures) {
+    let copies = 0;
+    const now = clockAfterCopy(dir, () => {
+      copies = copiesIn(dir).length;
+      fail();
+    });
+    await assert.rejects(new AuthStore(dir, { now }).register("alice", PASSWORD), expected);
+    assert.equal(copies, 1, when);
+    assert.deepEqual(copiesIn(dir), [], when);
+    assert.equal(readFileSync(file, "utf8"), before, when);
+    assert.deepEqual(new AuthStore(dir).listUsers(), [], when);
+    rmSync(path.join(dir, "users"), { recursive: true });
+  }
+});
+
+test("a failed first sign-up only removes its own copy", async () => {
+  const { dir } = oldData();
+  const other = path.join(dir, "users", "other");
+  const now = clockAfterCopy(dir, () => {
+    new Store(other).saveProfile(profile({ name: "Other Sam" }));
+    throw new Error("disk full");
+  });
+  await assert.rejects(new AuthStore(dir, { now }).register("alice", PASSWORD), /disk full/);
+  assert.deepEqual(copiesIn(dir), ["other"]);
+  assert.equal(new Store(other).profile?.name, "Other Sam");
+});
+
+test("a failed first sign-up keeps the copy unless the old data is still there to use", async () => {
+  const changes: [string, (file: string) => void][] = [
+    ["gone", (file) => renameSync(file, `${file}.moved`)],
+    ["broken", (file) => writeFileSync(file, "{")],
+  ];
+  for (const [what, change] of changes) {
+    const { dir, file } = oldData();
+    const now = clockAfterCopy(dir, () => {
+      change(file);
+      throw new Error("disk full");
+    });
+    await assert.rejects(new AuthStore(dir, { now }).register("alice", PASSWORD), /disk full/);
+    const [id = ""] = copiesIn(dir);
+    assert.equal(new Store(path.join(dir, "users", id)).profile?.name, "Old Sam", what);
+  }
+});
+
+test("a failed first sign-up keeps the copy if the account was saved or that can't be told", async () => {
+  const accounts: [string, (id: string) => string][] = [
+    ["saved", (id) => JSON.stringify({ users: { [id]: { id, username: "alice" } } })],
+    ["unreadable", () => "{"],
+  ];
+  for (const [what, contents] of accounts) {
+    const { dir, file } = oldData();
+    const now = clockAfterCopy(dir, () => {
+      const [id = ""] = copiesIn(dir);
+      writeFileSync(path.join(dir, "auth.json"), contents(id));
+      throw new Error("connection lost");
+    });
+    await assert.rejects(
+      new AuthStore(dir, { now }).register("alice", PASSWORD),
+      /connection lost/,
+    );
+    const [id = ""] = copiesIn(dir);
+    assert.equal(new Store(path.join(dir, "users", id)).profile?.name, "Old Sam", what);
+    assert.ok(existsSync(file), what);
+  }
 });
 
 test("the first sign-up also moves old data that has no profile, such as a setup draft", async () => {
