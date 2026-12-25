@@ -44,7 +44,7 @@ export interface CoachData {
   trainingChoices: Record<string, TrainingChoice>;
   /**
    * Plans dropped only because the day's gym-or-home choice changed, by date. Where the workout
-   * happens doesn't touch the diet, so the rebuild keeps their meals.
+   * happens doesn't touch the diet, so the rebuild keeps their meals while they still fit.
    */
   choiceReplaced: Record<string, DayPlan>;
   /** Meals the user ate and approved, by date, in the order they were logged. */
