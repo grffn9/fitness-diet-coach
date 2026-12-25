@@ -814,7 +814,7 @@ const stems = (words: string): Set<string> => new Set(words.split(" ").map(restr
 
 // Words that say nothing about which movement is meant.
 const FILLER = stems(
-  "any all other such like also especially including include involving involve that do doing perform performing use using your kind kinds type types",
+  "any all other such like also especially including include involving involve that do doing perform performing use using your kind kinds type types tolerate",
 );
 // Words for training or therapy as a whole. On their own they name no movement.
 const GENERIC = stems(
@@ -863,7 +863,26 @@ function withoutLimit(text: string): string {
 const NOT_A_BAN =
   /^(?:(?:known|current|new|major|significant|real|other|recent|past)\s+)*(?:pain|issues?|problems?|trouble|difficulty|discomfort|symptoms?|swelling|injur(?:y|ies)|surger(?:y|ies)|conditions?|concerns?|history|restrictions?|limitations?|limits?|need|reason|longer|more than|skip|miss|forget|neglect|avoid|stop)\b/i;
 
-const RESTRICTION_CUE = /\b(no|avoid|do not|don't|dont|never|limit|skip|exclude)\b:?\s+/gi;
+// What an exercise's name can't show: the condition, depth or surface a restriction is about.
+const QUALIFIER = new RegExp(
+  [
+    "\\b(?:if|when|whenever|while)\\b",
+    "\\bwith(?:out)?\\s+(?:(?:any|knee|back|shoulder)\\s+)?(?:pain|discomfort|symptoms?|swelling)\\b",
+    "\\b(?:below|past|beyond|above|(?:deeper|lower|higher|further|farther) than)\\b",
+    "\\b(?:to|at|through)\\s+(?:(?:a|the|full|end|maximum)\\s+)*(?:parallel|depth|range)\\b",
+    "\\bon\\s+(?:[^\\s,]+\\s+){0,3}(?:surfaces?|ground|terrain|concrete|cement|pavement|asphalt|roads?|grass|sand|gravel|trails?|hills?|slopes?|inclines?|stairs?|floors?|track|treadmills?)\\b",
+  ].join("|"),
+  "i",
+);
+
+/** Where the part a name can't show starts, or the end of the text. */
+function qualifierStart(text: string): number {
+  const at = text.search(QUALIFIER);
+  return at < 0 ? text.length : at;
+}
+
+const RESTRICTION_CUE =
+  /\b(no|avoid|do not|don't|dont|cannot|can not|can't|cant|never|limit|skip|exclude)\b:?\s+/gi;
 const LIST_SEPARATOR = /\b(?:and|or|nor|plus)\b|[&+]|(?<=[a-z]{3})\/(?=[a-z]{3})/i;
 const PERMITTED = /\b(?:instead|ok(?:ay)?|allowed|(?:is|are) (?:fine|safe|good|encouraged))\b/i;
 const INSTRUCTION =
@@ -872,24 +891,171 @@ const INSTRUCTION =
 interface Restriction {
   /** What the note says after "no", "avoid" and the like, for the problem message. */
   text: string;
-  /** The keywords of each movement it names. */
-  movements: string[][];
+  /** The movements it names. */
+  movements: RestrictedMovement[];
+}
+
+interface RestrictedMovement {
+  /** Its keywords, with those of any condition, depth or surface. */
+  words: string[];
+  /** The movement's own keywords, when a condition, depth or surface follows it. */
+  qualified?: string[];
+}
+
+/** The cues in a sentence that each start a restriction. */
+function restrictionCues(sentence: string): RegExpExecArray[] {
+  // A later cue starts its own restriction, except one that is part of the wording before it,
+  // such as "no need to avoid" or "never skip". "Can't" may only explain the next one: "I can't
+  // walk far so avoid running".
+  return [...sentence.matchAll(RESTRICTION_CUE)].filter(
+    (cue, i, all) =>
+      i === 0 ||
+      /^can/i.test(all[i - 1]?.[1] ?? "") ||
+      /^(?:no|do not|don't|dont|never)$/i.test(cue[1] ?? "") ||
+      /(?:[,(/&\u2013\u2014-]|\b(?:and|or|but|then|please|such as))\s*$/i.test(
+        sentence.slice(0, cue.index),
+      ),
+  );
+}
+
+// The marker of a list item: "-", "*", "•", "1." or "a)".
+const BULLET =
+  /^(\s*)(?:[-+\u2022\u2023\u25e6\u25aa\u25cf\u00b7\u2013\u2014]|\*(?!\*)|(?:\d{1,2}|[a-z])[.)](?=\s))\s*(?=\S)/i;
+// How the text after "avoid" and the like ends when what it forbids comes next.
+const LIST_INTRO =
+  /(?:^|\b(?:do|doing|perform|performing|any|all|of|the|these|those|following|exercises?|movements?|activit(?:y|ies)|things?|work|lifts?|sports?|impact|loading|including|includes?|such as|like|especially))$/i;
+const RESTRICTION_HEADING =
+  /\b(?:restrictions?|restricted(?!\s+to\b)|contraindicat(?:ed|ions?)|off[- ]limits|not (?:allowed|permitted|safe|ok(?:ay)?)|prohibited|forbidden)\b/i;
+const NO_RESTRICTION =
+  /\b(?:no|none|without|lifted|removed|ended|resolved|former|previous|past|old|isn't|aren't)\b/i;
+
+// "Knee: running" is about running.
+const BODY_PART_LABEL =
+  /^(?:(?:left|right|upper|lower)\s+)?(?:knees?|shoulders?|hips?|ankles?|wrists?|elbows?|neck|spine|hands?|foot|feet|chest|back|legs?|arms?|body):\s+/i;
+
+interface ListHeading {
+  /** The condition, depth or surface the heading gives for the whole list. */
+  qualifier: string;
+  /** Whether it forbids in so many words ("avoid:"), rather than naming a topic ("restrictions:"). */
+  isCue: boolean;
+}
+
+/** Reads a line that says the list after it is restricted, or null. */
+function listHeading(line: string, bulleted: boolean): ListHeading | null {
+  const last =
+    line
+      .trim()
+      .split(/[.;]\s/)
+      .at(-1) ?? "";
+  if (last.length > 200) return null;
+  const colon = /:$/.test(last);
+  // Between bullets, only a colon tells a heading from an item of the same list.
+  if (!colon && bulleted) return null;
+  const body = last.replace(/[\s:,\u2013\u2014-]+$/, "");
+
+  const cue = restrictionCues(`${body} `).at(-1);
+  if (cue) {
+    const tail = withoutLimit(body.slice(cue.index + cue[0].length)).trim();
+    const at = qualifierStart(tail);
+    const object = tail.slice(0, at).replace(/[\s,]+$/, "");
+    const introduces = colon
+      ? LIST_INTRO.test(object)
+      : !/^no$/i.test(cue[1] ?? "") &&
+        /^(?:(?:do|perform)\s*)?(?:(?:these|those|the following)(?:\s+(?:exercises|movements|activities|things))?)?$/i.test(
+          object,
+        );
+    const switches = object
+      .split(",")
+      .slice(1)
+      .some((part) => INSTRUCTION.test(part) || /^\s*(?:do|use|perform)\b/i.test(part));
+    if (
+      introduces &&
+      !switches &&
+      !NOT_A_BAN.test(object) &&
+      !PERMITTED.test(tail) &&
+      !TIMING_RESTRICTION.test(tail)
+    ) {
+      return { qualifier: tail.slice(at), isCue: true };
+    }
+  }
+
+  const heading = RESTRICTION_HEADING.exec(body);
+  if (
+    !heading ||
+    body.split(/\s+/).length > (colon ? 8 : 3) ||
+    NO_RESTRICTION.test(body) ||
+    PERMITTED.test(body.replace(RESTRICTION_HEADING, "")) ||
+    TIMING_RESTRICTION.test(withoutLimit(body.slice(heading.index)))
+  ) {
+    return null;
+  }
+  return { qualifier: "", isCue: false };
+}
+
+/** Adds a restriction of its own for each item of a list under a restriction heading. */
+function spellOutLists(notes: string): string[] {
+  let list: { heading: ListHeading; headingIndent: number; indent?: number } | null = null;
+  return notes.split("\n").flatMap((line) => {
+    if (!line.trim()) return line;
+    const bullet = BULLET.exec(line);
+    const indent = bullet?.[1]?.length ?? 0;
+    const text = bullet ? line.slice(bullet[0].length) : line;
+
+    const heading = listHeading(text, Boolean(bullet));
+    if (heading) {
+      list = { heading, headingIndent: bullet ? indent : -1 };
+      return line;
+    }
+    if (!list) return line;
+    if (!bullet) {
+      // An indented line goes on with the item above it. Any other ends the list.
+      if (!/^\s/.test(line)) list = null;
+      return line;
+    }
+    list.indent ??= indent;
+    // Back at the level of a heading that is itself a bullet, the list under it is over.
+    if (indent <= list.headingIndent && list.indent > list.headingIndent) {
+      list = null;
+      return line;
+    }
+    const first = text.split(/[,(;.]|\bbut\b/i)[0] ?? "";
+    if (PERMITTED.test(first) && !/\bnot\b|n't\b/i.test(first)) {
+      if (/:\s*$/.test(text)) list = null;
+      return line;
+    }
+    const { qualifier, isCue } = list.heading;
+    if (!isCue && (INSTRUCTION.test(first) || /^\s*(?:do|use|perform)\b/i.test(first))) return line;
+    // "Squats no deeper than parallel" restricts only the squats beyond it.
+    const wording = text
+      .replace(/^(?:start|try|continue)(?:ing)?\s+(?:to\s+)?/i, "")
+      .replace(/\bno (?:more|deeper|lower|further|farther|higher|longer) than\b/gi, "beyond");
+    // The line itself is still read, so from its own "no" or "avoid" on it needs nothing added.
+    const ownCue = restrictionCues(`${wording} `)[0]?.index;
+    const before = wording.slice(0, ownCue);
+    if (ownCue !== undefined && /^$|:\s*$/.test(before)) return line;
+    const item = before.replace(BODY_PART_LABEL, "").replace(/[\s.;:,]+$/, "");
+    return [line, `avoid ${item} ${qualifier}`];
+  });
 }
 
 /** The movements that injury and clinician notes forbid. Limits on when to train name none. */
 function parseRestrictions(notes: string): Restriction[] {
   const restrictions: Restriction[] = [];
-  for (const sentence of notes.replace(/[\u2018\u2019\u02bc`]/g, "'").split(/[.;\n]+/)) {
-    // A later cue starts its own restriction, except one that is part of the wording before it,
-    // such as "no need to avoid" or "never skip".
-    const cues = [...sentence.matchAll(RESTRICTION_CUE)].filter(
-      (cue, i) =>
-        i === 0 ||
-        /^(?:no|do not|don't|dont|never)$/i.test(cue[1] ?? "") ||
-        /(?:[,(/&\u2013\u2014-]|\b(?:and|or|but|then|please))\s*$/i.test(
-          sentence.slice(0, cue.index),
-        ),
+  const text = notes
+    .replace(/[\u2018\u2019\u02bc`]/g, "'")
+    .replace(/\r\n?/g, "\n")
+    .replace(/\*\*|__/g, "")
+    // The full stops in "e.g." don't end a sentence. What follows is a list of its own, unless it
+    // comes straight after "avoid" and the like.
+    .replace(/\b(?:e\.[ \t]?g|i\.[ \t]?e)\b\.?,?/gi, (_, at: number, all: string) =>
+      /\b(?:no|avoid|not|don't|dont|cannot|can't|cant|never|limit|skip|exclude):?[ \t]{1,9}\(?$/i.test(
+        all.slice(Math.max(0, at - 24), at),
+      )
+        ? "such as"
+        : ", such as",
     );
+  for (const sentence of spellOutLists(text).flatMap((line) => line.split(/[.;]+/))) {
+    const cues = restrictionCues(sentence);
     cues.forEach((cue, i) => {
       const text = sentence
         .slice(cue.index + cue[0].length, cues[i + 1]?.index)
@@ -902,7 +1068,7 @@ function parseRestrictions(notes: string): Restriction[] {
   return restrictions;
 }
 
-function restrictedMovements(text: string): string[][] {
+function restrictedMovements(text: string): RestrictedMovement[] {
   const clause =
     text
       .replace(/\([^()]*\)/g, (aside) => (PERMITTED.test(aside) ? " " : aside))
@@ -915,8 +1081,9 @@ function restrictedMovements(text: string): string[][] {
     // "Do not run, do squats or jump" goes on forbidding; "no running, do yoga" doesn't.
     (!isList && /^\s*(?:do|use|perform)\b/i.test(item));
 
+  const isBan = !NOT_A_BAN.test(clause);
   const items: string[] = [];
-  if (NOT_A_BAN.test(clause)) {
+  if (!isBan) {
     const phrase = withoutLimit(segments[0] ?? "");
     if (!TIMING_RESTRICTION.test(phrase)) items.push(phrase);
   } else {
@@ -937,7 +1104,7 @@ function restrictedMovements(text: string): string[][] {
     }
   }
 
-  const movements: { words: string[]; plural: boolean }[] = [];
+  const movements: (RestrictedMovement & { plural: boolean })[] = [];
   for (const item of items) {
     let words = keywords(item).filter((w) => !FILLER.has(w));
     if (words.every((w) => GENERIC.has(w))) continue;
@@ -946,7 +1113,14 @@ function restrictedMovements(text: string): string[][] {
     if (words.every((w) => BODY_PARTS.has(w)) && BODY_PARTS.has(previous.at(-1) ?? "")) {
       words = [...previous.filter((w) => !BODY_PARTS.has(w)), ...words];
     }
-    movements.push({ words, plural: /s\s*$/i.test(item) });
+    const at = isBan ? qualifierStart(item) : item.length;
+    const own = keywords(item.slice(0, at)).filter((w) => !FILLER.has(w));
+    const named = at < item.length && !own.every((w) => GENERIC.has(w) || BODY_PARTS.has(w));
+    movements.push({
+      words,
+      ...(named ? { qualified: own } : {}),
+      plural: /s\s*$/i.test(item),
+    });
   }
   // "Barbell or dumbbell rows" is about rows with either, but "barbells or dumbbell rows" isn't.
   for (let i = movements.length - 2; i >= 0; i--) {
@@ -957,7 +1131,7 @@ function restrictedMovements(text: string): string[][] {
       movement.words = [...movement.words, ...next.filter((w) => !MODIFIERS.has(w))];
     }
   }
-  return movements.map((movement) => movement.words);
+  return movements;
 }
 
 const EXERCISE_EQUIPMENT_PATTERNS: [EquipmentCategory, RegExp][] = [
@@ -1016,15 +1190,17 @@ export function checkWorkoutSafety(
 }
 
 /**
- * The problems checkWorkoutSafety finds, and whether any of them breaks an injury, clinician or
- * intensity (RPE or load) limit, rather than only time, equipment or number of sets.
+ * The problems checkWorkoutSafety finds, cautions for the person about restrictions an exercise's
+ * name can't show were kept ("no squats below parallel"), and whether any problem breaks an injury,
+ * clinician or intensity (RPE or load) limit, rather than only time, equipment or number of sets.
  */
 export function inspectWorkout(
   profile: Profile,
   plan: WorkoutPlan,
   ctx: SafetyContext,
-): { problems: string[]; unsafe: boolean } {
+): { problems: string[]; cautions: string[]; unsafe: boolean } {
   const problems: string[] = [];
+  const cautions: string[] = [];
   let unsafe = false;
   const breaksLimit = (problem: string) => {
     unsafe = true;
@@ -1081,15 +1257,14 @@ export function inspectWorkout(
   // 3. Clinician & injury restrictions. Which therapy exercises are due today is left to the
   //    model, which reads each note whole: frequencies, optional sections and phases.
   const therapies = activeTherapies(profile);
-  const restrictionSources = [...therapies.map((t) => t.clinicianRestrictions), profile.injuries]
-    .filter(Boolean)
-    .join("\n");
-  const restrictions = parseRestrictions(restrictionSources);
+  const restrictions = [...therapies.map((t) => t.clinicianRestrictions), profile.injuries].flatMap(
+    (notes) => parseRestrictions(notes ?? ""),
+  );
 
   const movementNames = [...allExercises.map((e) => e.name), ...plan.warmup, ...plan.cooldown];
   for (const name of movementNames) {
     for (const { text, movements } of restrictions) {
-      if (movements.some((words) => matchesKeywords(name, words))) {
+      if (movements.some(({ words }) => matchesKeywords(name, words))) {
         breaksLimit(`breaks clinician/injury restriction ("${text}"): "${name}"`);
       }
     }
@@ -1114,6 +1289,22 @@ export function inspectWorkout(
       )
     ) {
       breaksLimit(`breaks clinician-clearance hold (high-impact/heavy lift): "${name}"`);
+    }
+  }
+
+  // A condition, depth or surface isn't in a name, so the person is told instead of the model
+  // being made to drop a movement the note may allow.
+  for (const { text, movements } of restrictions) {
+    const unclear = movementNames.filter(
+      (name) =>
+        !movements.some(({ words }) => matchesKeywords(name, words)) &&
+        movements.some(({ qualified }) => qualified && matchesKeywords(name, qualified)),
+    );
+    if (unclear.length) {
+      const names = [...new Set(unclear)].map((name) => `"${name}"`).join(", ");
+      cautions.push(
+        `Your notes restrict "${text}". The app can't tell from an exercise's name whether that applies, so check before doing ${names}.`,
+      );
     }
   }
 
@@ -1175,7 +1366,7 @@ export function inspectWorkout(
     }
   }
 
-  return { problems, unsafe };
+  return { problems, cautions, unsafe };
 }
 
 const exerciseKey = (names: string[]): string =>

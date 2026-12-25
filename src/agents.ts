@@ -534,6 +534,7 @@ export function checkWorkout(
       recovery: ctx.recovery,
     });
     problems.push(...inspected.problems);
+    plan.cautions.push(...inspected.cautions.filter((c) => !plan.cautions.includes(c)));
     unsafe ||= inspected.unsafe;
   }
   if (ctx.date && ctx.history) {
