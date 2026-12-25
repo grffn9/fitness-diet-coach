@@ -591,6 +591,11 @@ export interface ShoppingList {
    * more than one, or says it isn't split. Empty for someone with one location.
    */
   placeNote?: string;
+  /**
+   * The meals it was made from, without their recipes, to check against the diet rules again when
+   * those change. Absent on lists made before, and never sent to the page.
+   */
+  meals?: Meal[];
 }
 
 /** Where most of a trip's food comes from. Sets how much cooking the meal plan may ask for. */
