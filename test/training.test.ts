@@ -53,6 +53,64 @@ test("medical flags come from conditions and free-text records", () => {
   assert.ok(medicalFlags(profile({ age: 70 })).includes("older_adult"));
 });
 
+test("words that only start like a condition set no flag", () => {
+  const unrelated = [
+    "omeprazole for heartburn",
+    "Heart-burn after coffee",
+    "Heartbroken since the divorce",
+    "Discontinued ibuprofen",
+    "Some discomfort after long runs",
+    "Discharged from urgent care, discussed diet, discovered a nut allergy",
+    "Skin discoloration, discolored nails",
+    "Trouble with discipline; disclosed everything; disconnected from the clinic app",
+    "Background in dance, keeps a backup inhaler and a back-up EpiPen",
+    "Operational stress at work",
+    "Signed the HIPAA (HIPPA) form",
+    "Seen by Dr. McLean and Dr. McLeod",
+  ];
+  for (const medicalNotes of unrelated) {
+    const p = profile({ medicalNotes });
+    assert.deepEqual(medicalFlags(p), [], medicalNotes);
+    assert.equal(needsClearance(p), false, medicalNotes);
+  }
+  assert.deepEqual(medicalFlags(profile({ medications: "omeprazole for heartburn" })), []);
+});
+
+test("real mentions still set their flag, however they are written", () => {
+  const mentions: Record<string, string[]> = {
+    heart_condition: [
+      "heart disease",
+      "Heart attack in 2019",
+      "irregular heartbeat",
+      "congestive heart failure, and heartburn",
+      "heart burns when I climb stairs",
+      "cardiac arrhythmia",
+    ],
+    lower_back: [
+      "disc herniation",
+      "herniated disc",
+      "two bulging discs",
+      "L5 discectomy",
+      "discogenic pain",
+      "discitis",
+      "discopathy",
+      "disc replacement",
+      "Discontinued ibuprofen for a slipped disc",
+      "discomfort in my back",
+      "backache",
+      "backpain",
+    ],
+    recent_surgery: ["operation on my foot", "two operations last year", "gallbladder surgery"],
+    hip: ["hip pain", "both hips ache", "hip-flexor strain"],
+    knee: ["MCL sprain", "ACLR last spring", "torn ACL/MCL"],
+  };
+  for (const [flag, phrases] of Object.entries(mentions)) {
+    for (const injuries of phrases) {
+      assert.deepEqual(medicalFlags(profile({ injuries })), [flag], injuries);
+    }
+  }
+});
+
 test("the rotation advances past done sessions but repeats a skipped one", () => {
   const ppl = splitById("ppl", "");
   assert.equal(nextSessionType(ppl, []), "push");
