@@ -1,10 +1,11 @@
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { removeFile } from "./data-file.ts";
 import { ValidationError } from "./profile.ts";
 import { SignInLimiter, SignUpLimiter } from "./sign-in-limits.ts";
-import { loadCoachData, readJsonFile, Store, updateJsonFile } from "./store.ts";
+import { type CoachData, loadCoachData, readJsonFile, Store, updateJsonFile } from "./store.ts";
 import type { PublicUser, UserAccount } from "./types.ts";
 
 interface SessionRecord {
@@ -218,23 +219,16 @@ export class AuthStore {
     const passwordHash = await hashPassword(password);
     // Nothing below waits, so two sign-ups at once can't overwrite each other or share a name.
     const legacyFile = this.file ? path.join(this.dataDir, "coach.json") : null;
-    let removeLegacy = false;
 
-    const result = this.update((data) => {
+    const { user, token, adopted } = this.update((data) => {
       refuseTaken(data, username);
 
       const id = randomUUID();
+      let adopted: CoachData | null = null;
       if (Object.keys(data.users).length === 0 && legacyFile && existsSync(legacyFile)) {
         const legacy = loadCoachData(legacyFile);
-        if (
-          legacy.profile !== null ||
-          Object.keys(legacy.plans).length > 0 ||
-          Object.keys(legacy.checkIns).length > 0 ||
-          legacy.diningRecords.length > 0
-        ) {
-          updateJsonFile(path.join(this.dataDir, "users", id, "coach.json"), () => legacy);
-        }
-        removeLegacy = true;
+        updateJsonFile(path.join(this.userFolder(id), "coach.json"), () => legacy);
+        adopted = legacy;
       }
 
       const account: UserAccount = {
@@ -242,16 +236,38 @@ export class AuthStore {
         username,
         passwordHash,
         createdAt: new Date(this.now()).toISOString(),
+        ...(adopted ? { adoptedSingleUserData: true } : {}),
       };
       data.users[id] = account;
       const token = this.createSession(data, id, options.previousToken);
-      return { user: toPublicUser(account), token };
+      return { user: toPublicUser(account), token, adopted };
     });
 
-    if (removeLegacy && legacyFile) {
-      rmSync(legacyFile, { force: true });
-    }
-    return result;
+    if (adopted && legacyFile) this.finishAdopting(legacyFile, user.id, adopted);
+    return { user, token };
+  }
+
+  /**
+   * Deletes the single-user file, now that the account with its data is saved. From then on the
+   * store of `legacyStore` saves to the account, but a plan could still reach the old file between
+   * the copy and that moment, so what is new there is brought over first.
+   */
+  private finishAdopting(legacyFile: string, id: string, copied: CoachData): void {
+    removeFile(legacyFile, () => {
+      if (!existsSync(legacyFile)) return;
+      const latest = loadCoachData(legacyFile);
+      if (JSON.stringify(latest) === JSON.stringify(copied)) return;
+      const file = path.join(this.userFolder(id), "coach.json");
+      updateJsonFile(file, () => ({
+        ...latest,
+        // Another plan can already have been saved to the account.
+        plans: { ...latest.plans, ...loadCoachData(file).plans },
+      }));
+    });
+  }
+
+  private userFolder(id: string): string {
+    return path.join(this.dataDir, "users", id);
   }
 
   /** Attempts without an `address` are limited together, as if they came from one place. */
@@ -337,11 +353,22 @@ export class AuthStore {
       .sort((a, b) => a.username.localeCompare(b.username));
   }
 
-  /** Returns the unmigrated single-user coach.json store if it still exists on disk. */
+  /**
+   * Returns the unmigrated single-user coach.json store if it still exists on disk. If the first
+   * sign-up moves its data meanwhile, the store goes on with the data in that account.
+   */
   legacyStore(): Store | null {
     if (this.dataDir === ":memory:") return null;
     if (!existsSync(path.join(this.dataDir, "coach.json"))) return null;
-    return new Store(this.dataDir);
+    // Opened first, so a broken file is reported even while auth.json can't be read either.
+    const store = new Store(this.dataDir, () => this.adoptedFolder());
+    return this.adoptedFolder() ? null : store;
+  }
+
+  /** The folder of the account that took over the single-user data, or null while none has. */
+  private adoptedFolder(): string | null {
+    const account = Object.values(this.load().users).find((user) => user.adoptedSingleUserData);
+    return account ? this.userFolder(account.id) : null;
   }
 
   storeFor(userId: string): Store {
@@ -357,6 +384,6 @@ export class AuthStore {
       }
       return store;
     }
-    return new Store(path.join(this.dataDir, "users", userId));
+    return new Store(this.userFolder(userId));
   }
 }

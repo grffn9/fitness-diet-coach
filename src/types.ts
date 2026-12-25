@@ -510,6 +510,8 @@ export interface UserAccount {
   /** Null for an account that signs in through Cloudflare Access. Its username is the email. */
   passwordHash: string | null;
   createdAt: string;
+  /** Set on the first account when it took over the data from before there were accounts. */
+  adoptedSingleUserData?: true;
 }
 
 export interface PublicUser {

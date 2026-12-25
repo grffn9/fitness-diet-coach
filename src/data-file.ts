@@ -81,6 +81,23 @@ export function replaceFile(file: string, contents: () => string): void {
   }
 }
 
+/**
+ * Deletes a file once `before` has returned, while no other process can save to it. If `before`
+ * throws, the file stays. A process that saves to the file has to check, inside its own turn, that
+ * the file is still the one to use, or it would make it again.
+ */
+export function removeFile(file: string, before: () => void): void {
+  const folder = `${file}.lock`;
+  const mine = path.join(folder, randomUUID());
+  waitForLock(file, folder, mine);
+  try {
+    before();
+    whenFree(() => rmSync(file, { force: true }), SAVE_PATIENCE_MS);
+  } finally {
+    unlock(folder, mine);
+  }
+}
+
 function waitForLock(file: string, folder: string, mine: string): void {
   let holders: string[] = [];
   let unchanged = 0;
