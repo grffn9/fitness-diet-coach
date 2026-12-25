@@ -253,8 +253,9 @@ const DAIRY_SWAPS = [
 const DAIRY_ALLOW = new RegExp(`${freeOf("dairy|milk|lactose")}|${DAIRY_SWAPS}`, "g");
 /** For a milk allergy: lactose-free milk still has milk protein. */
 const MILK_ALLERGY_ALLOW = new RegExp(`${freeOf("dairy|milk")}|${DAIRY_SWAPS}`, "g");
+// Zucchini counts only in "zucchini noodles": zucchini pasta, bread or noodle soup may be wheat.
 const GLUTEN_SWAPS =
-  "\\b(?:gf|rice|almond|coconut|corn|chickpea|lentil|buckwheat|tapioca|cassava|oat|potato|soba \\(100% buckwheat\\)) (?:flour|pasta|noodles?|tortillas?|bread|wraps?|crackers?|breadcrumbs|panko)\\b|\\b(?:gf|lettuce) (?:buns?|wraps?)\\b|\\btamari\\b|\\b(?:ginger|root) (?:beer|ale)\\b";
+  "\\b(?:gf|rice|almond|coconut|corn|chickpea|lentil|buckwheat|tapioca|cassava|oat|potato|soba \\(100% buckwheat\\)) (?:flour|pasta|noodles?|tortillas?|bread|wraps?|crackers?|breadcrumbs|panko)\\b|\\b(?:zucchini noodles|(?:shirataki|konjac) noodles?)\\b|\\b(?:gf|lettuce) (?:buns?|wraps?)\\b|\\btamari\\b|\\b(?:ginger|root) (?:beer|ale)\\b";
 const PLANT_ALLOW =
   /\b(vegan|plant[- ]based|meatless|vegetarian|beyond|impossible|veggie|mushroom|jackfruit|cauliflower|tofu)[- ]\w+|\b(vegetable|veggie|mushroom) (broth|stock)\b/g;
 
