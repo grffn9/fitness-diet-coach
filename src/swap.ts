@@ -391,9 +391,9 @@ export function pantryDay(
   const intake = dayIntake(req.date, plan, store.mealLogs(req.date));
   const { aim, note } = pantryAim(plan, target, intake, profile.dietStyle === "keto");
   const day = planLimits(plan, profile);
-  // Beside an extra, a planned meal that a logged one replaced is never cooked.
-  const others = plan.meals.meals.filter((_, i) =>
-    target ? i !== target.index : !intake.planned[i]?.replacedBy,
+  // The meal this one replaces, and any that a logged meal replaced, are never cooked.
+  const others = plan.meals.meals.filter(
+    (_, i) => i !== target?.index && !intake.planned[i]?.replacedBy,
   );
   const otherPrep = others.reduce((sum, meal) => sum + meal.prepMinutes, 0);
   return {

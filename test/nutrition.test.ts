@@ -428,6 +428,38 @@ test("a swap or a free-from label excuses only the allergen it names", () => {
   }
 });
 
+test("vegetable and konjac noodles are gluten-free, but wheat and unclear ones are reported", () => {
+  const safe = [
+    "200 g zucchini noodles",
+    "1 pack shirataki noodles",
+    "konjac noodles",
+    "Shirataki noodle soup",
+    "chicken with zucchini noodles",
+  ];
+  const reportedFoods = [
+    "noodles",
+    "egg noodles",
+    "udon noodles",
+    "wheat noodles",
+    "zucchini noodles with udon",
+    "shirataki noodles in soy sauce",
+    "konjac wheat noodles",
+    "zucchini and noodles",
+    // Could be wheat pasta, bread or noodle soup with zucchini in it.
+    "zucchini pasta",
+    "zucchini bread",
+    "chicken zucchini noodle soup",
+  ];
+  for (const changes of [
+    { constraints: ["gluten_free"] },
+    { allergies: "gluten" },
+    { allergies: "wheat" },
+  ] satisfies Partial<Profile>[]) {
+    const found = reported(profile(changes), [...safe, ...reportedFoods]);
+    assert.deepEqual(found, reportedFoods, JSON.stringify(changes));
+  }
+});
+
 const TARGETS: Targets = { calories: 1500, proteinG: 90, carbsG: 150, fatG: 45, why: [] };
 const LIMITS: MealLimits = {
   dailyBudget: 12,

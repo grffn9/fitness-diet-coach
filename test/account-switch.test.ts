@@ -11,7 +11,7 @@ import { all, openPage } from "./page-harness.ts";
 
 // Two people on one page: a reply to the first that arrives once the second has signed in. The
 // shipped public/app.js is really started, in front of a real server that knows them both. Then a
-// plan build whose connection drops.
+// connection that drops, during a request or only the refresh after it.
 
 const PASSWORD = "long-password-123";
 const TRIP = {
@@ -278,4 +278,44 @@ test("a plan whose refresh is lost is still shown", async () => {
   assert.match(page.$("#plan-status").textContent, /^Planned /);
   assert.match(mealsShown(page), /alice's stew/);
   assert.equal(page.$("#build-plan").disabled, false);
+});
+
+const loseRefresh = (page: Page) => {
+  page.control.intercept = (_method, url) => (url === "/api/state" ? dropped() : null);
+};
+
+test("a trip whose refresh is lost is shown as started", async () => {
+  const page = await openPage(base, { cookie: alice.cookie });
+  loseRefresh(page);
+  const form = page.$("#travel-form");
+  for (const [name, value] of Object.entries(TRIP)) form[name]!.value = String(value);
+  await page.fire(form, "submit");
+  assert.match(page.$("#travel-msg").textContent, /^Trip started\..*reload the page/);
+  assert.equal(page.$("#travel-msg").className, "muted small");
+  assert.match(page.$("#travel-summary").textContent, /Lisbon/);
+  assert.equal(form.hidden, true, "so it can't be started a second time");
+});
+
+test("a trip whose refresh is lost is shown as ended", async () => {
+  await alice.send("POST", "/api/travel", TRIP);
+  const page = await openPage(base, { cookie: alice.cookie });
+  loseRefresh(page);
+  await page.fire(page.$("#travel-end"), "click");
+  assert.match(page.$("#travel-msg").textContent, /^Welcome home\..*reload the page/);
+  assert.equal(page.$("#travel-msg").className, "muted small");
+  assert.equal(page.$("#travel-active").hidden, true);
+  assert.equal(page.$("#travel-form").hidden, false);
+});
+
+test("a shopping list whose refresh is lost is still shown", async () => {
+  const page = await openPage(base, { cookie: alice.cookie });
+  loseRefresh(page);
+  await page.fire(page.$("#build-shopping"), "click");
+  assert.match(
+    page.$("#shopping-status").textContent,
+    /^0 of \d+ items checked off\. .*reload the page/,
+  );
+  assert.equal(page.$("#shopping-status").className, "muted small");
+  assert.match(page.$("#shopping-items").textContent, /lentil/);
+  assert.equal(page.$("#build-shopping").disabled, false);
 });

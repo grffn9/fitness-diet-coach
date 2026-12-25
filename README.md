@@ -96,8 +96,10 @@ Or build and run with `docker` directly:
 
 ```bash
 docker build -t fitness-diet-coach .
-docker run -d --name fitness-diet-coach -p 4317:4317 -v coach_data:/data --env-file .env fitness-diet-coach
+docker run -d --name fitness-diet-coach -p 4317:4317 -v coach_data:/data --env-file .env -e HOST=0.0.0.0 -e APP_DATA_DIR=/data fitness-diet-coach
 ```
+
+Keep both `-e` settings: `--env-file` passes on the empty `HOST=` and `APP_DATA_DIR=` lines from `.env.example`, which would replace the image's own values. If you set `PORT` in `.env`, change `-p` to match.
 
 The image has no model CLIs, so the container needs at least one API key from `.env`, and everyone who signs in shares it. (Behind Cloudflare Access you choose who does, and people can [bring their own](#ai-profiles).) Set `TZ` too: without it a container runs on UTC, so plan times and the day itself are off.
 
