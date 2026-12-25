@@ -76,6 +76,46 @@ test("a stalled cut drops 150 kcal, a fast one adds 150", () => {
   assert.ok(t.why.some((w) => w.includes("+150 kcal")));
 });
 
+test("keto macros add up to the calories across goals and body sizes", () => {
+  const goals = [
+    ["lose_fat", 2.0],
+    ["build_muscle", 1.8],
+    ["strength", 1.8],
+    ["recomposition", 2.0],
+    ["endurance", 1.4],
+    ["general_health", 1.2],
+  ] as const;
+  // The last is over BMI 30, so protein goes by 25 × 1.6² = 64 kg.
+  const bodies = [
+    { sex: "female", age: 70, heightCm: 150, weightKg: 45, proteinKg: 45 },
+    { sex: "male", age: 30, heightCm: 180, weightKg: 95, proteinKg: 95 },
+    { sex: "female", age: 45, heightCm: 160, weightKg: 140, proteinKg: 64 },
+  ];
+  for (const [goal, perKg] of goals) {
+    for (const { proteinKg, ...body } of bodies) {
+      for (const trainingDay of [true, false]) {
+        const p = profile({ ...body, goal, dietStyle: "keto" });
+        const t = dailyTargets(p, [], { trainingDay });
+        const label = `${goal}, ${body.weightKg} kg, training ${trainingDay}`;
+        assert.equal(t.carbsG, 25, label);
+        assert.equal(t.proteinG, Math.round(perKg * proteinKg), label);
+        const total = 4 * t.proteinG + 4 * t.carbsG + 9 * t.fatG;
+        // Fat is a whole number of grams, so it can be off by half of one.
+        assert.ok(Math.abs(total - t.calories) <= 4.5, `${label}: ${total} vs ${t.calories} kcal`);
+      }
+    }
+  }
+});
+
+test("other diet styles keep fat at 28% of calories, with carbs as the rest", () => {
+  for (const dietStyle of ["omnivore", "vegan", "mediterranean"]) {
+    const p = profile({ goal: "lose_fat", activityLevel: "moderate", dietStyle });
+    const t = dailyTargets(p, [], { trainingDay: false });
+    // 2107 kcal before rounding: 590 from fat, 640 from protein, the rest from carbs.
+    assert.deepEqual([t.calories, t.proteinG, t.carbsG, t.fatG], [2110, 160, 218, 66], dietStyle);
+  }
+});
+
 test("too little weight data gives no trend", () => {
   const p = profile();
   assert.equal(weightTrend(p, [{ date: "2026-11-26", weightKg: 79 }]).kgPerWeek, null);
