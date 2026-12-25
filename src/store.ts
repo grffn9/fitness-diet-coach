@@ -470,6 +470,17 @@ export function loadCoachData(file: string): CoachData {
   }));
 }
 
+/**
+ * A data file that is there but can't be used. The message names the file, and so the account, for
+ * whoever runs the server: it goes to the log, never to a page. It holds nothing from the file.
+ */
+export class DataFileError extends Error {
+  constructor(file: string, problem: string) {
+    super(`${file} ${problem}`);
+    this.name = "DataFileError";
+  }
+}
+
 export function readJsonFile<T>(
   file: string,
   fallback: () => T,
@@ -479,14 +490,15 @@ export function readJsonFile<T>(
   try {
     text = readFileSync(file, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return fallback();
-    throw error;
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ENOENT") return fallback();
+    throw new DataFileError(file, `can't be read (${code ?? "unknown error"}).`);
   }
   try {
     const parsed = JSON.parse(text) as Partial<T>;
     return merge ? merge(parsed) : ({ ...fallback(), ...parsed } as T);
   } catch {
-    throw new Error(`${file} is not valid JSON. Fix or move it, then start again.`);
+    throw new DataFileError(file, "is not valid JSON. Fix or move it, then try again.");
   }
 }
 
