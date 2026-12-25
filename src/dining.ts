@@ -11,6 +11,7 @@ import {
   type Asker,
   type Check,
   type Progress,
+  progressOf,
 } from "./agents.ts";
 import { ImageBackendUnavailableError, isInvalidImageError, isTextOnlyRejection } from "./app.ts";
 import {
@@ -754,7 +755,7 @@ export async function recommendDining(
           ctx.drinkingNote,
           groundMenuText,
         ),
-      (m) => progress(`dining agent: ${m}`),
+      progressOf("dining agent", progress),
     );
   } catch (error) {
     if (attachments.length && isImageUnavailableError(error)) {
