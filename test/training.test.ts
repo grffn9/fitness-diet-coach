@@ -8,6 +8,7 @@ import {
   medicalFlags,
   needsClearance,
   nextSessionType,
+  type RecentSession,
   recoveryFlags,
   splitById,
   workoutGuardrails,
@@ -68,6 +69,66 @@ test("the rotation advances past done sessions but repeats a skipped one", () =>
       { date: "2026-11-25", sessionType: "pull", status: "skipped" },
     ]),
     "pull",
+  );
+});
+
+test("the endurance split alternates full body A and B between conditioning days", () => {
+  const split = splitById("full_body_conditioning", "");
+  const sessions: RecentSession[] = [];
+  for (let n = 0; n < 12; n++) {
+    const date = `2026-11-${String(n + 1).padStart(2, "0")}`;
+    sessions.push({ date, sessionType: nextSessionType(split, sessions), status: "done" });
+  }
+  const cycle = ["full_body_a", "conditioning", "full_body_b", "conditioning"];
+  assert.deepEqual(
+    sessions.map((s) => s.sessionType),
+    [...cycle, ...cycle, ...cycle],
+  );
+});
+
+test("a skipped session in the endurance split comes back before the rotation moves on", () => {
+  const split = splitById("full_body_conditioning", "");
+  const next = (...days: [string, RecentSession["status"]][]) =>
+    nextSessionType(
+      split,
+      days.map(([sessionType, status], n) => ({ date: `2026-11-0${n + 1}`, sessionType, status })),
+    );
+  const throughB: [string, RecentSession["status"]][] = [
+    ["full_body_a", "done"],
+    ["conditioning", undefined],
+    ["full_body_b", "done"],
+  ];
+  assert.equal(next(...throughB, ["conditioning", "skipped"]), "conditioning");
+  assert.equal(
+    next(...throughB, ["conditioning", "skipped"], ["conditioning", "done"]),
+    "full_body_a",
+  );
+  assert.equal(
+    next(...throughB, ["conditioning", "done"], ["full_body_a", "skipped"]),
+    "full_body_a",
+  );
+  // The skip was reported after the next conditioning day was already planned.
+  assert.equal(
+    next(
+      ...throughB,
+      ["conditioning", "done"],
+      ["full_body_a", "skipped"],
+      ["conditioning", "done"],
+    ),
+    "full_body_a",
+  );
+});
+
+test("a conditioning day with no known session before it leads to full body B", () => {
+  const split = splitById("full_body_conditioning", "");
+  const conditioning = { date: "2026-11-02", sessionType: "conditioning", status: "done" } as const;
+  assert.equal(nextSessionType(split, [conditioning]), "full_body_b");
+  assert.equal(
+    nextSessionType(split, [
+      { date: "2026-11-01", sessionType: "upper", status: "done" },
+      conditioning,
+    ]),
+    "full_body_b",
   );
 });
 
