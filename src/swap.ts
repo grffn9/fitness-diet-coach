@@ -526,19 +526,25 @@ export function checkPantryMeal(raw: unknown, day: PantryDay): Check<PantryValue
 
 interface Pending {
   proposal: PantryMealProposal;
-  /** The day as it was when the meal was written: adding it needs it unchanged. */
+  /** The day as it was when the meal was asked for: adding it needs it unchanged. */
   fingerprint: string;
 }
 
 /** Each person's pantry meal waiting for an answer, held by their planner, in memory only. */
 const PENDING = new WeakMap<Planner, Pending>();
 
-function fingerprint(store: Store, date: string): string {
+/**
+ * What a pantry meal depends on. Only an extra is aimed at what the day leaves (see `pantryAim`),
+ * so only an extra counts what the day adds up to, logged meals included.
+ */
+function fingerprint(store: Store, date: string, extra: boolean): string {
   const plan = store.plan(date);
+  const logs = store.mealLogs(date);
   return JSON.stringify([
     plan?.createdAt,
     plan?.meals.meals.map((meal) => meal.title),
-    store.mealLogs(date).map((log) => log.id),
+    logs.map((log) => log.id),
+    extra ? macrosOf(dayIntake(date, plan, logs).totals) : null,
   ]);
 }
 
@@ -555,6 +561,8 @@ export async function proposePantryMeal(
 ): Promise<PantryMealProposal> {
   const progress = options.progress ?? (() => {});
   const day = pantryDay(planner, store, req, now);
+  // Taken before asking: a day changed while the model is writing makes the meal out of date.
+  const asked = fingerprint(store, day.date, !day.target);
   const { value, problems, model } = await askChecked(
     planner.asker,
     pantryPrompt(day),
@@ -579,7 +587,7 @@ export async function proposePantryMeal(
     warnings: checkMeals(day.profile, [value.meal, needsOf(value.meal, value.alsoNeeds)]),
     issues: problems.filter((p) => !MACRO_MISS.test(p) && !RULE_BREAK.test(p)),
   };
-  PENDING.set(planner, { proposal, fingerprint: fingerprint(store, day.date) });
+  PENDING.set(planner, { proposal, fingerprint: asked });
   return proposal;
 }
 
@@ -597,10 +605,10 @@ export function acceptPantryMeal(planner: Planner, store: Store, id: string, now
     throw new SwapError("That meal is no longer available. Ask for it again.");
   }
   const { proposal } = pending;
-  if (fingerprint(store, proposal.date) !== pending.fingerprint) {
+  if (fingerprint(store, proposal.date, !proposal.replaces) !== pending.fingerprint) {
     PENDING.delete(planner);
     throw new SwapError(
-      "The day has changed since this meal was written: a meal was swapped, logged or removed, or the plan was rebuilt. Ask for it again.",
+      "The day has changed since this meal was written: a meal was swapped, logged, corrected or removed, or the plan was rebuilt. Ask for it again.",
     );
   }
   const plan = changeablePlan(planner, store, proposal.date, now);
