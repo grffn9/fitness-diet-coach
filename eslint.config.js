@@ -19,7 +19,7 @@ const browser = Object.fromEntries(
 );
 
 export default tseslint.config(
-  { ignores: ["node_modules", "data", "android", "ios"] },
+  { ignores: ["node_modules", "data", "android", "ios", ".claude/worktrees"] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   { files: ["public/**/*.js"], languageOptions: { globals: browser } },
