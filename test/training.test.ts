@@ -12,7 +12,7 @@ import {
   splitById,
   workoutGuardrails,
 } from "../src/training.ts";
-import { CONDITIONS } from "../src/types.ts";
+import { CONDITIONS, type DayPlan } from "../src/types.ts";
 import { exercisePrompt } from "../src/agents.ts";
 import { profile, WORKOUT } from "./helpers.ts";
 
@@ -685,4 +685,110 @@ test("a rest day's prompt states the limits its answer is checked against", () =
   // A training day keeps its own limits.
   assert.equal(workoutGuardrails(profile(), [], []).maxTotalSets, 30);
   assert.equal(workoutGuardrails(profile(), [], [], "reduced").maxTotalSets, 10);
+});
+
+/** What the safety check says about a bench press at `next`, `last` being its latest load. */
+function loadProblems(last: string, next: string, pain = false): string[] {
+  const day = (intensity: string) => ({
+    ...WORKOUT,
+    exercises: [move("Bench press", 3, intensity)],
+  });
+  const date = "2026-11-28";
+  const plan = { date, workout: day(last) } as unknown as DayPlan;
+  const checkIn = { date, workout: "done" as const, ...(pain ? { pain: "sore shoulder" } : {}) };
+  return checkWorkoutSafety(profile(), day(next), {
+    trainingDay: true,
+    flags: [],
+    recent: [{ date, plan, checkIn }],
+  });
+}
+
+test("a load in the other unit is held to the same progression limits", () => {
+  assert.deepEqual(loadProblems("60 kg", "220 lb", true), [
+    '"Bench press" load (220 lb) increases over recent (60 kg) during hold/deload',
+  ]);
+  assert.deepEqual(loadProblems("60 kg", "220 lb"), [
+    '"Bench press" load (220 lb) exceeds progression bound from 60 kg',
+  ]);
+  for (const [last, next] of [
+    ["60 kg", "135 lb"],
+    ["60 kg", "220 pounds"],
+    ["135 lb", "65 kg"],
+    ["135 lb", "65 kilos"],
+    ["5 kg", "12 lb"],
+  ] as const) {
+    assert.equal(loadProblems(last, next, true).length, 1, `${last} to ${next} on hold`);
+  }
+  // The limits are 66 kg (145.5 lb) and 148.5 lb (67.4 kg).
+  assert.deepEqual(loadProblems("60 kg", "145 lb"), []);
+  assert.equal(loadProblems("60 kg", "150 lb").length, 1);
+  assert.deepEqual(loadProblems("135 lb", "67.5 kg"), []);
+  assert.equal(loadProblems("135 lb", "70 kg").length, 1);
+});
+
+test("the same load rounded into the other unit is not an increase", () => {
+  for (const [last, next] of [
+    ["60 kg", "132.28 lb"],
+    ["60 kg", "132.5 lb"],
+    ["62.5 kg", "138 lb"],
+    ["2 kg", "5 lb"],
+    ["155 lb", "70.5 kg"],
+    ["25 lb", "12.5 kg"],
+    ["225 lb", "102.5 kg"],
+  ] as const) {
+    assert.deepEqual(loadProblems(last, next, true), [], `${last} to ${next}`);
+  }
+  // 40 kg may rise by 5 kg, which is 99.2 lb.
+  assert.deepEqual(loadProblems("40 kg", "100 lb"), []);
+  // In one unit there is nothing to round.
+  assert.equal(loadProblems("60 kg", "60.5 kg", true).length, 1);
+});
+
+test("effort is held to the cap in RPE or RIR, on either side of the number", () => {
+  const cappedAt7 = { conditions: ["hypertension"], doctorCleared: true };
+  for (const intensity of [
+    "RPE 9",
+    "9 RPE",
+    "9RPE",
+    "7-9 RPE",
+    "9/10 RPE",
+    "1 RIR",
+    "RIR 1",
+    "RIR: 1",
+    "0 RIR",
+    "1-3 RIR",
+    "RIR 1-3",
+    "1 to 3 RIR",
+    "60 kg, 1 rep in reserve",
+    "RPE 7, 1 RIR",
+    "RPE 7, last set 9 RPE",
+  ]) {
+    assert.deepEqual(
+      problemsFor(cappedAt7, { intensity }),
+      [`"Bench press" intensity (${intensity}) exceeds medical condition limit (max RPE 7)`],
+      intensity,
+    );
+  }
+  for (const intensity of [
+    "RPE 7",
+    "7 RPE",
+    "7/10 RPE",
+    "3 RIR",
+    "3-4 RIR",
+    "3+ RIR",
+    "3 reps in reserve",
+    "RPE 7 (3 RIR)",
+    "3 RIR, RPE 7",
+    "3x10 RPE 7",
+  ]) {
+    assert.deepEqual(problemsFor(cappedAt7, { intensity }), [], intensity);
+  }
+});
+
+test("effort written as RIR or number first counts where an RPE is required", () => {
+  assert.deepEqual(restDayProblems([move("Suitcase carry", 3, "8 kg, 4 RPE")]), []);
+  assert.deepEqual(restDayProblems([move("Suitcase carry", 3, "8 kg, 6 RIR")]), []);
+  assert.deepEqual(restDayProblems([move("Suitcase carry", 3, "8 kg, 3 RIR")]), [
+    '"Suitcase carry" intensity (8 kg, 3 RIR) exceeds rest-day limit (max RPE 4)',
+  ]);
 });
