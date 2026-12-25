@@ -902,6 +902,7 @@ async function saveProfile(event, target) {
     renderDashboard();
     show("dashboard");
     loadDining();
+    loadShopping();
     if (first) {
       loadModels();
       buildPlan();
@@ -4952,8 +4953,21 @@ function openDiningFromTravel(event) {
 let shopping = null;
 let generatingShopping = false;
 
-/** The week's list starts on the next planned day. */
+/** A new list starts on the next planned day and covers a week. */
 const shoppingStart = () => state.next;
+const SHOPPING_DAYS = 7;
+
+/** The list to show: it stays until its last day is over, whichever day it was made for. */
+const currentShopping = () =>
+  shopping && shopping.startDate <= state.next && shopping.endDate >= state.today ? shopping : null;
+
+/** "Dec 22 – Dec 28" */
+function shoppingRange(start, days) {
+  const end = new Date(`${start}T12:00:00`);
+  end.setDate(end.getDate() + days - 1);
+  const fmt = (d) => d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return `${fmt(new Date(`${start}T12:00:00`))} – ${fmt(end)}`;
+}
 
 /** "A", "A and B", or "A, B and C". */
 const placesInWords = (names) =>
@@ -4961,13 +4975,16 @@ const placesInWords = (names) =>
 
 function renderShopping() {
   const start = shoppingStart();
-  const current = shopping?.startDate === start ? shopping : null;
-  const end = new Date(`${start}T12:00:00`);
-  end.setDate(end.getDate() + 6);
-  const fmt = (d) => d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-  $("#shopping-range").textContent = `${fmt(new Date(`${start}T12:00:00`))} – ${fmt(end)} (7 days)`;
+  const current = currentShopping();
+  const days = current?.days ?? SHOPPING_DAYS;
+  $("#shopping-range").textContent =
+    `${shoppingRange(current?.startDate ?? start, days)} (${days} ${days === 1 ? "day" : "days"})`;
   $("#build-shopping").disabled = generatingShopping;
-  $("#build-shopping").textContent = current ? "Regenerate" : "Generate shopping list";
+  $("#build-shopping").textContent = !current
+    ? "Generate shopping list"
+    : current.startDate === start
+      ? "Regenerate"
+      : `New list for ${shoppingRange(start, SHOPPING_DAYS)}`;
   if (!generatingShopping) {
     $("#shopping-status").textContent = current
       ? `${current.items.filter((i) => i.checked).length} of ${current.items.length} items checked off`
@@ -5004,7 +5021,9 @@ function renderShopping() {
     current.items.map((item) => {
       const box = h("input", { type: "checkbox", "aria-label": `Got ${item.name}` });
       box.checked = item.checked;
-      box.addEventListener("change", () => toggleShoppingItem(item.key, box.checked, box));
+      box.addEventListener("change", () =>
+        toggleShoppingItem(current.startDate, item.key, box.checked, box),
+      );
       return h(
         "li",
         { class: item.checked ? "done" : "" },
@@ -5029,12 +5048,11 @@ function renderShopping() {
 async function loadShopping() {
   const epoch = sessionEpoch;
   try {
-    const nextShopping = await api("GET", `/api/shopping-list?startDate=${shoppingStart()}`);
+    const nextShopping = await api("GET", "/api/shopping-list/current");
     if (epoch !== sessionEpoch || !state?.profile) return;
     shopping = nextShopping;
   } catch {
-    if (epoch !== sessionEpoch) return;
-    shopping = null;
+    // The list the page already has stays while it covers the day: see currentShopping().
   }
   if (epoch === sessionEpoch) renderShopping();
 }
@@ -5046,7 +5064,10 @@ async function buildShopping() {
   $("#shopping-status").className = "muted small";
   renderShopping();
   try {
-    shopping = await api("POST", "/api/shopping-list", { startDate: start, days: 7 });
+    shopping = await api("POST", "/api/shopping-list", {
+      startDate: start,
+      days: SHOPPING_DAYS,
+    });
     state = await api("GET", "/api/state");
   } catch (error) {
     generatingShopping = false;
@@ -5061,10 +5082,12 @@ async function buildShopping() {
   loadModels();
 }
 
-async function toggleShoppingItem(key, checked, box) {
-  const startDate = shopping.startDate;
+async function toggleShoppingItem(startDate, key, checked, box) {
   try {
-    shopping = await api("PUT", "/api/shopping-list/check", { startDate, key, checked });
+    const saved = await api("PUT", "/api/shopping-list/check", { startDate, key, checked });
+    // A new list may have replaced this one meanwhile.
+    if (shopping?.startDate !== startDate) return;
+    shopping = saved;
     renderShopping();
   } catch (error) {
     box.checked = !checked;
