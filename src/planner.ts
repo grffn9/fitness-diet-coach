@@ -13,7 +13,7 @@ import {
 import { dayIntake } from "./intake.ts";
 import { atPlace, placeIdOn, planPlace } from "./places.ts";
 import { assessReadiness } from "./readiness.ts";
-import type { Store } from "./store.ts";
+import type { Store, StoreReads } from "./store.ts";
 import { planTravel, travelProfile } from "./travel.ts";
 import {
   addDays,
@@ -52,7 +52,7 @@ function runOn(profile: Profile, day: Date): Date {
  * True when the scheduled plan is due: planTime has passed today and there is no plan yet for
  * the target date.
  */
-export function planDue(profile: Profile, store: Store, now: Date): string | null {
+export function planDue(profile: Profile, store: StoreReads, now: Date): string | null {
   if (now < runOn(profile, now)) return null;
   const date = targetDate(profile, now);
   return store.plan(date) ? null : date;
@@ -65,7 +65,7 @@ export function planDue(profile: Profile, store: Store, now: Date): string | nul
  */
 export function nextScheduledPlan(
   profile: Profile,
-  store: Store,
+  store: StoreReads,
   now: Date,
 ): { day: string; date: string; due: boolean } | null {
   const today = isoDate(now);

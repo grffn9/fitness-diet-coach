@@ -34,6 +34,7 @@ export function workoutHarness(
       ].map((name) => [name, new Node()]),
     ),
   });
+  Object.assign($("#auth-form"), { password: new Node() });
   const intervals = new Map<number, () => void>();
   let nextInterval = 1;
   let time = Date.parse("2026-12-21T17:00:00Z");
