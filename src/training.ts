@@ -39,18 +39,28 @@ export function splitById(id: SplitId, why: string): Split {
   return { ...SPLIT_TABLE[id], why };
 }
 
-/** Free-text words that mean a condition the coach should plan around. */
+/** Words that start like a disc problem but aren't one, such as discontinued and discomfort. */
+const NOT_DISC = "harg|ern|iplin|lo[su]|o[lmnruv]|re[et]|repan|rimin|us";
+
+/**
+ * Free-text words that mean a condition the coach should plan around. Each matches the start of a
+ * word and leaves out only known unrelated words, because a missed condition is worse than a false
+ * flag.
+ */
 const TEXT_FLAGS: [RegExp, string][] = [
-  [/\b(knee|acl|mcl|meniscus|patell)/i, "knee"],
+  [/\b(knee|acl|mcl(?![aeou])|meniscus|patell)/i, "knee"],
   [/\b(shoulder|rotator|labrum|impingement)/i, "shoulder"],
-  [/\b(back|spine|disc|hernia|sciatica|lumbar)/i, "lower_back"],
-  [/\b(hip|labral)/i, "hip"],
+  [
+    new RegExp(`\\b(back(?!ground|-?up\\b)|spine|disc(?!${NOT_DISC})|hernia|sciatica|lumbar)`, "i"),
+    "lower_back",
+  ],
+  [/\b(hip(?!aa\b|pa\b)|labral)/i, "hip"],
   [/\b(wrist|elbow|tendinitis|tendonitis|epicondyl)/i, "elbow_wrist"],
   [/\b(ankle|achilles|plantar)/i, "ankle"],
-  [/\b(surgery|post-?op|operation)/i, "recent_surgery"],
+  [/\b(surgery|post-?op|operation(?!al))/i, "recent_surgery"],
   [/\b(pregnan)/i, "pregnancy"],
   [/\b(hypertension|high blood pressure)/i, "hypertension"],
-  [/\b(heart|cardiac|arrhythmi|angina)/i, "heart_condition"],
+  [/\b(heart(?!-?burn|break|broken)|cardiac|arrhythmi|angina)/i, "heart_condition"],
   [/\b(diabet)/i, "diabetes"],
   [/\b(osteopor|osteopen)/i, "osteoporosis"],
   [/\b(asthma)/i, "asthma"],
