@@ -49,9 +49,13 @@ beforeEach(async () => {
 });
 afterEach(() => server.close());
 
+/** Answers every read of the list with an error. */
+const cantRead = (_method: string, url: string) =>
+  url === "/api/shopping-list/current" ? Response.json({ error: "Busy" }, { status: 500 }) : null;
+
 /** The page, and what its shopping card says and does. */
-async function openPage() {
-  const page = await openPageAt(base);
+async function openPage(options?: Parameters<typeof openPageAt>[1]) {
+  const page = await openPageAt(base, options);
   const boxes = () => all(page.$("#shopping-items"), (n) => n.tagName === "INPUT");
   const box = (name: string): Node => {
     const found = boxes().find((b) => b.attrs["aria-label"] === `Got ${name}`);
@@ -65,6 +69,9 @@ async function openPage() {
     range: () => page.$("#shopping-range").textContent,
     status: () => page.$("#shopping-status").textContent,
     button: () => page.$("#build-shopping").textContent,
+    statusClass: () => page.$("#shopping-status").className,
+    canRetry: () => !page.$("#retry-shopping").hidden,
+    retry: () => page.fire(page.$("#retry-shopping"), "click"),
     generate: () => page.fire(page.$("#build-shopping"), "click"),
     tickOff: (name: string, checked = true) => {
       const found = box(name);
@@ -121,10 +128,64 @@ test("a list that can't be read again at midnight stays while it covers the day"
   await page.tick();
   assert.equal(page.range(), `${range(TUESDAY)} (7 days)`);
   assert.ok(page.boxes().length > 0);
+  assert.match(page.status(), /items checked off$/);
+  assert.equal(page.canRetry(), false);
 
   at("2026-12-29", "00:01");
   await page.tick();
   assert.equal(page.boxes().length, 0, "its week is over");
+  assert.match(page.status(), /^Couldn't load/, "a newer list may be saved");
+  assert.equal(page.canRetry(), true);
+});
+
+test("a saved list that can't be read as the page opens can be loaded again", async () => {
+  await (await openPage()).generate();
+  const page = await openPage({ intercept: cantRead });
+  assert.equal(page.status(), "Couldn't load your shopping list: Busy");
+  assert.equal(page.statusClass(), "error small");
+  assert.equal(page.canRetry(), true);
+
+  await page.retry();
+  assert.match(page.status(), /^Couldn't load/, "it failed again");
+  assert.equal(page.canRetry(), true);
+
+  page.control.intercept = () => null;
+  await page.retry();
+  assert.match(page.status(), /^0 of \d+ items checked off$/);
+  assert.equal(page.statusClass(), "muted small");
+  assert.ok(page.boxes().length > 0);
+  assert.equal(page.canRetry(), false);
+});
+
+test("the page says there is no list only once the server has", async () => {
+  const page = await openPage({ intercept: cantRead });
+  page.control.intercept = () => null;
+  const { answered, release } = page.hold("GET /api/shopping-list/current");
+  const retried = page.retry();
+  await answered;
+  assert.equal(page.status(), "Loading your shopping list…");
+  assert.equal(page.canRetry(), false);
+  release(undefined);
+  await retried;
+  assert.match(page.status(), /^No list yet/);
+  assert.equal(page.statusClass(), "muted small");
+  assert.equal(page.canRetry(), false);
+});
+
+test("a list made after a failed read is shown, and a failed build keeps the way to reload", async () => {
+  const page = await openPage({ intercept: cantRead });
+  page.control.intercept = (method, url) =>
+    method === "POST" && url === "/api/shopping-list"
+      ? Response.json({ error: "No model" }, { status: 502 })
+      : null;
+  await page.generate();
+  assert.match(page.status(), /^Couldn't build the list/);
+  assert.equal(page.canRetry(), true);
+
+  page.control.intercept = () => null;
+  await page.generate();
+  assert.match(page.status(), /^0 of \d+ items checked off$/);
+  assert.equal(page.canRetry(), false);
 });
 
 test("a list for the coming week can be made while an earlier one still runs", async () => {

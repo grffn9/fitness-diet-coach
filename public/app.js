@@ -450,6 +450,8 @@ function resetUserState() {
   fill($("#past-checkin"));
   fill($("#history"));
   shopping = null;
+  shoppingRead = { status: "loading" };
+  $("#retry-shopping").hidden = true;
   generatingShopping = false;
   clearShoppingRows();
   fill($("#shopping-summary"));
@@ -5069,6 +5071,8 @@ function openDiningFromTravel(event) {
 // ---------- Shopping list ----------
 
 let shopping = null;
+/** How the last read of the saved list went: "loading", "done", or "failed" with its error. */
+let shoppingRead = { status: "loading" };
 let generatingShopping = false;
 
 /** A new list starts on the next planned day and covers a week. */
@@ -5103,10 +5107,17 @@ function renderShopping() {
     : current.startDate === start
       ? "Regenerate"
       : `New list for ${shoppingRange(start, SHOPPING_DAYS)}`;
+  const unread = !current && shoppingRead.status === "failed";
+  $("#retry-shopping").hidden = !unread || generatingShopping;
   if (!generatingShopping) {
     $("#shopping-status").textContent = current
       ? `${current.items.filter((i) => i.checked).length} of ${current.items.length} items checked off`
-      : "No list yet. Generating plans any days that are missing, so it can take a while.";
+      : unread
+        ? `Couldn't load your shopping list: ${shoppingRead.error.message}`
+        : shoppingRead.status === "loading"
+          ? "Loading your shopping list…"
+          : "No list yet. Generating plans any days that are missing, so it can take a while.";
+    $("#shopping-status").className = unread ? "error small" : "muted small";
   }
   if (!current) {
     fill($("#shopping-summary"));
@@ -5189,14 +5200,27 @@ function shoppingRow(startDate, item) {
 
 async function loadShopping() {
   const epoch = sessionEpoch;
+  shoppingRead = { status: "loading" };
+  renderShopping();
   try {
     const nextShopping = await api("GET", "/api/shopping-list/current");
     if (epoch !== sessionEpoch || !state?.profile) return;
     shopping = nextShopping;
-  } catch {
+    shoppingRead = { status: "done" };
+  } catch (error) {
+    if (epoch !== sessionEpoch) return;
     // The list the page already has stays while it covers the day: see currentShopping().
+    shoppingRead = { status: "failed", error };
   }
-  if (epoch === sessionEpoch) renderShopping();
+  renderShopping();
+}
+
+async function retryShopping() {
+  await loadShopping();
+  // The button was hidden meanwhile, which drops the keyboard's place on the page.
+  if (document.activeElement !== document.body) return;
+  const retry = $("#retry-shopping");
+  (retry.hidden ? $("#build-shopping") : retry).focus({ preventScroll: true });
 }
 
 async function buildShopping() {
@@ -5435,6 +5459,7 @@ async function start() {
   $("#calendar-prev").addEventListener("click", () => moveCalendar(-1));
   $("#calendar-next").addEventListener("click", () => moveCalendar(1));
   $("#build-shopping").addEventListener("click", buildShopping);
+  $("#retry-shopping").addEventListener("click", retryShopping);
   $("#place-select").addEventListener("change", changeDayPlace);
   $("#training-select").addEventListener("change", changeTrainingChoice);
   $("#stay-form").addEventListener("submit", saveStay);
