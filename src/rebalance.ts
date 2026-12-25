@@ -26,6 +26,7 @@ import { dayProfile, type Planner } from "./planner.ts";
 import type { Store, StoreReads } from "./store.ts";
 import { addDays, isoDate, medicalFlags, parseDate } from "./training.ts";
 import type {
+  CountedMeal,
   DayIntake,
   DayPlan,
   HistoryDay,
@@ -382,12 +383,19 @@ interface Pending {
  */
 const PENDING = new WeakMap<Planner, Pending>();
 
+/** The parts of a logged meal a rebalance counts. A new name or sodium figure changes none. */
+const countedMeal = (log: LoggedMeal): CountedMeal => ({
+  id: log.id,
+  ...macrosOf(log),
+  alcoholDrinks: log.alcoholDrinks,
+});
+
 function fingerprint(store: Store, date: string): string {
   const plan = store.plan(date);
   return JSON.stringify([
     plan?.createdAt,
     plan?.meals.meals.map((meal) => meal.title),
-    store.mealLogs(date).map((log) => log.id),
+    store.mealLogs(date).map(countedMeal),
   ]);
 }
 
@@ -403,6 +411,8 @@ export async function proposeRebalance(
 ): Promise<RebalanceProposal> {
   const progress = options.progress ?? (() => {});
   const day = rebalanceDay(store, now);
+  // Taken before asking: a meal corrected while the coach is writing makes the answer out of date.
+  const asked = fingerprint(store, day.date);
   const history = store.history(day.date, MEAL_COOLDOWN_DAYS);
   const { value, problems, model } = await askChecked(
     planner.asker,
@@ -434,7 +444,7 @@ export async function proposeRebalance(
   };
   PENDING.set(planner, {
     proposal,
-    fingerprint: fingerprint(store, day.date),
+    fingerprint: asked,
     open: day.open,
     groceryList: value.groceryList,
   });
@@ -477,7 +487,7 @@ export function acceptRebalance(planner: Planner, store: Store, id: string, now:
   ) {
     PENDING.delete(planner);
     throw new RebalanceError(
-      "Today has changed since these meals were rebalanced: a meal was logged or removed, the plan was rebuilt, or the day is over. Rebalance again.",
+      "Today has changed since these meals were rebalanced: a meal was logged, corrected or removed, the plan was rebuilt, or the day is over. Rebalance again.",
     );
   }
   const open = new Set(pending.open);
@@ -486,6 +496,7 @@ export function acceptRebalance(planner: Planner, store: Store, id: string, now:
     (a, b) => at(a) - at(b),
   );
   const limits = plan.meals.guidance ? limitsOf(plan.meals.guidance) : mealLimits(profile);
+  const logs = store.mealLogs(proposal.date);
   const saved: DayPlan = {
     ...plan,
     meals: {
@@ -498,7 +509,8 @@ export function acceptRebalance(planner: Planner, store: Store, id: string, now:
       rebalanced: {
         at: now.toISOString(),
         model: proposal.model,
-        forLogs: store.mealLogs(proposal.date).map((log) => log.id),
+        forLogs: logs.map((log) => log.id),
+        forNumbers: logs.map(countedMeal),
         replaced: proposal.replaces.map((meal) => meal.title),
         note: proposal.note,
         rationale: proposal.rationale,
@@ -512,7 +524,7 @@ export function acceptRebalance(planner: Planner, store: Store, id: string, now:
 
 /**
  * The meals a rebalance would replan, when today has a logged meal that no accepted rebalance
- * took into account. Null when there's nothing to offer.
+ * took into account, or whose numbers were corrected since. Null when there's nothing to offer.
  */
 export function rebalanceOffer(
   store: StoreReads,
@@ -525,8 +537,17 @@ export function rebalanceOffer(
     if (error instanceof RebalanceError) return null;
     throw error;
   }
-  const done = new Set(today.plan.meals.rebalanced?.forLogs ?? []);
-  if (today.intake.logged.every((log) => done.has(log.id))) return null;
+  const { forLogs = [], forNumbers = [] } = today.plan.meals.rebalanced ?? {};
+  const settled = (log: LoggedMeal) => {
+    if (!forLogs.includes(log.id)) return false;
+    // Plans rebalanced before the numbers were saved have none to compare.
+    const then = forNumbers.find((meal) => meal.id === log.id);
+    return (
+      !then ||
+      (then.alcoholDrinks === log.alcoholDrinks && MACROS.every((key) => then[key] === log[key]))
+    );
+  };
+  if (today.intake.logged.every(settled)) return null;
   return {
     mealsToCome: today.open.map((i) => {
       const meal = today.plan.meals.meals[i]!;
