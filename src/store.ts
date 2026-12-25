@@ -91,6 +91,9 @@ export type StoreReads = Pick<
   | "mealLogs"
 >;
 
+/** Stops a save to a file whose data was moved before the save got its turn. */
+class DataMoved extends Error {}
+
 /**
  * The profile, plans and check-ins, kept in one JSON file (data/coach.json by default).
  * Every call reads the file again, so the server and the `plan` command can both use it. Code that
@@ -103,22 +106,43 @@ export class Store {
   /** The data of a store without a file. Frozen, since every read shares it. */
   private memory = deepFreeze(emptyCoachData());
 
-  constructor(dataDir: string) {
+  private readonly movedTo: (() => string | null) | null;
+
+  /** `movedTo` names the folder the data is in now, if it has been moved since. */
+  constructor(dataDir: string, movedTo: (() => string | null) | null = null) {
+    this.movedTo = movedTo;
     this.file = dataDir === ":memory:" ? null : path.join(dataDir, "coach.json");
     if (this.file) loadCoachData(this.file); // Fail now, not on first use, if the file is broken.
   }
 
   private get data(): CoachData {
-    return this.file ? loadCoachData(this.file) : this.memory;
+    if (!this.file) return this.memory;
+    const file = this.currentFile(this.file);
+    const data = loadCoachData(file);
+    // Moved between looking up the file and reading it, when it would seem to hold nothing.
+    return this.currentFile(file) === file ? data : this.data;
+  }
+
+  private currentFile(file: string): string {
+    const folder = this.movedTo?.();
+    return folder ? path.join(folder, "coach.json") : file;
   }
 
   private update(change: (data: CoachData) => void): void {
     if (this.file) {
-      updateJsonFile(this.file, () => {
-        const data = this.data;
-        change(data);
-        return data;
-      });
+      const file = this.currentFile(this.file);
+      try {
+        updateJsonFile(file, () => {
+          // Looked up again now that nobody else can save, so moved data isn't started anew here.
+          if (this.currentFile(file) !== file) throw new DataMoved();
+          const data = loadCoachData(file);
+          change(data);
+          return data;
+        });
+      } catch (error) {
+        if (!(error instanceof DataMoved)) throw error;
+        this.update(change);
+      }
       return;
     }
     const data = structuredClone(this.memory);

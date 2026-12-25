@@ -5,10 +5,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { AuthStore } from "../src/auth.ts";
 import { Store } from "../src/store.ts";
 import type { CheckInUpdate } from "../src/types.ts";
+import { planFor } from "./meal-fixtures.ts";
 
-// Run as a process of its own by test/concurrent-saves.test.ts: a second program using the same
-// data folder. It prints "ready" once it's about to start. "save" and "crash" then wait for their
-// input to close.
+// Run as a process of its own by test/concurrent-saves.test.ts and test/first-signup-move.test.ts: a
+// second program using the same data folder. It prints "ready" once it's about to start. All but
+// "hold" then wait for their input to close.
 
 const [mode, dir = "", id = "", count = "0"] = process.argv.slice(2);
 
@@ -25,6 +26,14 @@ if (mode === "save") {
     store.saveCheckIn({ date: `${id}-${i}`, rpe: 7 });
     auth.accountForEmail(`${id}-${i}@example.com`);
     await sleep(1); // Leaves the other process a gap, as a real one would.
+  }
+} else if (mode === "save-old") {
+  const store = new AuthStore(dir).legacyStore();
+  if (!store) throw new Error("no single-user data");
+  await started();
+  for (let i = 0; i < Number(count); i++) {
+    store.savePlan(planFor(`${id}-${i}`));
+    await sleep(1);
   }
 } else if (mode === "crash") {
   const store = new Store(dir);
