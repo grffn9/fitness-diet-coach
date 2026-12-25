@@ -102,7 +102,8 @@ export function weightTrend(profile: Profile, checkIns: CheckIn[]): WeightTrend 
 /**
  * Daily calorie and macro targets from the profile, adjusted by the recent weight trend:
  * a stalled cut or bulk moves 150 kcal, and losing or gaining too fast moves it back.
- * During pregnancy the trend can only raise calories, since weight gain is expected.
+ * During pregnancy the trend can only raise calories, since weight gain is expected, and a rest
+ * day takes nothing off.
  */
 export function dailyTargets(
   profile: Profile,
@@ -163,6 +164,8 @@ export function dailyTargets(
     why.push(
       "Recovery day after logged external workouts: holding baseline calories to support recovery.",
     );
+  } else if (options.pregnancy) {
+    why.push("Rest day: no calorie cut during pregnancy.");
   } else {
     calories -= 100;
     why.push("Rest day: −100 kcal.");

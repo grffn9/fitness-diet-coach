@@ -181,6 +181,19 @@ test("losing weight fast still raises calories during pregnancy", () => {
   assert.ok(t.why.some((w) => w.includes("+150 kcal")));
 });
 
+test("a rest day stays at maintenance during pregnancy, and the reasons say so", () => {
+  const p = pregnant("lose_fat");
+  const t = dailyTargets(p, [], { trainingDay: false, pregnancy: true });
+  // 1420.25 × 1.375 = 1953, to the nearest 10.
+  assert.equal(t.calories, 1950);
+  assert.ok(t.why.includes("Rest day: no calorie cut during pregnancy."));
+  assert.doesNotMatch(t.why.join(" "), /−100 kcal/);
+  // Without a pregnancy, a rest day still takes 100 kcal off.
+  const other = dailyTargets({ ...p, goal: "general_health" }, [], { trainingDay: false });
+  assert.equal(other.calories, 1850);
+  assert.ok(other.why.includes("Rest day: −100 kcal."));
+});
+
 test("the constraint check catches gluten but allows gluten-free swaps", () => {
   const p = profile({ constraints: ["gluten_free"] });
   const problems = checkMeals(p, [
