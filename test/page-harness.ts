@@ -34,6 +34,9 @@ export class Node {
     this.attrs[key] = value;
     if (key === "value") this.value = value;
   }
+  getAttribute(key: string) {
+    return this.attrs[key] ?? null;
+  }
   append(...children: Node[]) {
     this.childNodes.push(...children);
   }
@@ -90,17 +93,37 @@ export async function openPage(base: string, { cookie = "" } = {}) {
   const storage = new Map<string, string>();
   const requests: string[] = [];
   const html = readFileSync(path.join(ROOT, "public", "index.html"), "utf8");
+  const body = new Node();
+  let focused = body;
+  const onPage = () => [...elements.values()].flatMap((el) => all(el, () => true));
+  /** An element the page made, which can take the focus while it's on the page. */
+  const made = (tag: string) => {
+    const el = Object.assign(new Node(), {
+      tagName: tag.toUpperCase(),
+      focus: () => void (focused = el),
+      selectionStart: 0,
+      selectionEnd: 0,
+      setSelectionRange(start: number, end: number) {
+        Object.assign(el, { selectionStart: start, selectionEnd: end });
+      },
+    });
+    return Object.defineProperty(el, "isConnected", { get: () => onPage().includes(el) });
+  };
+  /** As in a browser, taking the focused element off the page leaves the focus on the body. */
+  const activeElement = () => (focused === body || onPage().includes(focused) ? focused : body);
   const page = Object.assign(new Node(), {
     querySelector: $,
     querySelectorAll: (selector: string) => {
       if (selector === "nav [data-view]") return [navigate];
       // A label that names its units is there only if the shipped page has it.
       const unitLabel = /^\[(data-unit="[^"]+")\]$/.exec(selector)?.[1];
-      return unitLabel && html.includes(unitLabel) ? [$(selector)] : [];
+      if (unitLabel && html.includes(unitLabel)) return [$(selector)];
+      return /^[A-Z]+\d?$/.test(selector) ? onPage().filter((n) => n.tagName === selector) : [];
     },
-    createElement: (tag: string) => Object.assign(new Node(), { tagName: tag.toUpperCase() }),
+    createElement: made,
     createTextNode: (value: string) => Object.assign(new Node(), { ownText: value }),
   });
+  Object.defineProperty(page, "activeElement", { get: activeElement });
   let waiting = 0;
   let nextTimer = 1;
   const control: { intercept: Answer } = { intercept: () => null };
@@ -226,6 +249,8 @@ export async function openPage(base: string, { cookie = "" } = {}) {
     field: (name: string, within: string) =>
       all($(within), (n) => n.attrs.name === name)[0] as Node,
     fire,
+    /** The element the keyboard is on. */
+    focused: activeElement,
     goToDashboard: () => fire(navigate, "click"),
   };
 }
