@@ -296,6 +296,23 @@ test("a change that adds an allergen or breaks a diet rule is reported", () => {
     ["No extra cheese", "dairy"],
     ["No need to skip the peanut sauce", "allergy: peanuts"],
     ["Don't hold the cheese", "dairy"],
+    ["No cilantro, crushed peanuts on top", "allergy: peanuts"],
+    ["No cilantro, peanuts or salsa on top", "allergy: peanuts"],
+    ["No dressing, peanut or sesame sauce", "allergy: peanuts"],
+    ["No cilantro, toasted peanuts or salsa", "allergy: peanuts"],
+    ["No cilantro, peanuts", "allergy: peanuts"],
+    ["No cilantro peanuts or salsa", "allergy: peanuts"],
+    ["Don't leave the cheese out", "dairy"],
+    ["Leave the cheese out on the side", "dairy"],
+    ["Leave half the cheese out", "dairy"],
+    ["Leave the cheese and take the onions out", "dairy"],
+    ["Leave the bacon or cheese out", "dairy"],
+    ["Put it on the side rather than leave the cheese out", "dairy"],
+    ["Cheese rather than salsa", "dairy"],
+    ["Don't use salsa rather than cheese", "dairy"],
+    ["Grated rather than melted cheese", "dairy"],
+    ["Pepperoni rather than cheese pizza", "dairy"],
+    ["Rather than cheese on top, serve it on the side", "dairy"],
   ] as const) {
     assert.deepEqual(pickWarnings({ modifications: [change] }), [label], change);
   }
@@ -319,6 +336,13 @@ test("a change that removes an allergen isn't reported", () => {
     "Swap the milk for oat milk",
     "Swap the buttermilk cream dressing for oil",
     "Dairy-free cheese instead of regular cheese",
+    "Leave the cheese out",
+    "Leave the crushed peanuts off, please",
+    "Leave the peanut sauce out.",
+    "Salsa rather than cheese",
+    "Salsa rather than the cheese, please",
+    "No croutons, cheese or peanuts",
+    "No cheese, sour cream, or peanuts",
   ]) {
     assert.deepEqual(pickWarnings({ modifications: [change] }), [], change);
   }
@@ -378,6 +402,16 @@ test("a change that adds alcohol is reported when none is allowed", () => {
     "Make it a virgin mojito and add rum",
     "Add a splash of Baileys",
     "Add a glass of rosé",
+    "Don't leave the rum out",
+    "Leave the rum in and the ice out",
+    "Rum rather than cola",
+    "Red rather than white wine",
+    "Gold rather than dark rum",
+    "A glass of white rather than a glass of red wine",
+    "No cola, beer or wine instead",
+    "No cola, a glass of wine",
+    "No cola, a beer or cider",
+    "No cola, glass of red wine or cider",
   ]) {
     const { warnings, problems } = colaCheck(change);
     assert.deepEqual(warnings, ["no alcohol allowed"], change);
@@ -411,6 +445,13 @@ test("a change that takes alcohol out isn't reported", () => {
     "Skip the splash of triple sec",
     "Swap the rosé for sparkling water",
     "Hold the Kahlúa",
+    "Leave the rum out",
+    "Leave the shot of rum out",
+    "Leave the red wine off",
+    "Sparkling water rather than wine",
+    "Cola rather than a glass of wine",
+    "No beer, wine or spirits",
+    "No beer, wine, or spirits",
   ]) {
     assert.deepEqual(colaCheck(change), { warnings: [], problems: [] }, change);
   }
@@ -451,6 +492,7 @@ test("wheat buns, tortillas and noodles can be swapped out or skipped, but not s
   for (const change of [
     "Swap the brioche bun for a gluten-free bun",
     "Swap the noodles for zucchini noodles",
+    "Leave the brioche bun out",
     "Skip the flour tortilla",
     "No garlic bread",
   ]) {
@@ -460,6 +502,7 @@ test("wheat buns, tortillas and noodles can be swapped out or skipped, but not s
     "Swap the gluten-free bun for a brioche bun",
     "Swap the zucchini noodles for egg noodles",
     "Swap the salad and add garlic bread for a treat",
+    "Multigrain rather than wheat bread",
   ]) {
     assert.deepEqual(warnings(change), ["gluten"], change);
   }

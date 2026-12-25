@@ -499,11 +499,63 @@ const FIRST_OF_TWO = new RegExp(
     `${CHEESE.source} (?=cheese$)`,
 );
 
+// These wordings are easy to confuse with ones that keep the food, so each has to end the change:
+// "leave the cheese out on the side" and "no cola, beer or wine instead" are still reported.
+const ENDS = "(?:,? please)?[\\s.!)]*$";
+/** "Don't leave the cheese out" and "leave the cheese out if you can" may keep the cheese. */
+const MAY_KEEP = /\b(?:not|cannot|never|if|unless|no \w+ to)\b|n['’]t\b/;
+/** "Leave the cheese sauce out", but not as one of two choices. */
+const LEAVE = new RegExp(
+  `^(?!.*\\b(?:or|rather than|instead of)\\b).*\\bleave${GAP}(?:(?:${ANY_OF}|${PREPARED})${GAP}){0,4}$`,
+  "u",
+);
+const LEAVE_OUT = new RegExp(
+  `^(?:${WORD})?(?:${GAP}(?!(?:${NOT_FOOD}|the)\\b)${WORD})? +(?:out|off)${ENDS}`,
+  "u",
+);
+const DRINK_KIND = "red|white|rose|sparkling|dry|dark|light|spiced|house";
+/**
+ * "Salsa rather than cheese". A describing word before it, as in "grated rather than melted
+ * cheese", may only change the kind, and so may one after it that isn't listed.
+ */
+const RATHER_THAN = new RegExp(
+  `(?<!\\b(?:${PREPARED}|${DRINK_KIND}|${NOT_FOOD}|top|under|half|less|little) +)\\brather than +(?:(?:${ANY_OF}) +){0,2}$`,
+  "u",
+);
+const NOTHING_MORE = new RegExp(`^(?:${WORD})?${ENDS}`, "u");
+/**
+ * "No beer, wine or spirits". Only a list of plain names closed by "or" counts: "no cilantro,
+ * crushed peanuts" and "no cola, a beer or cider" may ask for what follows the comma.
+ */
+const LISTED = `(?:sour )?(?!(?:${NOT_FOOD}|${ANY_OF}|${PREPARED})\\b)${WORD}`;
+const NO_LIST = new RegExp(
+  `\\bno (?:(?:${ANY_OF}) )?${LISTED}(?:, ${LISTED})*(?:, (?:n?or )?| n?or )(?:sour )?$`,
+  "u",
+);
+const REST_OF_LIST = new RegExp(`^(?:${WORD})?(?:, ${LISTED})*,? n?or ${LISTED}[\\s.!)]*$`, "u");
+const LAST_IN_LIST = new RegExp(`^(?:${WORD})?[\\s.!)]*$`, "u");
+
+/** True for the wordings that take a food off only when they end the change. */
+function endsLeftOut(change: string, start: number, end: number, before: string): boolean {
+  if (MAY_KEEP.test(change)) return false;
+  // Whole, so "multigrain rather than wheat bread" keeps the bread.
+  const whole = change.slice(0, start);
+  const after = change.slice(end);
+  if (LEAVE.test(before) && LEAVE_OUT.test(after)) return true;
+  if (RATHER_THAN.test(whole) && NOTHING_MORE.test(after)) return true;
+  if (!NO_LIST.test(whole)) return false;
+  return / n?or (?:sour )?$/.test(whole) ? LAST_IN_LIST.test(after) : REST_OF_LIST.test(after);
+}
+
 /** True when a change to a dish takes off the food found from `start` to `end`. */
 function isTakenOff(change: string, start: number, end: number): boolean {
   const upTo = change.slice(0, end).replace(FIRST_OF_TWO, "");
   const before = upTo.slice(0, upTo.length - (end - start));
-  return ORDERED_OFF.test(before) || (SWAPPED.test(before) && SWAPPED_FOR.test(change.slice(end)));
+  return (
+    ORDERED_OFF.test(before) ||
+    (SWAPPED.test(before) && SWAPPED_FOR.test(change.slice(end))) ||
+    endsLeftOut(change, start, end, before)
+  );
 }
 
 /**
@@ -722,10 +774,16 @@ export function mentionsAlcohol(text: string): boolean {
   return ALCOHOL.test(drinkText(text).replace(ALCOHOL_ALLOW, " "));
 }
 
-/** Words that may come between "skip the" and the alcohol, as in "a shot of" or "red" wine. */
+const MEASURE =
+  "(?:shots?|splash(?:es)?|dash(?:es)?|glass(?:es)?|bottles?|cans?|pints?|floats?) of (?:the )?";
+/**
+ * Words that may come between "skip the" and the alcohol, as in "a shot of" or "red" wine. They
+ * stay where they show that a drink is still wanted: after a comma, as in "no cola, glass of
+ * wine", and the kind after "rather than", as in "gold rather than dark rum".
+ */
 const ALCOHOL_MEASURE = new RegExp(
-  "\\b(?:(?:shots?|splash(?:es)?|dash(?:es)?|glass(?:es)?|bottles?|cans?|pints?|floats?) of (?:the )?|" +
-    `(?:red|white|rose|sparkling|dry|dark|light|spiced|house) )+(?=${ALCOHOL.source})`,
+  `(?<!, (?:an? )?)\\b(?:${MEASURE}|(?<!\\brather than (?:(?:the|an?|any) )?(?:${MEASURE})?)(?:${DRINK_KIND}) )` +
+    `(?=(?:${MEASURE}|(?:${DRINK_KIND}) )*${ALCOHOL.source})`,
   "g",
 );
 
