@@ -18,17 +18,17 @@ const TOMORROW = "2026-12-02";
 const BROKEN = '{"profile": {"allergies": ["peanut"';
 
 /** Two accounts with a profile each. Alice comes first in the scheduler's order. */
-function twoAccounts() {
+async function twoAccounts() {
   const dir = mkdtempSync(path.join(tempRoot, "data-"));
   const auth = new AuthStore(dir);
-  const account = (name: string) => {
-    const { user, token } = auth.register(name, `${name}-password-123`);
+  const account = async (name: string) => {
+    const { user, token } = await auth.register(name, `${name}-password-123`);
     auth.storeFor(user.id).saveProfile(profile({ planMode: "evening", planTime: "20:00" }));
     const file = path.join(dir, "users", user.id, "coach.json");
     return { id: user.id, token, file };
   };
-  const alice = account("alice");
-  const bob = account("bob");
+  const alice = await account("alice");
+  const bob = await account("bob");
   const clock = { now: new Date(2026, 11, 1, 21) };
   const logs: string[] = [];
   const deps = {
@@ -56,7 +56,7 @@ const severalChecks = () => new Promise((r) => setTimeout(r, 150));
 const planned = (auth: AuthStore, id: string) => Boolean(auth.storeFor(id).plan(TOMORROW));
 
 test("an account whose file is broken at startup doesn't stop the other's plan", async () => {
-  const { auth, alice, bob, clock, logs, deps } = twoAccounts();
+  const { auth, alice, bob, clock, logs, deps } = await twoAccounts();
   writeFileSync(alice.file, BROKEN);
   const failures = () => logs.filter((m) => m.includes("not started"));
 
@@ -79,7 +79,7 @@ test("an account whose file is broken at startup doesn't stop the other's plan",
 });
 
 test("a file that breaks while the server runs stops only its own account, until it's fixed", async () => {
-  const { auth, alice, bob, clock, logs, deps } = twoAccounts();
+  const { auth, alice, bob, clock, logs, deps } = await twoAccounts();
   const good = readFileSync(alice.file, "utf8");
   clock.now = new Date(2026, 11, 1, 19);
 
@@ -98,7 +98,7 @@ test("a file that breaks while the server runs stops only its own account, until
 });
 
 test("broken single-user data and a broken account list don't end the scheduler", async () => {
-  const { dir, auth, bob, logs, deps } = twoAccounts();
+  const { dir, auth, bob, logs, deps } = await twoAccounts();
   const accounts = path.join(dir, "auth.json");
   const good = readFileSync(accounts, "utf8");
   writeFileSync(path.join(dir, "coach.json"), BROKEN);
@@ -118,7 +118,7 @@ test("broken single-user data and a broken account list don't end the scheduler"
 });
 
 test("a reply about a file that can't be read has no path or id, and is logged once an hour", async () => {
-  const { dir, alice, bob, clock, logs, deps } = twoAccounts();
+  const { dir, alice, bob, clock, logs, deps } = await twoAccounts();
   const server = createServer({ ...deps, publicDir: path.join(dir, "missing") });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

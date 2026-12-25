@@ -522,8 +522,8 @@ test("trips persist under each user's own folder in the data directory", async (
   const dir = mkdtempSync(path.join(os.tmpdir(), "fdc-travel-users-"));
   try {
     const auth = new AuthStore(dir);
-    const alice = auth.register("alice", "alice-password-123").user;
-    const bob = auth.register("bob", "bob-password-123").user;
+    const alice = (await auth.register("alice", "alice-password-123")).user;
+    const bob = (await auth.register("bob", "bob-password-123")).user;
     auth.storeFor(alice.id).saveProfile(profile());
     auth.storeFor(alice.id).startTrip(trip(), TODAY);
     const aliceFile = path.join(dir, "users", alice.id, "coach.json");

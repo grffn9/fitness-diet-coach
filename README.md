@@ -105,6 +105,12 @@ A volume made before the container stopped running as root still belongs to root
 docker compose run --rm --user root --cap-add CHOWN coach chown -R node:node /data
 ```
 
+### Failed sign-ins
+
+With the app's own accounts, five wrong passwords for one username from one address stop sign-in to that username from there until 15 minutes after the first of them. Twenty from one address over all usernames stop every sign-in from there. Other addresses aren't affected. Restarting the app clears the count.
+
+Behind a reverse proxy every visitor seems to come from the proxy's address, so they share those limits. If the proxy is the only way to reach the app and adds the visitor's address to the end of `X-Forwarded-For`, set `TRUST_PROXY=true` to count each visitor separately. Otherwise leave it empty, because anyone who reaches the app directly could make up an address.
+
 ### Behind Cloudflare Access
 
 On a server behind a Cloudflare tunnel, people can sign in once with [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/) and skip the app's own passwords. Set these and restart:

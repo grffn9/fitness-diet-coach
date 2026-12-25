@@ -134,6 +134,7 @@ async function serve(
     planners,
     host,
     allowedOrigins,
+    trustProxy: /^(1|true)$/i.test(process.env.TRUST_PROXY ?? ""),
     publicDir: path.join(ROOT, "public"),
   };
   const server = createServer(deps);
