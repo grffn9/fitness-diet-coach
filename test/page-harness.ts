@@ -79,9 +79,13 @@ type Answer = (method: string, url: string) => Response | null;
 
 /**
  * Opens the page served at `base` and waits for it to load. `control.intercept` can answer in the
- * server's place, or throw as a dropped connection does. `cookie` signs someone in.
+ * server's place, or throw as a dropped connection does. The `intercept` option does so from the
+ * first request. `cookie` signs someone in.
  */
-export async function openPage(base: string, { cookie = "" } = {}) {
+export async function openPage(
+  base: string,
+  { cookie = "", intercept = () => null }: { cookie?: string; intercept?: Answer } = {},
+) {
   const elements = new Map<string, ReturnType<typeof element>>();
   const $ = (selector: string) => {
     if (!elements.has(selector)) elements.set(selector, element());
@@ -126,7 +130,7 @@ export async function openPage(base: string, { cookie = "" } = {}) {
   Object.defineProperty(page, "activeElement", { get: activeElement });
   let waiting = 0;
   let nextTimer = 1;
-  const control: { intercept: Answer } = { intercept: () => null };
+  const control: { intercept: Answer } = { intercept };
   const holds = new Map<string, (reply: Promise<Response>) => Promise<Response>>();
   /** Sends a request with the page's cookie, and keeps the cookie a sign-in or sign-out sets. */
   const send = async (url: string, options: RequestInit) => {
