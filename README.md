@@ -107,9 +107,9 @@ A volume made before the container stopped running as root still belongs to root
 docker compose run --rm --user root --cap-add CHOWN coach chown -R node:node /data
 ```
 
-### Failed sign-ins
+### Sign-in and sign-up limits
 
-With the app's own accounts, five wrong passwords for one username from one address stop sign-in to that username from there until 15 minutes after the first of them. Twenty from one address over all usernames stop every sign-in from there. Other addresses aren't affected. Restarting the app clears the count.
+With the app's own accounts, five wrong passwords for one username from one address stop sign-in to that username from there until 15 minutes after the first of them. Twenty from one address over all usernames stop every sign-in from there. Ten new accounts from one address stop sign-up from there until 15 minutes after the first of them. Other addresses aren't affected. Restarting the app clears the counts.
 
 Behind a reverse proxy every visitor seems to come from the proxy's address, so they share those limits. If the proxy is the only way to reach the app and adds the visitor's address to the end of `X-Forwarded-For`, set `TRUST_PROXY=true` to count each visitor separately. Otherwise leave it empty, because anyone who reaches the app directly could make up an address.
 
