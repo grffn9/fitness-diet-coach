@@ -26,25 +26,25 @@ function extractCookie(res: Response): string {
   return "";
 }
 
-test("AuthStore registers, hashes passwords, authenticates sessions, and isolates user stores", () => {
+test("AuthStore registers, hashes passwords, authenticates sessions, and isolates user stores", async () => {
   const dir = mkdtempSync(path.join(tempRoot, "store-"));
   let nowMs = Date.parse("2026-12-01T12:00:00Z");
   const auth = new AuthStore(dir, { now: () => nowMs, sessionTtlMs: 60_000 });
 
-  assert.throws(() => auth.register("a", "short"), ValidationError);
-  assert.throws(() => auth.register("../bad", "valid-password-123"), ValidationError);
+  await assert.rejects(auth.register("a", "short"), ValidationError);
+  await assert.rejects(auth.register("../bad", "valid-password-123"), ValidationError);
 
-  const alice = auth.register("Alice", "alice-password-123");
+  const alice = await auth.register("Alice", "alice-password-123");
   assert.equal(alice.user.username, "Alice");
   assert.ok(alice.token.length >= 32);
 
   // Case-insensitive uniqueness check
-  assert.throws(
-    () => auth.register("alice", "another-password-123"),
+  await assert.rejects(
+    auth.register("alice", "another-password-123"),
     (err: unknown) => err instanceof AuthError && err.status === 409,
   );
 
-  const bob = auth.register("bob", "bob-password-456");
+  const bob = await auth.register("bob", "bob-password-456");
 
   // Stored file must never contain plaintext passwords
   const authRaw = readFileSync(path.join(dir, "auth.json"), "utf8");
@@ -55,11 +55,11 @@ test("AuthStore registers, hashes passwords, authenticates sessions, and isolate
   // Separate AuthStore instance on same directory reads persisted users and sessions
   const auth2 = new AuthStore(dir, { now: () => nowMs, sessionTtlMs: 60_000 });
   assert.equal(auth2.authenticate(alice.token)?.id, alice.user.id);
-  assert.throws(
-    () => auth2.login("alice", "wrong-password"),
+  await assert.rejects(
+    auth2.login("alice", "wrong-password"),
     (err: unknown) => err instanceof AuthError && err.status === 401,
   );
-  const relogin = auth2.login("alice", "alice-password-123");
+  const relogin = await auth2.login("alice", "alice-password-123");
   assert.equal(relogin.user.id, alice.user.id);
 
   // Per-user stores live in separate directories and stay isolated
@@ -404,8 +404,8 @@ test("host binding supports 0.0.0.0 behind session auth and rejects unauthentica
 
 test("scheduler plans independently per user with catch-up", async () => {
   const auth = new AuthStore(":memory:");
-  const alice = auth.register("alice", "alice-password-123");
-  const bob = auth.register("bob", "bob-password-456");
+  const alice = await auth.register("alice", "alice-password-123");
+  const bob = await auth.register("bob", "bob-password-456");
 
   // 2026-11-30 20:05: evening mode (20:00) for tomorrow is due; morning mode (06:30) for today is also due if unplanned.
   auth
@@ -477,8 +477,8 @@ test("CLI status, plan error without profile, and serve with HOST=0.0.0.0 work e
 test("CLI plan --user targets the requested user's isolated store", async () => {
   const dir = mkdtempSync(path.join(tempRoot, "cli-plan-user-"));
   const auth = new AuthStore(dir);
-  const alice = auth.register("alice", "alice-password-123");
-  const bob = auth.register("bob", "bob-password-456");
+  const alice = await auth.register("alice", "alice-password-123");
+  const bob = await auth.register("bob", "bob-password-456");
 
   const aliceStore = auth.storeFor(alice.user.id);
   aliceStore.saveProfile(profile({ name: "Alice" }));
@@ -672,11 +672,11 @@ test("existing single-user coach.json works in scheduler/CLI before signup and m
   }
 });
 
-test("corrupt legacy coach.json fails first registration without creating a partial user", () => {
+test("corrupt legacy coach.json fails first registration without creating a partial user", async () => {
   const dir = mkdtempSync(path.join(tempRoot, "bad-upgrade-"));
   writeFileSync(path.join(dir, "coach.json"), "{broken");
   const auth = new AuthStore(dir);
-  assert.throws(() => auth.register("alice", "alice-password-123"), /is not valid JSON/);
+  await assert.rejects(auth.register("alice", "alice-password-123"), /is not valid JSON/);
   assert.equal(auth.listUsers().length, 0);
   assert.equal(existsSync(path.join(dir, "coach.json")), true);
 });
