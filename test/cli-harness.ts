@@ -26,7 +26,7 @@ backends:
  * adds back a few variables that are missing here, such as SystemRoot, and would add the real PATH
  * and USERPROFILE too, which is why those are set.
  */
-function cliEnv(dataDir: string, extra: Record<string, string>): Record<string, string> {
+export function cliEnv(dataDir: string, extra: Record<string, string>): Record<string, string> {
   const home = path.join(dataDir, "cli-home");
   mkdirSync(home, { recursive: true });
   const config = path.join(home, "connections.yaml");

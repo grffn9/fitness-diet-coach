@@ -10,7 +10,7 @@ A local exercise and diet coach: an exercise agent and a diet agent plan each da
 
 - Install: `npm ci`
 - Run locally: `npm start` (UI on http://localhost:4317), `npm run plan`, `npm start -- status`
-- Test: `npm test`
+- Test: `npm test` runs everything; `npm run test:unit` runs only `test/`, and `npm run test:acceptance` only `acceptance/` (don't start those with `node --test`: they'd read this computer's real data and accounts)
 - Lint / typecheck: `npm run lint` and `npm run typecheck`
 
 ## Workflow
