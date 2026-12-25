@@ -83,8 +83,11 @@ let shownDay = "";
 let sessionEpoch = 0;
 /** Set while the check-in form holds something unsaved, so a refresh doesn't fill it in again. */
 let checkInDraft = null;
-/** The day the check-in form is for, and that day's plan. An unsaved form stays on its day. */
-let checkInForm = { date: "", plan: null };
+/**
+ * The day the check-in form is for, that day's plan, and the units its weight is in. An unsaved
+ * form stays on its day.
+ */
+let checkInForm = { date: "", plan: null, units: "metric" };
 /**
  * The check-in answers the saved day may hold, from filling in the form or sending it. Only these
  * are cleared when left empty, so an answer saved on another device since then isn't lost.
@@ -253,25 +256,45 @@ async function api(method, url, body, { quiet = false } = {}) {
   return data;
 }
 
-const imperial = () => (state?.profile?.units ?? $("#profile-form").units.value) === "imperial";
-const showWeight = (kg) => (imperial() ? kg / KG_PER_LB : kg);
-const toKg = (value) => (imperial() ? value * KG_PER_LB : value);
+/** The saved profile's units, which the dashboard shows. The profile form goes by its own. */
+const savedUnits = () => state?.profile?.units ?? "metric";
+const imperial = () => savedUnits() === "imperial";
+const weightIn = (units, kg) => (units === "imperial" ? kg / KG_PER_LB : kg);
+const kgFrom = (units, weight) => (units === "imperial" ? weight * KG_PER_LB : weight);
+const showWeight = (kg) => weightIn(savedUnits(), kg);
 const round1 = (n) => Math.round(n * 10) / 10;
 const label = (id) => id.replace(/_/g, " ");
 /** A split's name in words, with its letter as a capital: "full_body_a" is "full body A". */
 const sessionLabel = (id) => label(id).replace(/ [a-z]$/, (letter) => letter.toUpperCase());
 
-function setUnitLabels() {
-  const imp = imperial();
-  document.querySelectorAll('[data-unit="height"]').forEach((el) => {
-    el.textContent = imp ? "Height (in)" : "Height (cm)";
+function setUnitLabel(unit, text) {
+  document.querySelectorAll(`[data-unit="${unit}"]`).forEach((el) => {
+    el.textContent = text;
   });
-  document.querySelectorAll('[data-unit="weight"]').forEach((el) => {
-    el.textContent = imp ? "Weight (lb)" : "Weight (kg)";
-  });
-  document.querySelectorAll('[data-unit="target"]').forEach((el) => {
-    el.textContent = imp ? "Target weight (lb, optional)" : "Target weight (kg, optional)";
-  });
+}
+
+/** Labels the profile form with the units picked on it, saved or not. */
+function setProfileUnitLabels() {
+  const imp = $("#profile-form").units.value === "imperial";
+  setUnitLabel("height", imp ? "Height (in)" : "Height (cm)");
+  setUnitLabel("weight", imp ? "Weight (lb)" : "Weight (kg)");
+  setUnitLabel("target", imp ? "Target weight (lb, optional)" : "Target weight (kg, optional)");
+}
+
+/**
+ * Puts the check-in form in the saved profile's units. A weight typed before they changed is
+ * converted, so the same weight is saved.
+ */
+function syncCheckInUnits() {
+  const units = savedUnits();
+  const box = $("#checkin-form").weight;
+  if (checkInForm.units !== units && box.value !== "") {
+    // Rounded to what would have been saved first, so converting never changes it.
+    const kg = round1(kgFrom(checkInForm.units, Number(box.value)));
+    box.value = round1(weightIn(units, kg));
+  }
+  checkInForm.units = units;
+  setUnitLabel("checkin-weight", units === "imperial" ? "Weight (lb)" : "Weight (kg)");
 }
 
 function show(view) {
@@ -349,7 +372,7 @@ function resetUserState() {
   }
   $("#checkin-form").reset();
   checkInDraft = null;
-  checkInForm = { date: "", plan: null };
+  checkInForm = { date: "", plan: null, units: "metric" };
   const checkInSave = $("#checkin-save");
   if (checkInSave) checkInSave.disabled = false;
   $("#external-workouts")?.replaceChildren();
@@ -742,7 +765,7 @@ function fillProfile(p) {
   $("#profile-title").textContent = state?.profile ? "Your profile" : "Set up your profile";
   fillTherapies(p?.therapies ?? []);
   if (!p) {
-    setUnitLabels();
+    setProfileUnitLabels();
     syncCoachChoices();
     syncTrainingDays();
     return;
@@ -798,7 +821,7 @@ function fillProfile(p) {
   f.drinksPerWeek.value = p.drinksPerWeek ?? "";
   f.doctorCleared.checked = p.doctorCleared;
   syncTrainingDays();
-  setUnitLabels();
+  setProfileUnitLabels();
 }
 
 function readProfile() {
@@ -3696,8 +3719,13 @@ function renderCheckIn() {
   renderReadiness();
   const keep = Boolean(checkInDraft) || (player && player.date !== state.today);
   if (!keep || !checkInForm.date) {
-    checkInForm = { date: state.today, plan: state.plans?.[state.today] ?? null };
+    checkInForm = {
+      date: state.today,
+      plan: state.plans?.[state.today] ?? null,
+      units: savedUnits(),
+    };
   }
+  syncCheckInUnits();
   renderFinishedNote();
   renderCheckInDay();
   if (keep) return;
@@ -3724,7 +3752,6 @@ function renderCheckIn() {
   fill($("#external-workouts"));
   for (const workout of existing.externalWorkouts ?? []) addExternalWorkoutRow(workout);
   syncExternalWorkoutButton();
-  setUnitLabels();
 }
 
 const SORENESS_WORDS = ["None", "Mild", "Moderate", "Severe"];
@@ -3915,7 +3942,8 @@ async function saveCheckIn(event) {
     })),
   };
   const answers = {
-    weightKg: f.weight.value === "" ? null : round1(toKg(Number(f.weight.value))),
+    weightKg:
+      f.weight.value === "" ? null : round1(kgFrom(checkInForm.units, Number(f.weight.value))),
   };
   for (const key of ["workout", "mealAdherence", "pain", "workoutNotes", "mealNotes"]) {
     answers[key] = f[key].value.trim() || null;
@@ -5294,7 +5322,7 @@ async function start() {
     conv(f.height, CM_PER_IN);
     conv(f.weight, KG_PER_LB);
     conv(f.targetWeight, KG_PER_LB);
-    setUnitLabels();
+    setProfileUnitLabels();
   });
   $("#records-file").addEventListener("change", async (event) => {
     const file = event.target.files?.[0];

@@ -89,9 +89,15 @@ export async function openPage(base: string, { cookie = "" } = {}) {
   const timers = new Map<number, { run: () => unknown; every: number }>();
   const storage = new Map<string, string>();
   const requests: string[] = [];
+  const html = readFileSync(path.join(ROOT, "public", "index.html"), "utf8");
   const page = Object.assign(new Node(), {
     querySelector: $,
-    querySelectorAll: (selector: string) => (selector === "nav [data-view]" ? [navigate] : []),
+    querySelectorAll: (selector: string) => {
+      if (selector === "nav [data-view]") return [navigate];
+      // A label that names its units is there only if the shipped page has it.
+      const unitLabel = /^\[(data-unit="[^"]+")\]$/.exec(selector)?.[1];
+      return unitLabel && html.includes(unitLabel) ? [$(selector)] : [];
+    },
     createElement: (tag: string) => Object.assign(new Node(), { tagName: tag.toUpperCase() }),
     createTextNode: (value: string) => Object.assign(new Node(), { ownText: value }),
   });
