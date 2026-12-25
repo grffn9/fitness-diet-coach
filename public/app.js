@@ -538,6 +538,16 @@ function syncPlaceRows() {
   if (add) add.disabled = placeRows.length >= MAX_OTHER_PLACES;
 }
 
+/**
+ * Gives the rows a save sent the ids the server saved them under, so a new location stays the same
+ * one, dates included, on the next save. The server keeps the locations in the order sent.
+ */
+function keepPlaceIds(sentRows, saved) {
+  sentRows.forEach((row, i) => {
+    row.id = saved?.otherPlaces?.[i]?.id ?? row.id;
+  });
+}
+
 /** The weekday chips only matter when the user picks the days. */
 function syncTrainingDays() {
   const coach = $("#profile-form").trainingDaysMode.value === "coach";
@@ -859,6 +869,8 @@ async function saveProfile(event, target) {
   const destination = target ?? profilePage + 1;
   try {
     const first = !state?.profile;
+    // A copy, since rows can be added or removed while the save is on its way.
+    const sentRows = [...placeRows];
     if (first && !finishing) {
       // A draft keeps the furthest page reached, so setup resumes there after a reload.
       const step = Math.max(profileReached, destination);
@@ -866,6 +878,7 @@ async function saveProfile(event, target) {
     } else {
       state = await api("PUT", "/api/profile", readProfile());
     }
+    keepPlaceIds(sentRows, state.profile ?? state.draft?.profile);
     if (!finishing) {
       showProfilePage(destination);
       window.scrollTo?.({ top: 0, behavior: "instant" });
