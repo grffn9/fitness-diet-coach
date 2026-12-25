@@ -1,17 +1,16 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { promisify } from "node:util";
 import { ROOT } from "../src/app.ts";
 import { Planner } from "../src/planner.ts";
 import { createServer } from "../src/server.ts";
 import { Store } from "../src/store.ts";
 import { addDays, isoDate } from "../src/training.ts";
 import type { DayPlan } from "../src/types.ts";
+import { runCli } from "./cli-harness.ts";
 import { meals, profile, scriptedAsker, WORKOUT } from "./helpers.ts";
 import { planFor } from "./meal-fixtures.ts";
 
@@ -126,10 +125,6 @@ test("npm run plan prints a saved plan with the warnings that apply now", async 
   // Tomorrow, so the day is still to come if this runs over midnight.
   const date = addDays(isoDate(new Date()), 1);
   store.savePlan(plan(date));
-  const { stdout } = await promisify(execFile)(
-    process.execPath,
-    [path.join(ROOT, "src", "main.ts"), "plan", "--date", date],
-    { cwd: ROOT, env: { ...process.env, APP_DATA_DIR: dir } },
-  );
+  const { stdout } = await runCli(["plan", "--date", date], dir);
   assert.ok(stdout.includes(`! check: ${PEANUT}`), stdout);
 });
