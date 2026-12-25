@@ -88,6 +88,8 @@ docker compose up -d --build
 
 The container runs `src/main.ts` directly on Node 24+ as an unprivileged user, binds `0.0.0.0` behind session auth, and sets `APP_DATA_DIR=/data` backed by the `coach_data` volume so registered users, profiles, plans, check-ins and `usage.db` persist across restarts. Check container health with `docker compose ps` (uses `GET /health`).
 
+Compose passes on every setting in `.env.example` except `HOST` and `APP_DATA_DIR`, which it sets itself. After changing `.env`, run `docker compose up -d` again to apply it.
+
 If one account's `users/<id>/coach.json` can't be read, only that account stops working: everyone else keeps their pages and nightly plans, and the log names the file, at most once an hour. Once the file is fixed the account works again without a restart. The server won't start without a readable `auth.json`, since nobody could sign in.
 
 Or build and run with `docker` directly:
@@ -246,7 +248,7 @@ When you eat something other than the plan, tap **Ate something else** under tha
 
 A logged meal takes the place of the planned meal it replaced in the day's totals, the history, the drinks counted against your weekly allowance and what Going out to eat says is left today. When the diet agent plans the next days it sees what you really ate, so it can plan closer to it. It doesn't cut a day below its targets to make up for a big one; the weight trend already moves the targets. Photos are scaled down in the browser, sent to the model and not kept: only the approved numbers are saved. With no image-capable backend, describe the meal in words instead.
 
-Once you've logged a meal today, the meals card offers to **Rebalance the rest of today**. The diet agent replans only the meals still to come (not the ones you logged in place of, and not the ones whose time has passed, which count as eaten), aiming them at what's left of today's targets, with every allergy, diet rule, budget, cooking-time and drinking limit still applied and the budget, cooking time and drinks you've already used taken off. The day's targets don't change. No meal goes below a sensible minimum (300 kcal for a meal, 100 for a snack) to make up for a big one; when that's what's left, the card says so and how far over the day will end. You see the rebalanced meals first, and nothing changes until you tap **Use these meals**.
+Once you've logged a meal today, the meals card offers to **Rebalance the rest of today**. The diet agent replans only the meals still to come (not the ones you logged in place of, and not the ones whose time has passed, which count as eaten), aiming them at what's left of today's targets, with every allergy, diet rule, budget, cooking-time and drinking limit still applied and the budget, cooking time and drinks you've already used taken off. The day's targets don't change. No meal goes below a sensible minimum (300 kcal for a meal, 100 for a snack) to make up for a big one; when that's what's left, the card says so and how far over the day will end. You see the rebalanced meals first, and nothing changes until you tap **Use these meals**. If you correct a logged meal's calories, macros or drinks, rebalanced meals made before that can't be used any more, and the card offers to rebalance again.
 
 ### Changing a planned meal
 

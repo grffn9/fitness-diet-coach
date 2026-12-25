@@ -120,14 +120,15 @@ export class Reader {
 }
 
 /** True for a real calendar day written "YYYY-MM-DD". */
-export function isCalendarDate(value: string): boolean {
+export function isCalendarDate(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const day = new Date(`${value}T00:00:00Z`);
-  return (
-    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
-    Number.isFinite(day.getTime()) &&
-    day.toISOString().slice(0, 10) === value
-  );
+  return Number.isFinite(day.getTime()) && day.toISOString().slice(0, 10) === value;
 }
+
+/** What to tell someone whose `field` fails `isCalendarDate`. */
+export const calendarDateProblem = (field: string): string =>
+  `${field} must be a calendar day in YYYY-MM-DD format`;
 
 /** How a program's type reads for the exercise agent. */
 export const THERAPY_NAMES: Record<TherapyKind, string> = {
@@ -363,7 +364,7 @@ export function parseCheckIn(input: unknown): CheckInUpdate {
   }
   const r = new Reader(input as Input);
   const date = r.text("date");
-  if (!isCalendarDate(date)) r.problems.push("Date must be a calendar day in YYYY-MM-DD format");
+  if (!isCalendarDate(date)) r.problems.push(calendarDateProblem("Date"));
   const checkIn: CheckInUpdate = { date };
   const weight = r.optionalNumber("weightKg", "Weight (kg)", 30, 350);
   if (weight !== null) checkIn.weightKg = weight;

@@ -27,18 +27,24 @@ import {
   parseMealEdit,
   parseMealEstimateRequest,
 } from "./meal-log.ts";
-import { dailyTargets, weightTrend } from "./nutrition.ts";
+import { weightTrend } from "./nutrition.ts";
 import { currentStays, parseStay, parseTrainingChoice, placeIdOn, placeList } from "./places.ts";
 import {
+  dayTargets,
   nextScheduledPlan,
   planDue,
   Planner,
   SettingsChangedError,
   targetDate,
-  trainingForDay,
   withCurrentWarnings,
 } from "./planner.ts";
-import { parseCheckIn, parseProfile, ValidationError } from "./profile.ts";
+import {
+  calendarDateProblem,
+  isCalendarDate,
+  parseCheckIn,
+  parseProfile,
+  ValidationError,
+} from "./profile.ts";
 import {
   acceptRebalance,
   discardRebalance,
@@ -60,15 +66,8 @@ import {
 } from "./swap.ts";
 import { DataFileError, type Store } from "./store.ts";
 import { EQUIPMENT_LABELS, FOOD_SOURCE_INFO, MAX_TRIP_DAYS, parseTrip } from "./travel.ts";
-import { EQUIPMENT, FOOD_SOURCES, type CheckIn, type Profile, type PublicUser } from "./types.ts";
-import {
-  addDays,
-  chooseSplit,
-  extraSessionKeys,
-  isoDate,
-  medicalFlags,
-  needsClearance,
-} from "./training.ts";
+import { EQUIPMENT, FOOD_SOURCES, type Profile, type PublicUser } from "./types.ts";
+import { addDays, extraSessionKeys, isoDate, needsClearance } from "./training.ts";
 
 const MAX_BODY_BYTES = 256 * 1024;
 /** Room for a 4 MB photo sent as base64, for menu and meal photos. */
@@ -260,7 +259,11 @@ function sendAccessDenied(res: ServerResponse, api: boolean): void {
   res.end(error);
 }
 
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
+/** The date a request sent as `field`, refused unless it's on the calendar. */
+function requestDate(value: unknown, field = "date"): string {
+  if (!isCalendarDate(value)) throw new HttpError(400, calendarDateProblem(field));
+  return value;
+}
 
 export interface ServerDeps {
   app: Pick<App, "status"> &
@@ -295,21 +298,6 @@ export interface DashboardDeps {
   now?: () => Date;
 }
 
-function targetsForTraining(
-  profile: Profile,
-  date: string,
-  checkIns: CheckIn[],
-  training: ReturnType<typeof trainingForDay>,
-  pregnancy: boolean,
-) {
-  return dailyTargets(profile, checkIns, {
-    date,
-    trainingDay: training.trainingDay,
-    deferredRecovery: training.scheduled && training.recovery === "recovery",
-    pregnancy,
-  });
-}
-
 /** What the dashboard shows: profile, today's and the next plan, history and derived numbers. */
 export function dashboardState(deps: DashboardDeps) {
   const { planner } = deps;
@@ -325,20 +313,14 @@ export function dashboardState(deps: DashboardDeps) {
   const from = addDays(today, -profile.historyDays);
   const checkIns = store.checkIns(from, today);
   const plans = store.plans(from, today);
-  const flags = medicalFlags(profile);
-  const split = chooseSplit(profile, flags);
-  const todayTraining = trainingForDay(profile, today, split, checkIns, plans);
-  const tomorrowTraining = trainingForDay(profile, tomorrow, split, checkIns, plans);
-  const pregnancy = flags.includes("pregnancy");
-  const todayTargets = targetsForTraining(profile, today, checkIns, todayTraining, pregnancy);
+  const {
+    medical: flags,
+    split,
+    training,
+    targets: todayTargets,
+  } = dayTargets(store, profile, today);
+  const { targets: tomorrowTargets } = dayTargets(store, profile, tomorrow);
   const stays = currentStays(store.stays, today);
-  const tomorrowTargets = targetsForTraining(
-    profile,
-    tomorrow,
-    checkIns,
-    tomorrowTraining,
-    pregnancy,
-  );
   return {
     profile,
     trip,
@@ -355,7 +337,7 @@ export function dashboardState(deps: DashboardDeps) {
     split,
     medicalFlags: flags,
     needsClearance: needsClearance(profile, flags),
-    readiness: todayTraining.readiness,
+    readiness: training.readiness,
     targets: next === today ? todayTargets : tomorrowTargets,
     targetsByDate: { [today]: todayTargets, [tomorrow]: tomorrowTargets },
     trend: weightTrend(profile, checkIns),
@@ -426,23 +408,14 @@ function dayRecord(store: Store, profile: Profile, date: string, today: string) 
 export function readinessState(store: Store, date: string) {
   const profile = store.profile;
   if (!profile) return null;
-  const from = addDays(date, -profile.historyDays);
-  const checkIns = store.checkIns(from, date);
-  const flags = medicalFlags(profile);
-  const training = trainingForDay(
-    profile,
-    date,
-    chooseSplit(profile, flags),
-    checkIns,
-    store.plans(from, addDays(date, -1)),
-  );
+  const { training, targets } = dayTargets(store, profile, date);
   return {
     date,
     readiness: training.readiness,
     sessionType: training.sessionType,
     recovery: training.recovery ?? null,
     rotationNote: training.rotationNote,
-    targets: targetsForTraining(profile, date, checkIns, training, flags.includes("pregnancy")),
+    targets,
   };
 }
 
@@ -807,8 +780,7 @@ export function createServer(deps: ServerDeps): http.Server {
         }
         case "GET /api/day": {
           const { store } = requireUserContext(req);
-          const date = url.searchParams.get("date") ?? "";
-          if (!DATE.test(date)) throw new HttpError(400, "date must be YYYY-MM-DD");
+          const date = requestDate(url.searchParams.get("date"));
           const profile = store.profile;
           if (!profile) throw new HttpError(409, "Fill in your profile first");
           const today = isoDate((deps.now ?? (() => new Date()))());
@@ -856,8 +828,7 @@ export function createServer(deps: ServerDeps): http.Server {
         case "POST /api/plan": {
           const { store, planner } = requireUserContext(req);
           const body = (await readJson(req)) as { date?: unknown };
-          const date = typeof body?.date === "string" ? body.date : "";
-          if (!DATE.test(date)) throw new HttpError(400, "date must be YYYY-MM-DD");
+          const date = requestDate(body?.date);
           if (!store.profile) throw new HttpError(409, "Fill in your profile first");
           const plan = await planner.plan(date, (m) => log(m));
           return sendJson(res, 200, plan, cors);
@@ -869,16 +840,15 @@ export function createServer(deps: ServerDeps): http.Server {
         }
         case "GET /api/readiness": {
           const { store } = requireUserContext(req);
-          const date = url.searchParams.get("date") ?? isoDate((deps.now ?? (() => new Date()))());
-          if (!DATE.test(date)) throw new HttpError(400, "date must be YYYY-MM-DD");
+          const today = isoDate((deps.now ?? (() => new Date()))());
+          const date = requestDate(url.searchParams.get("date") ?? today);
           const report = readinessState(store, date);
           if (!report) throw new HttpError(409, "Fill in your profile first");
           return sendJson(res, 200, report, cors);
         }
         case "GET /api/shopping-list": {
           const { store } = requireUserContext(req);
-          const startDate = url.searchParams.get("startDate") ?? "";
-          if (!DATE.test(startDate)) throw new HttpError(400, "startDate must be YYYY-MM-DD");
+          const startDate = requestDate(url.searchParams.get("startDate"), "startDate");
           return sendJson(res, 200, store.shoppingList(startDate), cors);
         }
         case "GET /api/shopping-list/current": {
@@ -897,11 +867,10 @@ export function createServer(deps: ServerDeps): http.Server {
           if (!profile) throw new HttpError(409, "Fill in your profile first");
           const body = (await readJson(req)) as { startDate?: unknown; days?: unknown };
           const now = (deps.now ?? (() => new Date()))();
-          const startDate =
-            body?.startDate === undefined ? targetDate(profile, now) : body.startDate;
-          if (typeof startDate !== "string" || !DATE.test(startDate)) {
-            throw new HttpError(400, "startDate must be YYYY-MM-DD");
-          }
+          const startDate = requestDate(
+            body?.startDate === undefined ? targetDate(profile, now) : body.startDate,
+            "startDate",
+          );
           const days = body?.days === undefined ? DEFAULT_SHOPPING_DAYS : body.days;
           if (
             typeof days !== "number" ||
@@ -930,13 +899,11 @@ export function createServer(deps: ServerDeps): http.Server {
             key?: unknown;
             checked?: unknown;
           };
-          if (typeof body?.startDate !== "string" || !DATE.test(body.startDate)) {
-            throw new HttpError(400, "startDate must be YYYY-MM-DD");
-          }
+          const startDate = requestDate(body?.startDate, "startDate");
           if (typeof body.key !== "string" || typeof body.checked !== "boolean") {
             throw new HttpError(400, "key must be text and checked true or false");
           }
-          const list = store.setShoppingItemChecked(body.startDate, body.key, body.checked);
+          const list = store.setShoppingItemChecked(startDate, body.key, body.checked);
           if (!list) throw new HttpError(404, "No such shopping list item");
           return sendJson(res, 200, list, cors);
         }
@@ -972,10 +939,7 @@ export function createServer(deps: ServerDeps): http.Server {
           const now = (deps.now ?? (() => new Date()))();
           if (!store.activeTrip(isoDate(now))) throw new HttpError(409, "No trip is active");
           const body = (await readJson(req)) as { date?: unknown };
-          const date = body?.date === undefined ? targetDate(profile, now) : body.date;
-          if (typeof date !== "string" || !DATE.test(date)) {
-            throw new HttpError(400, "date must be YYYY-MM-DD");
-          }
+          const date = requestDate(body?.date === undefined ? targetDate(profile, now) : body.date);
           const plan = await planner.plan(date, (m) => log(m));
           return sendJson(res, 200, plan, cors);
         }
@@ -1026,9 +990,8 @@ export function createServer(deps: ServerDeps): http.Server {
         case "PUT /api/meal-log": {
           // Changes the numbers of a meal already logged. No model is asked.
           const { user, store, planner } = requireUserContext(req);
-          const date = url.searchParams.get("date") ?? "";
+          const date = requestDate(url.searchParams.get("date"));
           const id = url.searchParams.get("id") ?? "";
-          if (!DATE.test(date)) throw new HttpError(400, "date must be YYYY-MM-DD");
           const saved = store.mealLogs(date).find((meal) => meal.id === id);
           if (!saved) throw new HttpError(404, "No such logged meal");
           const logged = parseMealEdit(await readJson(req), saved);
@@ -1043,9 +1006,8 @@ export function createServer(deps: ServerDeps): http.Server {
         }
         case "DELETE /api/meal-log": {
           const { user, store, planner } = requireUserContext(req);
-          const date = url.searchParams.get("date") ?? "";
+          const date = requestDate(url.searchParams.get("date"));
           const id = url.searchParams.get("id") ?? "";
-          if (!DATE.test(date)) throw new HttpError(400, "date must be YYYY-MM-DD");
           if (!store.deleteMealLog(date, id)) throw new HttpError(404, "No such logged meal");
           const state = dashboardState({ store, planner, now: deps.now });
           return sendJson(res, 200, user ? { ...state, authenticated: true, user } : state, cors);
@@ -1115,8 +1077,7 @@ export function createServer(deps: ServerDeps): http.Server {
         case "DELETE /api/meals/swap": {
           // Puts the coach's meal back, or removes an extra meal the person added.
           const { user, store, planner } = requireUserContext(req);
-          const date = url.searchParams.get("date") ?? "";
-          if (!DATE.test(date)) throw new HttpError(400, "date must be YYYY-MM-DD");
+          const date = requestDate(url.searchParams.get("date"));
           const problems: string[] = [];
           const ref = parseMealRef(
             {

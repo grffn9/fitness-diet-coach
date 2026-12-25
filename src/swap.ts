@@ -16,7 +16,7 @@ import {
 import { dayIntake } from "./intake.ts";
 import { breaksDietRule, checkMeals, mealGuidance, mealLimits, minutesOfDay } from "./nutrition.ts";
 import { dayProfile, type Planner } from "./planner.ts";
-import { Reader, ValidationError } from "./profile.ts";
+import { calendarDateProblem, isCalendarDate, Reader, ValidationError } from "./profile.ts";
 import { limitsOf } from "./rebalance.ts";
 import type { Store } from "./store.ts";
 import { isoDate } from "./training.ts";
@@ -35,7 +35,6 @@ import type {
 export const MAX_INGREDIENTS_CHARS = 2000;
 export const MAX_INGREDIENTS = 40;
 const MAX_INGREDIENT_CHARS = 100;
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** The slot an extra meal of the person's own gets: it isn't one of the coach's meals. */
 export const EXTRA_SLOT = "Extra";
 /** Prep time a pantry meal may always take, even when the day's cooking time is used up. */
@@ -72,7 +71,7 @@ export function parseMealRef(raw: unknown, problems: string[]): MealRef | null {
 
 function parseDate(raw: unknown, problems: string[]): string {
   const date = typeof raw === "string" ? raw.trim() : "";
-  if (!DATE_RE.test(date)) problems.push("date must be YYYY-MM-DD");
+  if (!isCalendarDate(date)) problems.push(calendarDateProblem("date"));
   return date;
 }
 

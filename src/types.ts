@@ -465,12 +465,17 @@ export interface MealRebalance {
   model: string;
   /** The logged meals it was made for, so it isn't offered again until another is logged. */
   forLogs: string[];
+  /** Those meals' numbers then, so correcting one offers it again. Missing on older plans. */
+  forNumbers?: CountedMeal[];
   /** Titles of the planned meals it replaced. */
   replaced: string[];
   /** Why the meals were aimed where they were, such as being held at the minimums. */
   note: string;
   rationale: string;
 }
+
+/** The numbers of a logged meal that decide what's left of the day, by the meal's id. */
+export type CountedMeal = Pick<LoggedMeal, "id" | "alcoholDrinks"> & Macros;
 
 /** Calories and macros, without the day's reasons. */
 export type Macros = Pick<Targets, "calories" | "proteinG" | "carbsG" | "fatG">;

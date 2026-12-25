@@ -14,18 +14,12 @@ import {
   progressOf,
 } from "./agents.ts";
 import { ImageBackendUnavailableError, isInvalidImageError, isTextOnlyRejection } from "./app.ts";
-import {
-  brokenRules,
-  dailyTargets,
-  dietRules,
-  drinkingAllowance,
-  mentionsAlcohol,
-} from "./nutrition.ts";
+import { brokenRules, dietRules, drinkingAllowance, mentionsAlcohol } from "./nutrition.ts";
 import { dayIntake } from "./intake.ts";
-import { drinksBetween, trainingForDay } from "./planner.ts";
-import { Reader, ValidationError } from "./profile.ts";
+import { dayTargets, drinksBetween } from "./planner.ts";
+import { calendarDateProblem, isCalendarDate, Reader, ValidationError } from "./profile.ts";
 import type { Store } from "./store.ts";
-import { addDays, chooseSplit, isoDate, medicalFlags } from "./training.ts";
+import { addDays, isoDate, medicalFlags } from "./training.ts";
 import { dietTravelPrompt, planTravel } from "./travel.ts";
 import type {
   DiningRecommendation,
@@ -39,7 +33,6 @@ import type {
 export const MAX_MENU_TEXT_CHARS = 20_000;
 export const MAX_MENU_IMAGE_BYTES = 4 * 1024 * 1024;
 export const ALLOWED_IMAGE_MIMES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 /** Raised when a model backend rejects the uploaded menu photo itself as corrupt or invalid. */
@@ -173,7 +166,7 @@ export function parseDiningRequest(input: unknown, today: string): DiningRequest
   const r = new Reader(raw);
   const venue = r.text("venue", 120) || r.text("restaurant", 120);
   const date = r.text("date", 20) || today;
-  if (!DATE_RE.test(date)) r.problems.push("date must be YYYY-MM-DD");
+  if (!isCalendarDate(date)) r.problems.push(calendarDateProblem("date"));
   const menuText = r.text("menuText", MAX_MENU_TEXT_CHARS);
   const menuImage = parseImage(raw.menuImage, "Menu image", "menu-photo", r.problems);
   if (!menuText && !menuImage && !r.problems.length) {
@@ -261,24 +254,9 @@ export function computeDiningContext(
   store: Store,
   req: Pick<DiningRequest, "date" | "eaten" | "remainingMacros" | "consumedSlots">,
 ): DiningContext {
-  const from = addDays(req.date, -profile.historyDays);
-  const checkIns = store.checkIns(from, req.date);
-  const flags = medicalFlags(profile);
-  const pregnancy = flags.includes("pregnancy");
+  const pregnancy = medicalFlags(profile).includes("pregnancy");
   const plan = store.plan(req.date);
-  const baseTargets =
-    plan?.meals.targets ??
-    dailyTargets(profile, checkIns, {
-      date: req.date,
-      trainingDay: trainingForDay(
-        profile,
-        req.date,
-        chooseSplit(profile, flags),
-        checkIns,
-        store.plans(from, addDays(req.date, -1)),
-      ).trainingDay,
-      pregnancy,
-    });
+  const baseTargets = plan?.meals.targets ?? dayTargets(store, profile, req.date).targets;
 
   const targets: MacroRemaining = {
     calories: baseTargets.calories,

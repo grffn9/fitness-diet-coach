@@ -259,10 +259,32 @@ async function api(method, url, body, { quiet = false } = {}) {
 /** The saved profile's units, which the dashboard shows. The profile form goes by its own. */
 const savedUnits = () => state?.profile?.units ?? "metric";
 const imperial = () => savedUnits() === "imperial";
-const weightIn = (units, kg) => (units === "imperial" ? kg / KG_PER_LB : kg);
-const kgFrom = (units, weight) => (units === "imperial" ? weight * KG_PER_LB : weight);
-const showWeight = (kg) => weightIn(savedUnits(), kg);
+const showWeight = (kg) => (imperial() ? kg / KG_PER_LB : kg);
 const round1 = (n) => Math.round(n * 10) / 10;
+
+/** The kg or cm behind each weight or height box the page filled in, and what the box showed. */
+const filledMeasures = new Map();
+
+/** Shows a kg or cm value in a box in these units. `perUnit` is KG_PER_LB or CM_PER_IN. */
+function fillMeasure(input, units, metric, perUnit) {
+  const shown = metric ? round1(units === "imperial" ? metric / perUnit : metric) : "";
+  input.value = shown;
+  filledMeasures.set(input, { units, shown, metric });
+}
+
+/**
+ * Reads a weight or height box as kg or cm, or "" when it's empty. A box still showing what it was
+ * filled with gives back that exact value, so saving or changing units never shifts it.
+ */
+function readMeasure(input, units, perUnit) {
+  if (input.value === "") return "";
+  const typed = Number(input.value);
+  const filled = filledMeasures.get(input);
+  if (filled?.units === units && filled.shown === typed) return filled.metric;
+  // 0.1 lb is only 0.045 kg, so pounds need a second decimal to read back as they were typed.
+  return units === "imperial" ? Math.round(typed * perUnit * 100) / 100 : round1(typed);
+}
+
 const label = (id) => id.replace(/_/g, " ");
 /** A split's name in words, with its letter as a capital: "full_body_a" is "full body A". */
 const sessionLabel = (id) => label(id).replace(/ [a-z]$/, (letter) => letter.toUpperCase());
@@ -289,9 +311,7 @@ function syncCheckInUnits() {
   const units = savedUnits();
   const box = $("#checkin-form").weight;
   if (checkInForm.units !== units && box.value !== "") {
-    // Rounded to what would have been saved first, so converting never changes it.
-    const kg = round1(kgFrom(checkInForm.units, Number(box.value)));
-    box.value = round1(weightIn(units, kg));
+    fillMeasure(box, units, readMeasure(box, checkInForm.units, KG_PER_LB), KG_PER_LB);
   }
   checkInForm.units = units;
   setUnitLabel("checkin-weight", units === "imperial" ? "Weight (lb)" : "Weight (kg)");
@@ -365,6 +385,7 @@ function resetUserState() {
   building = false;
   buildFailure = null;
   $("#profile-form").reset();
+  filledMeasures.clear();
   profilePage = 0;
   profileReached = 0;
   for (const button of [$("#profile-next"), $("#profile-done")]) {
@@ -811,12 +832,9 @@ function fillProfile(p) {
     if (!auto && p[key] !== undefined && p[key] !== null) f[key].value = p[key];
   }
   syncCoachChoices();
-  const imp = p.units === "imperial";
-  f.height.value = round1(imp ? p.heightCm / CM_PER_IN : p.heightCm);
-  f.weight.value = round1(imp ? p.weightKg / KG_PER_LB : p.weightKg);
-  f.targetWeight.value = p.targetWeightKg
-    ? round1(imp ? p.targetWeightKg / KG_PER_LB : p.targetWeightKg)
-    : "";
+  fillMeasure(f.height, p.units, p.heightCm, CM_PER_IN);
+  fillMeasure(f.weight, p.units, p.weightKg, KG_PER_LB);
+  fillMeasure(f.targetWeight, p.units, p.targetWeightKg, KG_PER_LB);
   f.foodBudgetAmount.value = p.foodBudgetAmount ?? "";
   f.drinksPerWeek.value = p.drinksPerWeek ?? "";
   f.doctorCleared.checked = p.doctorCleared;
@@ -826,23 +844,19 @@ function fillProfile(p) {
 
 function readProfile() {
   const f = $("#profile-form");
-  const imp = f.units.value === "imperial";
   const n = (v) => (v === "" ? "" : Number(v));
   const coach = (key) => (f[`${key}Auto`].checked ? "auto" : n(f[key].value));
   const checked = (name) =>
     [...f.querySelectorAll(`input[name="${name}"]:checked`)].map((i) => i.value);
-  const height = n(f.height.value);
-  const weight = n(f.weight.value);
-  const target = n(f.targetWeight.value);
   return {
     name: f.name.value,
     units: f.units.value,
     age: n(f.age.value),
     sex: f.sex.value,
-    heightCm: height === "" ? "" : round1(imp ? height * CM_PER_IN : height),
-    weightKg: weight === "" ? "" : round1(imp ? weight * KG_PER_LB : weight),
+    heightCm: readMeasure(f.height, f.units.value, CM_PER_IN),
+    weightKg: readMeasure(f.weight, f.units.value, KG_PER_LB),
     goal: f.goal.value,
-    targetWeightKg: target === "" ? "" : round1(imp ? target * KG_PER_LB : target),
+    targetWeightKg: readMeasure(f.targetWeight, f.units.value, KG_PER_LB),
     goalNotes: f.goalNotes.value,
     experience: f.experience.value,
     trainingDaysMode: f.trainingDaysMode.value,
@@ -2563,6 +2577,7 @@ async function saveMealEdit() {
     delete next.logged;
     state = next;
     if (mealLog === sent) mealLog = null;
+    rebalance = null;
     afterMealLogChange();
   } catch (error) {
     if (epoch !== sessionEpoch || mealLog !== sent) return;
@@ -3745,7 +3760,7 @@ function renderCheckIn() {
     f[key].value = existing[key] ?? "";
   }
   savedAnswers = new Set(Object.keys(existing));
-  f.weight.value = existing.weightKg ? round1(showWeight(existing.weightKg)) : "";
+  fillMeasure(f.weight, checkInForm.units, existing.weightKg, KG_PER_LB);
   $("#main-workout-title").textContent = state.plans?.[state.today]?.workout.title || "Workout";
   renderExtraSessionCheckIns(existing);
   fillFinishedSessions();
@@ -3942,8 +3957,7 @@ async function saveCheckIn(event) {
     })),
   };
   const answers = {
-    weightKg:
-      f.weight.value === "" ? null : round1(kgFrom(checkInForm.units, Number(f.weight.value))),
+    weightKg: f.weight.value === "" ? null : readMeasure(f.weight, checkInForm.units, KG_PER_LB),
   };
   for (const key of ["workout", "mealAdherence", "pain", "workoutNotes", "mealNotes"]) {
     answers[key] = f[key].value.trim() || null;
@@ -5314,10 +5328,11 @@ async function start() {
   }
   $("#profile-form").units.addEventListener("change", () => {
     const f = $("#profile-form");
-    const toImp = f.units.value === "imperial";
-    const conv = (input, factor) => {
+    const units = f.units.value;
+    const before = units === "imperial" ? "metric" : "imperial";
+    const conv = (input, perUnit) => {
       if (input.value !== "")
-        input.value = round1(toImp ? input.value / factor : input.value * factor);
+        fillMeasure(input, units, readMeasure(input, before, perUnit), perUnit);
     };
     conv(f.height, CM_PER_IN);
     conv(f.weight, KG_PER_LB);
