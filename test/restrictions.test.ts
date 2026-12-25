@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { checkWorkout } from "../src/agents.ts";
 import { checkWorkoutSafety, restrictionStem } from "../src/training.ts";
 import type { Profile, WorkoutPlan } from "../src/types.ts";
 import { profile, WORKOUT } from "./helpers.ts";
@@ -211,6 +212,134 @@ test("a list after a phrase that forbids nothing isn't restricted", () => {
   assertFlags("No more than 3 sets of squats or lunges", [], names);
 });
 
+/** What the plan's cautions say about restrictions a name can't show were kept. */
+function cautioned(injuries: string, names: string[]): string[] {
+  const exercises = names.map((name) => ({ name, sets: 1, reps: "10", intensity: "RPE 5" }));
+  const { value, problems, unsafe } = checkWorkout(
+    { ...WORKOUT, warmup: [], cooldown: [], cautions: [], exercises },
+    { trainingDay: true, profile: profile({ injuries }) },
+  );
+  assert.deepEqual(problems, [], injuries);
+  assert.equal(unsafe, false, injuries);
+  return value?.cautions ?? [];
+}
+
+test("a condition, depth or surface a name can't show adds a caution instead of a problem", () => {
+  for (const [note, name] of [
+    ["No running if it hurts", "Easy run"],
+    ["No running when the knee is swollen", "Easy run"],
+    ["Cannot run without pain", "Easy run"],
+    ["No running on hard surfaces", "Easy run"],
+    ["No running on concrete for 6 weeks", "Easy run"],
+    ["No squats below parallel", "Goblet squat"],
+    ["No squats past 90 degrees", "Goblet squat"],
+    ["Avoid if painful:\n- squats", "Goblet squat"],
+    ["Restrictions:\n- Squats no deeper than parallel", "Goblet squat"],
+  ] as const) {
+    const cautions = cautioned(note, [name, "Glute bridge"]);
+    assert.equal(cautions.length, 1, note);
+    assert.match(cautions[0] ?? "", new RegExp(`"${name}"`), note);
+    assert.doesNotMatch(cautions[0] ?? "", /Glute bridge/, note);
+  }
+  assert.deepEqual(cautioned("No pressing on the wrist", ["Bench press", "Leg press"]), []);
+  assert.deepEqual(cautioned("No pain when squatting", ["Goblet squat"]), []);
+});
+
+test("one caution covers every exercise a qualified restriction may apply to", () => {
+  const cautions = cautioned("No squats below parallel", ["Goblet squat", "Split squat"]);
+  assert.equal(cautions.length, 1);
+  assert.match(cautions[0] ?? "", /"Goblet squat", "Split squat"/);
+});
+
+test("a qualifier never softens a movement that is restricted without it", () => {
+  assertFlags("No squats. No squats below parallel", ["Goblet squat"]);
+  assertFlags("No running, or squats below parallel", ["Easy run"], ["Goblet squat"]);
+  assertFlags("No squats below parallel or lunges", ["Walking lunges"], ["Goblet squat"]);
+  assertFlags("No overhead pressing above 90 degrees", ["Overhead press"]);
+  assertFlags("No running unless cleared", ["Easy run"]);
+});
+
+test('"cannot", "can\'t" and "e.g." are read', () => {
+  assertFlags("Cannot run", ["Easy run"], ["Stationary cycle"]);
+  assertFlags("Can\u2019t squat or lunge", ["Goblet squat", "Walking lunges"]);
+  assertFlags("I can't do push-ups, cannot run", ["Push-up", "Easy run"], ["Leg press"]);
+  assertFlags("I cannot walk far so avoid running", ["Easy run"]);
+  assertFlags("Avoid e.g. running", ["Easy run"]);
+  assertFlags("Avoid impact, e.g. skip running", ["Easy run"]);
+  assertFlags("Avoid: e.g., running or jumping", ["Easy run", "Box jumps"]);
+  assertFlags("Avoid impact (e.g. running, jumping)", ["Easy run", "Box jumps"]);
+  assertFlags("Avoid plyometrics (e.g. jumping)", ["Plyometric push-up", "Box jumps"]);
+  assertFlags("Avoid squats e.g. on a barbell", ["Goblet squat"]);
+});
+
+test("a list under a restriction heading is checked item by item", () => {
+  const broken = ["Easy run", "Box jumps"];
+  const fine = ["Stationary cycle", "Goblet squat"];
+  for (const heading of [
+    "Avoid:",
+    "Avoid",
+    "**Avoid:**",
+    "Do not do the following:",
+    "Knee surgery in May. Avoid these for 6 weeks:",
+    "After surgery, avoid:",
+    "Movements to avoid:",
+    "Avoid high-impact exercises, such as:",
+    "Cannot do:",
+    "Restrictions:",
+    "Contraindicated movements:",
+    "Not allowed:",
+  ]) {
+    for (const [a, b] of [
+      ["- ", "- "],
+      ["* ", "* "],
+      ["\u2022 ", "\u2022 "],
+      ["1. ", "2) "],
+      ["  - ", "- "],
+    ]) {
+      assertFlags(`${heading}\n${a}Running\n${b}jumping.`, broken, fine);
+    }
+  }
+  assertFlags("Avoid:\r\n\r\n- Running, jumping\r\n\r\n- Squats", [...broken, "Goblet squat"]);
+  assertFlags("- Avoid:\n  - running\n  - jumping\n- Stationary cycling daily", broken, fine);
+  assertFlags("Restrictions:\n- Knee: avoid running\n- Shoulder: jumping", broken, fine);
+  assertFlags("Avoid:\n- running, no jumping", broken, fine);
+  assertFlags("Do not:\n- start running\n- do jumps", broken, fine);
+});
+
+test("a list restricts nothing past its end or under a heading that forbids nothing", () => {
+  const names = ["Easy run", "Goblet squat"];
+  assertFlags("Avoid:\n- running\nHome program:\n- squats", ["Easy run"], ["Goblet squat"]);
+  assertFlags("Avoid:\n- running\n- squats are fine", ["Easy run"], ["Goblet squat"]);
+  assertFlags("Avoid:\n- running\n- Allowed:\n  - squats", ["Easy run"], ["Goblet squat"]);
+  assertFlags("Restrictions:\n- running\n- use a neutral grip", ["Easy run"], ["Neutral grip row"]);
+  for (const heading of [
+    "Don't skip:",
+    "No need to avoid:",
+    "No pain with:",
+    "No restrictions on:",
+    "Restricted to:",
+    "Restrictions lifted:",
+    "No jumping, do:",
+    "Avoid these within 2 hours of OT:",
+    "Home program:",
+  ]) {
+    assertFlags(`${heading}\n- running\n- squats`, [], names);
+  }
+  assertFlags("- Avoid heavy lifts\n- Easy running daily", [], names);
+  // A list in one note doesn't go on into the next field.
+  const therapy = {
+    kind: "pt",
+    active: true,
+    condition: "",
+    recommendedExercises: "",
+    clinicianRestrictions: "Avoid:\n- jumping",
+  };
+  assert.deepEqual(
+    flaggedBy(profile({ therapies: [therapy], injuries: "- squats hurt" }), names),
+    [],
+  );
+});
+
 test("a long note is read quickly, whatever it repeats", () => {
   for (const words of [
     "until ",
@@ -220,6 +349,10 @@ test("a long note is read quickly, whatever it repeats", () => {
     "after my ",
     "a ",
     " ",
+    "avoid:\n- ",
+    "avoid these ",
+    "on the ",
+    "e.g. ",
   ]) {
     const start = performance.now();
     flagged(`No ${words.repeat(3900 / words.length)}x`, ["Easy run"]);
