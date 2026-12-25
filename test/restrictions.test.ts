@@ -152,6 +152,73 @@ test("a time limit or a reason doesn't lift a restriction", () => {
   assertFlags("No running for 6 weeks or jumping for 12 weeks", ["Easy run", "Box jumps"]);
 });
 
+test("a reason in brackets doesn't hide a one-word restriction", () => {
+  const jumps = ["Box jumps", "Jump squats"];
+  const fine = ["Knee extension", "Easy run"];
+  for (const reason of [
+    "(my knee is sore)",
+    "(sore knee)",
+    "(knee pain)",
+    "(it hurts my knee, back and shoulders)",
+    "(hurts when I land)",
+    "(sore all the time)",
+    "(my knee is sore. It swells)",
+    "(my knee has no cartilage)",
+    "(ACL surgery in May)",
+    "(Dr. Lee's orders)",
+    "(my knee is sore",
+    "[my knee is sore]",
+  ]) {
+    assertFlags(`No jumping ${reason}`, jumps, fine);
+    assertFlags(`- No jumping ${reason}`, jumps, fine);
+    assertFlags(`Avoid:\n- jumping ${reason}\n- lunges`, [...jumps, "Walking lunges"], fine);
+    assertFlags(`Avoid:\njumping ${reason}\nlunges`, [...jumps, "Walking lunges"], fine);
+  }
+  assertFlags("No jumping (bad knee), running (shin splints)", ["Box jumps", "Easy run"]);
+  assertFlags("No jumping (bad knee) or running", ["Box jumps", "Easy run"], ["Leg press"]);
+  assertFlags("No jumping (bad knee, or running)", ["Box jumps", "Easy run"]);
+  assertFlags("No jumping (including box jumps)", jumps, fine);
+  assertFlags("No squats (sore knee) within 2 hours of OT", [], ["Goblet squat"]);
+});
+
+test("a reason without brackets doesn't hide a one-word restriction", () => {
+  for (const reason of [
+    " because my knee is sore",
+    " - sore knee",
+    " \u2013 my knee is sore",
+    ", my knee is sore",
+    ": sore knee",
+    " as my knee is sore",
+    " given my bad knee",
+    " with a sore knee",
+    " with my bad knee and hip",
+  ]) {
+    assertFlags(`No jumping${reason}`, ["Box jumps"], ["Knee extension", "Hip thrust"]);
+  }
+  assertFlags("No squats with bad form", [], ["Goblet squat"]);
+});
+
+test("brackets that narrow a restriction don't widen it to the whole movement", () => {
+  assertFlags("No pressing (overhead)", ["Overhead press"], ["Bench press", "Leg press"]);
+  assertFlags("No squats (barbell)", ["Barbell squat"], ["Goblet squat"]);
+  assertFlags("Avoid impact (running, jumping)", ["Easy run", "Box jumps"], ["Goblet squat"]);
+  assert.deepEqual(cautioned("No pressing (overhead)", ["Bench press"]), []);
+  assertFlags("Limit running (3 miles per week)", [], ["Easy run"]);
+  assertFlags("Avoid:\n[x] running\n[ ] squats are fine", ["Easy run"], ["Goblet squat"]);
+  assertFlags("No squats (within 2 hours of OT)", [], ["Goblet squat"]);
+});
+
+test("brackets that may be a reason or a variety add a caution", () => {
+  for (const note of [
+    "No jumping (knee)",
+    "No jumping (trampoline)",
+    "No jumping (if it hurts)",
+    "No jumping (only when my knee is sore)",
+  ]) {
+    assert.equal(cautioned(note, ["Box jumps", "Leg press"]).length, 1, note);
+  }
+});
+
 test("curly apostrophes and never are read as restrictions", () => {
   assertFlags("Don\u2019t squat", ["Goblet squat"]);
   assertFlags("Dont squat", ["Goblet squat"]);
@@ -430,6 +497,11 @@ test("a long note is read quickly, whatever it repeats", () => {
     "avoid these ",
     "on the ",
     "e.g. ",
+    "(",
+    "(my knee ",
+    "with a bad ",
+    "as my ",
+    ": ",
   ]) {
     const start = performance.now();
     flagged(`No ${words.repeat(3900 / words.length)}x`, ["Easy run"]);

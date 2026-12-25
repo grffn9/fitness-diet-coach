@@ -888,6 +888,39 @@ const PERMITTED = /\b(?:instead|ok(?:ay)?|allowed|(?:is|are) (?:fine|safe|good|e
 const INSTRUCTION =
   /^\s*(?:(?:then|so|please|also)\s+)*(?:keep|focus|only|just|try|start|continue|prefer|stick|substitute|swap|replace|switch|choose)\b/i;
 
+// Why a movement is off limits: a complaint, a diagnosis, surgery or who said so.
+const REASON = new RegExp(
+  [
+    "^[\\s(]*my\\b",
+    "\\bpain(?:ful|s)?\\b(?![- ]free)",
+    "\\b(?:sore|soreness|hurt(?:s|ing)?|ach(?:es?|ing|y)|bad|weak(?:ness)?|stiff(?:ness)?|tight(?:ness)?|tender|sensitive|swell(?:s|ing)?|swollen|unstable|instability|inflam\\w*|irritat\\w*|aggravat\\w*|flar(?:es?|ing)|wors\\w*|dizz\\w*|pregnan\\w*|risk\\w*)\\b",
+    "\\b(?:injur\\w*|surger\\w*|operation|post-?op\\w*|recover\\w*|healing|replace(?:d|ment)|repair\\w*|damaged?|strain\\w*|sprain\\w*|tear|torn|tore|fractur\\w*|broken?|slipped|bulging|dis[ck]s?|herni\\w*|arthr\\w*|osteo\\w*|tend[io]n\\w*|\\w+itis|sciatica|syndrome|splints?|acl|mcl|pcl|menisc\\w*|concussion|condition|problems?|issues?)\\b",
+    "\\b(?:doctors?|dr|surgeons?|physio\\w*|therapists?|orders|advice|advised|says|said|told|per (?:my )?(?:pt|ot))\\b",
+    "\\b(?:causes?|makes?|can't|cannot|too (?:much|hard)|not (?:ready|safe|cleared))\\b",
+  ].join("|"),
+  "i",
+);
+// "(including box jumps)" adds to a restriction, so what comes before it is restricted whole.
+const ADDITION = /^[\s,(]*(?:including|especially|particularly|such as|like)\b/i;
+// A bracketed aside, which a full stop or a "no" inside it may have cut short.
+const ASIDE = /\([^()]*(?:\)|$)/g;
+// A reason that follows without brackets: ": sore knee", "as my knee is sore", "with a bad knee".
+const TRAILING_REASON =
+  /(?::\s|\b(?:(?<!such )as (?:my|the|it|i|i'm|he|she|they)|given|owing to|with (?:[^\s,()]+ ){1,3}(?:knees?|shoulders?|hips?|ankles?|wrists?|elbows?|neck|spine|hands?|foot|feet|chest|back|legs?|arms?))\b)[^,()]*/gi;
+
+/** Whether an aside says why, before it turns to a condition, a time or an amount. */
+function isReason(aside: string): boolean {
+  const ends = [QUALIFIER, TIMING_RESTRICTION, EXCESS].map((end) => aside.search(end));
+  return REASON.test(aside.slice(0, Math.min(aside.length, ...ends.filter((at) => at >= 0))));
+}
+
+/** The text without its reasons, whose words would otherwise count as part of the movement. */
+function withoutReasons(text: string): string {
+  return text
+    .replace(ASIDE, (aside) => (isReason(aside) || ADDITION.test(aside) ? " " : aside))
+    .replace(TRAILING_REASON, (reason) => (isReason(reason) ? " " : reason));
+}
+
 interface Restriction {
   /** What the note says after "no", "avoid" and the like, for the problem message. */
   text: string;
@@ -1107,6 +1140,8 @@ function parseRestrictions(notes: string): Restriction[] {
     .replace(/[\u2018\u2019\u02bc`]/g, "'")
     .replace(/\r\n?/g, "\n")
     .replace(/\*\*|__/g, "")
+    // Square brackets are read as round ones, but not a checkbox ("[ ]" or "[x]").
+    .replace(/\[([^[\]\n]{2,})\]/g, "($1)")
     // The full stops in "e.g." don't end a sentence. What follows is a list of its own, unless it
     // comes straight after "avoid" and the like.
     .replace(/\b(?:e\.[ \t]?g|i\.[ \t]?e)\b\.?,?/gi, (_, at: number, all: string) =>
@@ -1123,11 +1158,26 @@ function parseRestrictions(notes: string): Restriction[] {
         .slice(cue.index + cue[0].length, cues[i + 1]?.index)
         .replace(/(?:[\s,(/&\u2013\u2014-]|\b(?:and|or|but|then|please)\s*$)+$/i, "")
         .trim();
-      const movements = restrictedMovements(text);
+      // The reason is read too, because it may name a movement: "(bad knee, or running)".
+      const bare = withoutReasons(text);
+      const movements = [text, ...(bare === text ? [] : [bare])].flatMap(restrictedMovements);
       if (movements.length) restrictions.push({ text, movements });
     });
   }
   return restrictions;
+}
+
+/**
+ * Where brackets start that may give a reason or a variety ("jumping (knee)"), or the end of the
+ * text. "Pressing (overhead)" clearly names a variety, which an exercise's name does show.
+ */
+function unclearAsideStart(item: string): number {
+  const at = item.indexOf("(");
+  const named = (part: string) => keywords(part).filter((w) => !FILLER.has(w));
+  if (at < 0 || !named(item.slice(0, at)).length) return item.length;
+  const words = named(item.slice(at));
+  const isVariety = words.every((w) => MODIFIERS.has(w)) && words.some((w) => !BODY_PARTS.has(w));
+  return !words.length || isVariety ? item.length : at;
 }
 
 function restrictedMovements(text: string): RestrictedMovement[] {
@@ -1175,7 +1225,7 @@ function restrictedMovements(text: string): RestrictedMovement[] {
     if (words.every((w) => BODY_PARTS.has(w)) && BODY_PARTS.has(previous.at(-1) ?? "")) {
       words = [...previous.filter((w) => !BODY_PARTS.has(w)), ...words];
     }
-    const at = isBan ? qualifierStart(item) : item.length;
+    const at = isBan ? Math.min(qualifierStart(item), unclearAsideStart(item)) : item.length;
     const own = keywords(item.slice(0, at)).filter((w) => !FILLER.has(w));
     const named = at < item.length && !own.every((w) => GENERIC.has(w) || BODY_PARTS.has(w));
     movements.push({
