@@ -97,9 +97,12 @@ export class AiError extends BackendError {
     return new AiError({ kind, why: kind, ...model, retryAfterMs });
   }
 
-  /** The HTTP status to answer with: a request the model can't take is the sender's to change. */
+  /**
+   * The HTTP status to answer with: a request the model can't take is the sender's to change. Being
+   * out of credit isn't about the request, though Anthropic reports it as a bad one.
+   */
   get status(): number {
-    return this.kind === "bad_request" ? 400 : 500;
+    return this.kind === "bad_request" && this.why !== "no_credit" ? 400 : 500;
   }
 
   /** Whether the person can put it right in their AI profile. */
