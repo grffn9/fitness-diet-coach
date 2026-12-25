@@ -27,15 +27,15 @@ import {
   parseMealEdit,
   parseMealEstimateRequest,
 } from "./meal-log.ts";
-import { dailyTargets, weightTrend } from "./nutrition.ts";
+import { weightTrend } from "./nutrition.ts";
 import { currentStays, parseStay, parseTrainingChoice, placeIdOn, placeList } from "./places.ts";
 import {
+  dayTargets,
   nextScheduledPlan,
   planDue,
   Planner,
   SettingsChangedError,
   targetDate,
-  trainingForDay,
   withCurrentWarnings,
 } from "./planner.ts";
 import {
@@ -66,15 +66,8 @@ import {
 } from "./swap.ts";
 import { DataFileError, type Store } from "./store.ts";
 import { EQUIPMENT_LABELS, FOOD_SOURCE_INFO, MAX_TRIP_DAYS, parseTrip } from "./travel.ts";
-import { EQUIPMENT, FOOD_SOURCES, type CheckIn, type Profile, type PublicUser } from "./types.ts";
-import {
-  addDays,
-  chooseSplit,
-  extraSessionKeys,
-  isoDate,
-  medicalFlags,
-  needsClearance,
-} from "./training.ts";
+import { EQUIPMENT, FOOD_SOURCES, type Profile, type PublicUser } from "./types.ts";
+import { addDays, extraSessionKeys, isoDate, needsClearance } from "./training.ts";
 
 const MAX_BODY_BYTES = 256 * 1024;
 /** Room for a 4 MB photo sent as base64, for menu and meal photos. */
@@ -305,21 +298,6 @@ export interface DashboardDeps {
   now?: () => Date;
 }
 
-function targetsForTraining(
-  profile: Profile,
-  date: string,
-  checkIns: CheckIn[],
-  training: ReturnType<typeof trainingForDay>,
-  pregnancy: boolean,
-) {
-  return dailyTargets(profile, checkIns, {
-    date,
-    trainingDay: training.trainingDay,
-    deferredRecovery: training.scheduled && training.recovery === "recovery",
-    pregnancy,
-  });
-}
-
 /** What the dashboard shows: profile, today's and the next plan, history and derived numbers. */
 export function dashboardState(deps: DashboardDeps) {
   const { planner } = deps;
@@ -335,20 +313,14 @@ export function dashboardState(deps: DashboardDeps) {
   const from = addDays(today, -profile.historyDays);
   const checkIns = store.checkIns(from, today);
   const plans = store.plans(from, today);
-  const flags = medicalFlags(profile);
-  const split = chooseSplit(profile, flags);
-  const todayTraining = trainingForDay(profile, today, split, checkIns, plans);
-  const tomorrowTraining = trainingForDay(profile, tomorrow, split, checkIns, plans);
-  const pregnancy = flags.includes("pregnancy");
-  const todayTargets = targetsForTraining(profile, today, checkIns, todayTraining, pregnancy);
+  const {
+    medical: flags,
+    split,
+    training,
+    targets: todayTargets,
+  } = dayTargets(store, profile, today);
+  const { targets: tomorrowTargets } = dayTargets(store, profile, tomorrow);
   const stays = currentStays(store.stays, today);
-  const tomorrowTargets = targetsForTraining(
-    profile,
-    tomorrow,
-    checkIns,
-    tomorrowTraining,
-    pregnancy,
-  );
   return {
     profile,
     trip,
@@ -365,7 +337,7 @@ export function dashboardState(deps: DashboardDeps) {
     split,
     medicalFlags: flags,
     needsClearance: needsClearance(profile, flags),
-    readiness: todayTraining.readiness,
+    readiness: training.readiness,
     targets: next === today ? todayTargets : tomorrowTargets,
     targetsByDate: { [today]: todayTargets, [tomorrow]: tomorrowTargets },
     trend: weightTrend(profile, checkIns),
@@ -436,23 +408,14 @@ function dayRecord(store: Store, profile: Profile, date: string, today: string) 
 export function readinessState(store: Store, date: string) {
   const profile = store.profile;
   if (!profile) return null;
-  const from = addDays(date, -profile.historyDays);
-  const checkIns = store.checkIns(from, date);
-  const flags = medicalFlags(profile);
-  const training = trainingForDay(
-    profile,
-    date,
-    chooseSplit(profile, flags),
-    checkIns,
-    store.plans(from, addDays(date, -1)),
-  );
+  const { training, targets } = dayTargets(store, profile, date);
   return {
     date,
     readiness: training.readiness,
     sessionType: training.sessionType,
     recovery: training.recovery ?? null,
     rotationNote: training.rotationNote,
-    targets: targetsForTraining(profile, date, checkIns, training, flags.includes("pregnancy")),
+    targets,
   };
 }
 

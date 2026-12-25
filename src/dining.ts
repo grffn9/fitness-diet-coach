@@ -14,18 +14,12 @@ import {
   progressOf,
 } from "./agents.ts";
 import { ImageBackendUnavailableError, isInvalidImageError, isTextOnlyRejection } from "./app.ts";
-import {
-  brokenRules,
-  dailyTargets,
-  dietRules,
-  drinkingAllowance,
-  mentionsAlcohol,
-} from "./nutrition.ts";
+import { brokenRules, dietRules, drinkingAllowance, mentionsAlcohol } from "./nutrition.ts";
 import { dayIntake } from "./intake.ts";
-import { drinksBetween, trainingForDay } from "./planner.ts";
+import { dayTargets, drinksBetween } from "./planner.ts";
 import { calendarDateProblem, isCalendarDate, Reader, ValidationError } from "./profile.ts";
 import type { Store } from "./store.ts";
-import { addDays, chooseSplit, isoDate, medicalFlags } from "./training.ts";
+import { addDays, isoDate, medicalFlags } from "./training.ts";
 import { dietTravelPrompt, planTravel } from "./travel.ts";
 import type {
   DiningRecommendation,
@@ -260,24 +254,9 @@ export function computeDiningContext(
   store: Store,
   req: Pick<DiningRequest, "date" | "eaten" | "remainingMacros" | "consumedSlots">,
 ): DiningContext {
-  const from = addDays(req.date, -profile.historyDays);
-  const checkIns = store.checkIns(from, req.date);
-  const flags = medicalFlags(profile);
-  const pregnancy = flags.includes("pregnancy");
+  const pregnancy = medicalFlags(profile).includes("pregnancy");
   const plan = store.plan(req.date);
-  const baseTargets =
-    plan?.meals.targets ??
-    dailyTargets(profile, checkIns, {
-      date: req.date,
-      trainingDay: trainingForDay(
-        profile,
-        req.date,
-        chooseSplit(profile, flags),
-        checkIns,
-        store.plans(from, addDays(req.date, -1)),
-      ).trainingDay,
-      pregnancy,
-    });
+  const baseTargets = plan?.meals.targets ?? dayTargets(store, profile, req.date).targets;
 
   const targets: MacroRemaining = {
     calories: baseTargets.calories,
