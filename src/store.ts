@@ -1,5 +1,6 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
+import { DataFileError, READ_PATIENCE_MS, replaceFile, whenFree } from "./data-file.ts";
 import { placeIdOn, placeList, withStay } from "./places.ts";
 import { ValidationError, withProfileDefaults } from "./profile.ts";
 import { addDays } from "./training.ts";
@@ -94,7 +95,8 @@ export type StoreReads = Pick<
  * The profile, plans and check-ins, kept in one JSON file (data/coach.json by default).
  * Every call reads the file again, so the server and the `plan` command can both use it. Code that
  * needs many answers at one moment takes a `snapshot`, which reads it once.
- * Writes go to a temp file first, so a crash never leaves half a file. ":memory:" keeps none.
+ * Saves take turns and appear all at once, so neither loses the other's and a crash never leaves
+ * half a file. ":memory:" keeps none.
  */
 export class Store {
   private readonly file: string | null;
@@ -112,9 +114,11 @@ export class Store {
 
   private update(change: (data: CoachData) => void): void {
     if (this.file) {
-      const data = this.data;
-      change(data);
-      writeJsonAtomic(this.file, data);
+      updateJsonFile(this.file, () => {
+        const data = this.data;
+        change(data);
+        return data;
+      });
       return;
     }
     const data = structuredClone(this.memory);
@@ -527,16 +531,7 @@ export function loadCoachData(file: string): CoachData {
   }));
 }
 
-/**
- * A data file that is there but can't be used. The message names the file, and so the account, for
- * whoever runs the server: it goes to the log, never to a page. It holds nothing from the file.
- */
-export class DataFileError extends Error {
-  constructor(file: string, problem: string) {
-    super(`${file} ${problem}`);
-    this.name = "DataFileError";
-  }
-}
+export { DataFileError };
 
 export function readJsonFile<T>(
   file: string,
@@ -545,7 +540,7 @@ export function readJsonFile<T>(
 ): T {
   let text: string;
   try {
-    text = readFileSync(file, "utf8");
+    text = whenFree(() => readFileSync(file, "utf8"), READ_PATIENCE_MS);
   } catch (error) {
     const { code } = error as NodeJS.ErrnoException;
     if (code === "ENOENT") return fallback();
@@ -559,9 +554,7 @@ export function readJsonFile<T>(
   }
 }
 
-export function writeJsonAtomic(file: string, data: unknown): void {
-  mkdirSync(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.tmp`;
-  writeFileSync(temp, JSON.stringify(data, null, 2));
-  renameSync(temp, file);
+/** Saves what `next` returns. It reads the file's current data itself, so no save is lost. */
+export function updateJsonFile(file: string, next: () => unknown): void {
+  replaceFile(file, () => JSON.stringify(next(), null, 2));
 }

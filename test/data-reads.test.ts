@@ -9,7 +9,7 @@ import { ROOT } from "../src/app.ts";
 import { AuthStore } from "../src/auth.ts";
 import { Planner } from "../src/planner.ts";
 import { createServer, dashboardState } from "../src/server.ts";
-import { loadCoachData, Store, writeJsonAtomic } from "../src/store.ts";
+import { loadCoachData, Store, updateJsonFile } from "../src/store.ts";
 import { addDays } from "../src/training.ts";
 import { parseTrip } from "../src/travel.ts";
 import type { DayPlan, LoggedMeal } from "../src/types.ts";
@@ -67,7 +67,7 @@ function fill(store: Store, dir: string, historyDays: number): void {
     data.checkIns[date] = { date, workout: "done", rpe: 7, weightKg: 80 };
     data.mealLogs[date] = [loggedMeal(date)];
   }
-  writeJsonAtomic(file, data);
+  updateJsonFile(file, () => data);
 }
 
 /** Counts how often coach.json is read until `stop` is called. */
