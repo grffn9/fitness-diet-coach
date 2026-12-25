@@ -14,6 +14,7 @@ import {
   pantryPrompt,
   parseOwnMeal,
   parsePantryRequest,
+  proposePantryMeal,
 } from "../src/swap.ts";
 import type { DayPlan, PantryMealProposal } from "../src/types.ts";
 import { profile } from "./helpers.ts";
@@ -163,6 +164,23 @@ test("a pantry meal is checked against food-group allergies", () => {
   const req = parsePantryRequest({ date: TODAY, replaces: LUNCH, ingredients: HAVE });
   const checked = checkPantryMeal(pantryAnswer(), pantryDay(planner, store, req, NOW));
   assert.ok(checked.problems.some((p) => /feta/.test(p) && /allergy: dairy/.test(p)));
+});
+
+test("a pantry meal with an allergen or alcohol never beats a safe one with more problems", async () => {
+  const safe = pantryAnswer({ ingredients: ["2 slices bread"], recipe: [], instructions: "" });
+  for (const unsafe of [
+    pantryAnswer({ ingredients: ["150 g chicken thighs", "peanut sauce"] }),
+    pantryAnswer({ alcoholDrinks: 1 }),
+  ]) {
+    const store = storeWith(planFor(TODAY), { allergies: "peanut" });
+    const { asker, calls } = estimateAsker((attempt) => (attempt === 1 ? unsafe : safe));
+    const planner = new Planner(asker, store, () => NOW);
+    const req = parsePantryRequest({ date: TODAY, replaces: LUNCH, ingredients: HAVE });
+    const proposal = await proposePantryMeal(planner, store, req, NOW);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(proposal.meal.ingredients, ["2 slices bread"]);
+    assert.deepEqual(proposal.warnings, []);
+  }
 });
 
 test("an extra pantry meal on a full day is aimed at a small snack and says so", () => {

@@ -264,6 +264,22 @@ test("a replanned meal that breaks a rule, comes too early or is too small is se
   assert.match(proposal.note, /minimum/i);
 });
 
+test("a replanned meal that breaks an allergy never beats a safe one with more problems", async () => {
+  const store = storeWith(planFor(TODAY), { allergies: "peanut", cookingMinutes: 45 });
+  store.saveMealLog(logged({ replaces: { slot: "Lunch", title: "Lunch bowl" } }));
+  const unsafe = dinnerFor(store, AFTER_LUNCH, { ingredients: ["peanut sauce", "chicken"] });
+  const early = dinnerFor(store, AFTER_LUNCH, { suggestedTime: "12:00", prepMinutes: 90 });
+  const { asker, calls } = estimateAsker((attempt) => ({
+    meals: [attempt === 1 ? unsafe : early],
+  }));
+  const planner = new Planner(asker, store);
+  const proposal = await proposeRebalance(planner, store, AFTER_LUNCH);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(proposal.warnings, []);
+  assert.equal(proposal.meals[0]!.prepMinutes, 90);
+  assert.equal(proposal.issues.length, 2, "what the safe meal missed is still shown");
+});
+
 test("accepting swaps in the rebalanced meals and keeps the targets, the logged and the eaten meals", async () => {
   const plan = planFor(TODAY);
   const store = storeWith(plan);
