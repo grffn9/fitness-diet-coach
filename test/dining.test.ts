@@ -335,6 +335,29 @@ function colaCheck(change: string, maxDrinks = 0) {
   return { warnings: value!.drinks[0]!.warnings, problems };
 }
 
+test("a pick that names alcohol after an alcohol-free drink is reported when none is allowed", () => {
+  const warnings = (text: string) =>
+    [{ name: text }, { description: text }, { ingredients: [text] }].map(
+      (part) =>
+        checkDiningRecommendations(
+          { meals: [], drinks: [{ name: "House drink", ...part }] },
+          profile(),
+          0,
+          "No alcohol: you don't drink.",
+        ).value!.drinks[0]!.warnings,
+    );
+  const reported = ["no alcohol allowed"];
+  for (const text of [
+    "Non-alcoholic beer and a negroni",
+    "Alcohol-free beer with a shot of vodka",
+  ]) {
+    assert.deepEqual(warnings(text), [reported, reported, reported], text);
+  }
+  for (const text of ["Non-alcoholic sparkling wine", "Non-alcoholic gin and tonic"]) {
+    assert.deepEqual(warnings(text), [[], [], []], text);
+  }
+});
+
 test("a change that adds alcohol is reported when none is allowed", () => {
   for (const change of [
     "Add a shot of rum",
@@ -343,6 +366,7 @@ test("a change that adds alcohol is reported when none is allowed", () => {
     "Swap the sparkling water for red wine",
     "Swap the alcohol-free beer for a lager",
     "Use alcohol-free beer and add a shot of vodka",
+    "Make it an alcohol-free beer or a lager",
     "Swap in a beer for the cola",
     "Hold the ice and add rum",
     "Skip the wine and add a beer",
