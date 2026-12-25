@@ -37,6 +37,7 @@ const CONVERT: Record<string, [string, number]> = {
   liter: ["ml", 1000],
   litres: ["ml", 1000],
   liters: ["ml", 1000],
+  floz: ["ml", 29.5735],
   cup: ["cup", 1],
   cups: ["cup", 1],
   tbsp: ["tbsp", 1],
@@ -79,19 +80,53 @@ function leadingNumber(text: string): { value: number; rest: string } | null {
   return null;
 }
 
+/**
+ * A word that describes a food without naming it. Any "-ed" word counts, such as "peeled", except
+ * foods like flaxseed and seaweed. Words that are also foods, such as "orange", aren't listed.
+ */
+const DESCRIBES = new RegExp(
+  "^(?:\\w+less|[\\w-]+-(?:free|range|fed|on|in)|(?:low|reduced|non|full|high|extra)-\\w+|" +
+    "(?:[\\w-]*[^\\We])?ed|nonfat|lowfat|and|or|very|" +
+    "extra|small|medium|large|big|jumbo|thick|thin|long|short|whole|half|baby|young|" +
+    "ripe|unripe|fresh|raw|dry|firm|soft|silken|tender|crisp|crispy|crunchy|crusty|creamy|chunky|" +
+    "smooth|leafy|lean|light|plain|natural|organic|wild|sweet|sour|spicy|hot|mild|cold|warm|" +
+    "frozen|green|yellow|white|brown|black|purple|dark|whole-?(?:grain|wheat|meal))$",
+);
+
+/** True for "large" or "low fat", which name no food. */
+const onlyDescribes = (part: string) =>
+  part
+    .replace(/(?<=\b(?:low|reduced|non|full|high)) | (?=free\b)/g, "-")
+    .split(" ")
+    .every((word) => DESCRIBES.test(word));
+
+/**
+ * The food in "garlic, minced" or "boneless, skinless chicken breast": the text up to the first
+ * comma that follows more than descriptions. What comes after it is how to prepare the food.
+ */
+function foodPart(text: string): string {
+  const parts = text
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const named = parts.findIndex((part) => !onlyDescribes(part));
+  return parts.slice(0, named + 1).join(" ") || (parts[0] ?? "");
+}
+
 /** Splits "150 g blueberries" into a name, a metric unit and a quantity. */
 export function parseIngredient(text: string): ParsedIngredient | null {
   let rest = text
     .replace(/\([^)]*\)/g, " ")
     .replace(/\s+/g, " ")
     .trim()
-    .toLowerCase();
+    .toLowerCase()
+    .replace(/\b\d{1,3}(?:,\d{3})+(?!\d)/g, (number) => number.replaceAll(",", ""));
   let quantity: number | null = null;
   let unit = "";
   const lead = leadingNumber(rest);
   if (lead) {
     quantity = lead.value;
-    rest = lead.rest.trim();
+    rest = lead.rest.trim().replace(/^fl(?:uid)?\.? ?(?:oz|ounces?)\b/, "floz");
     const word = /^([a-z]+)\.?(?=\s|$)/.exec(rest);
     const known = word ? CONVERT[word[1] ?? ""] : undefined;
     if (word && known) {
@@ -100,9 +135,7 @@ export function parseIngredient(text: string): ParsedIngredient | null {
       rest = rest.slice(word[0].length).trim();
     }
   }
-  rest = rest
-    .replace(/^of\s+/, "")
-    .replace(/,.*$/, "")
+  rest = foodPart(rest.replace(/^of\s+/, ""))
     .replace(/\b(to taste|as needed|for (serving|garnish))\b/g, "")
     .replace(/^[-–\s]+|[-–\s]+$/g, "")
     .trim();
@@ -112,12 +145,35 @@ export function parseIngredient(text: string): ParsedIngredient | null {
 
 const keyOf = (name: string, unit: string) => `${name}|${unit}`;
 
+/** Plural endings and what replaces them. The first match wins. */
+const PLURALS: [RegExp, string][] = [
+  [/((?:cook|brown|smooth|vegg|hoag)ie|(?:qui|brio|cevi|gana)che)s$/, "$1"],
+  [/(.[^aeiou])ies$/, "$1y"],
+  [/(..(?:o|ch|sh|x))es$/, "$1"],
+  [/(lea|loa|hal)ves$/, "$1f"],
+  [/([^su])s$/, "$1"],
+];
+
 /** A plural-insensitive form of the name, so "egg" and "eggs" share a line. */
 function singular(name: string): string {
   return name
     .split(" ")
-    .map((w) => (w.length > 3 && /[^s]s$/.test(w) && !/(ss|us)$/.test(w) ? w.replace(/s$/, "") : w))
+    .map((word) => {
+      const plural = PLURALS.find(([ending]) => ending.test(word));
+      return plural && word.length > 3 ? word.replace(...plural) : word;
+    })
     .join(" ");
+}
+
+/**
+ * The keys a saved item can have on a new list: its own, and the one its name is read as now.
+ * Lists saved before plurals and fluid ounces were read properly have names such as "tomatoe",
+ * "blueberrie" and "fl oz milk", where only the "s" was taken off.
+ */
+function keysNow({ key, name, unit, quantity }: ShoppingItem): string[] {
+  const plural = name.replace(/e(?= |$)/g, "es");
+  const parsed = parseIngredient(`${quantity ?? ""} ${unit} ${plural}`);
+  return parsed ? [...new Set([key, keyOf(singular(parsed.name), parsed.unit)])] : [key];
 }
 
 const trim = (n: number) => String(Math.round(n * 10) / 10);
@@ -133,11 +189,14 @@ export function formatAmount(quantity: number | null, unit: string): string {
 
 /**
  * Sums every ingredient across the plans' meals into one line per ingredient and unit. With
- * `placeOf`, each line also lists the locations whose meals use it.
+ * `placeOf`, each line also lists the locations whose meals use it. `flagsOf` gives the diet rules
+ * an ingredient may break. It gets the plan's own wording, because a line's shortened name can lose
+ * what breaks the rule, such as "(contains almonds)".
  */
 export function aggregateIngredients(
   plans: DayPlan[],
   placeOf?: (plan: DayPlan) => string,
+  flagsOf?: (ingredient: string) => string[],
 ): ShoppingItem[] {
   const items = new Map<string, ShoppingItem>();
   for (const plan of plans) {
@@ -165,6 +224,7 @@ export function aggregateIngredients(
           items.set(key, item);
         }
         item.uses += 1;
+        item.flags = [...new Set([...item.flags, ...(flagsOf?.(raw) ?? [])])];
         if (parsed.quantity !== null) item.quantity = (item.quantity ?? 0) + parsed.quantity;
         if (place !== undefined && !item.places?.includes(place)) {
           item.places = [...(item.places ?? []), place];
@@ -175,12 +235,6 @@ export function aggregateIngredients(
   const list = [...items.values()];
   for (const item of list) item.amount = formatAmount(item.quantity, item.unit);
   return list.sort((a, b) => a.name.localeCompare(b.name) || a.unit.localeCompare(b.unit));
-}
-
-/** Dietary rules each item may break, from the same rules the daily plans are checked with. */
-function flagItems(profile: Profile, items: ShoppingItem[]): void {
-  const rules = dietRules(profile);
-  for (const item of items) item.flags = brokenRules(rules, item.name);
 }
 
 /** "A", "A and B", or "A, B and C". */
@@ -239,11 +293,19 @@ export function buildShoppingList(
     .filter((p) => p.date >= startDate && p.date <= endDate)
     .sort((a, b) => a.date.localeCompare(b.date));
   const { places, placeNote } = placesOf(profile, inRange);
-  const items = aggregateIngredients(inRange, (plan) => placeOf(profile, plan));
+  const rules = dietRules(profile);
+  const items = aggregateIngredients(
+    inRange,
+    (plan) => placeOf(profile, plan),
+    (ingredient) => brokenRules(rules, ingredient),
+  );
   if (places.length < 2) for (const item of items) delete item.places;
-  flagItems(profile, items);
   if (previous) {
-    const ticked = new Set(previous.items.filter((i) => i.checked).map((i) => i.key));
+    const ticked = new Set(previous.items.filter((i) => i.checked).flatMap(keysNow));
+    // Two old lines can be one now: it's only bought if both were.
+    for (const item of previous.items) {
+      if (!item.checked) for (const key of keysNow(item)) ticked.delete(key);
+    }
     const added = inRange.filter((p) => !previous.plannedDates.includes(p.date));
     for (const { key } of aggregateIngredients(added)) ticked.delete(key);
     for (const item of items) item.checked = ticked.has(item.key);
