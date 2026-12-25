@@ -48,6 +48,7 @@ export class Node {
   hidden = false;
   disabled = false;
   value = "";
+  validity = { badInput: false };
   attrs: Record<string, string> = {};
   style: Record<string, string> = {};
   childNodes: Node[] = [];
@@ -82,7 +83,8 @@ export const all = (node: Node, match: (n: Node) => boolean): Node[] => [
   ...node.childNodes.flatMap((c) => all(c, match)),
 ];
 
-export function checkInHarness(state: Record<string, unknown>) {
+/** Runs the page's check-in form. Given `base`, it talks to the real server there. */
+export function checkInHarness(state: Record<string, unknown>, base = "") {
   const source = readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
   const elements = new Map<string, Node>();
   const form = new Node() as Node & Record<string, Node>;
@@ -118,8 +120,9 @@ export function checkInHarness(state: Record<string, unknown>) {
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     setInterval: () => 1,
     clearInterval() {},
-    fetch: async (_url: string, options: RequestInit = {}) => {
+    fetch: async (url: string, options: RequestInit = {}) => {
       if (options.method === "POST") posts.push(JSON.parse(String(options.body)));
+      if (base) return fetch(base + url, options);
       return new Response(JSON.stringify(options.method === "POST" ? {} : state));
     },
   });

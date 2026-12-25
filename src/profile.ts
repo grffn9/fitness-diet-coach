@@ -19,7 +19,7 @@ import {
   THERAPY_KINDS,
   TRAINING_DAYS_MODES,
   TRAINING_LOCATIONS,
-  type CheckIn,
+  type CheckInUpdate,
   type CoachDecides,
   type ExternalWorkout,
   type ExtraSessionCheckIn,
@@ -339,15 +339,32 @@ export function parseProfile(input: unknown): Profile {
   return profile;
 }
 
-/** Checks and normalizes a daily check-in. */
-export function parseCheckIn(input: unknown): CheckIn {
+/** The check-in's single answers. Its lists are cleared by sending an empty list instead. */
+const CHECK_IN_ANSWERS = [
+  "weightKg",
+  "workout",
+  "rpe",
+  "soreness",
+  "energy",
+  "sleepHours",
+  "mealAdherence",
+  "pain",
+  "workoutNotes",
+  "mealNotes",
+] as const;
+
+/**
+ * Checks and normalizes a daily check-in. An answer sent as null or blank text comes back as null,
+ * which clears it; one the request leaves out is left out here too.
+ */
+export function parseCheckIn(input: unknown): CheckInUpdate {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new ValidationError(["Check-in must be an object"]);
   }
   const r = new Reader(input as Input);
   const date = r.text("date");
   if (!isCalendarDate(date)) r.problems.push("Date must be a calendar day in YYYY-MM-DD format");
-  const checkIn: CheckIn = { date };
+  const checkIn: CheckInUpdate = { date };
   const weight = r.optionalNumber("weightKg", "Weight (kg)", 30, 350);
   if (weight !== null) checkIn.weightKg = weight;
   const raw = input as Input;
@@ -384,6 +401,10 @@ export function parseCheckIn(input: unknown): CheckIn {
   for (const key of ["pain", "workoutNotes", "mealNotes"] as const) {
     const value = r.text(key, 2000);
     if (value) checkIn[key] = value;
+  }
+  for (const key of CHECK_IN_ANSWERS) {
+    const value = raw[key];
+    if (value === null || (typeof value === "string" && !value.trim())) checkIn[key] = null;
   }
   if (r.problems.length) throw new ValidationError(r.problems);
   return checkIn;
