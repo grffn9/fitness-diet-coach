@@ -190,7 +190,10 @@ function profileClient(base: string) {
     },
   });
   vm.runInContext(source.slice(0, source.lastIndexOf("start().catch")), context);
-  vm.runInContext("renderDashboard = () => {}; show = () => {}; loadDining = () => {};", context);
+  vm.runInContext(
+    "renderDashboard = () => {}; show = () => {}; loadDining = () => {}; loadShopping = () => {};",
+    context,
+  );
   const client = context as {
     addTherapyRow: () => void;
     fillProfile: (p: Partial<Profile> | null) => void;
