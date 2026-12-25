@@ -1,6 +1,15 @@
+import { createHash } from "node:crypto";
 import { runDietAgent, runExerciseAgent, WEEKDAYS } from "./agents.ts";
 import type { Asker, Progress } from "./agents.ts";
-import { dailyTargets, MEAL_COOLDOWN_DAYS, mealLimits, weightTrend } from "./nutrition.ts";
+import {
+  checkMealLimits,
+  checkMeals,
+  dailyTargets,
+  MEAL_COOLDOWN_DAYS,
+  mealGuidance,
+  mealLimits,
+  weightTrend,
+} from "./nutrition.ts";
 import { dayIntake } from "./intake.ts";
 import { atPlace, placeIdOn, planPlace } from "./places.ts";
 import { assessReadiness } from "./readiness.ts";
@@ -23,7 +32,7 @@ import {
   trainedDates,
   workoutGuardrails,
 } from "./training.ts";
-import type { CheckIn, DayPlan, Profile, Split } from "./types.ts";
+import type { CheckIn, DayPlan, MealLimits, MealPlan, Profile, Split, Targets } from "./types.ts";
 
 /** The date the next scheduled plan is for: tomorrow in evening mode, today in the morning. */
 export function targetDate(profile: Profile, now: Date): string {
@@ -166,6 +175,60 @@ function settingsKey(store: Store, date: string, today: string): string {
   return JSON.stringify([settings, trip, place, choice]);
 }
 
+/**
+ * The diet agent's hard rules, and how many meals to plan, as a hash kept on the plan. The app's
+ * own checks only match words, so a change here means the agent has to look at the day again. It's
+ * a hash so the plan doesn't carry a copy of the medical details.
+ */
+function dietRulesKey(profile: Profile, pregnancy: boolean): string {
+  const { dietStyle, constraints, allergies, conditions, medications, mealsPerDay } = profile;
+  const rules = [
+    dietStyle,
+    [...constraints].sort(),
+    allergies,
+    [...conditions].sort(),
+    medications,
+    pregnancy,
+    mealsPerDay,
+  ];
+  return createHash("sha256").update(JSON.stringify(rules)).digest("hex").slice(0, 16);
+}
+
+/**
+ * An earlier plan's meals with the day's current targets and limits, or null when they no longer
+ * fit and have to be planned again: the diet rules have changed, or a meal breaks a rule, limit or
+ * target in a way it didn't before. Problems the plan already had don't count, or it would be
+ * planned again each time. A meal the person swapped in stays with the day, and the limits and
+ * targets are checked on the coach's meals, so going over them by choice isn't undone here.
+ */
+function keepMeals(
+  plan: DayPlan,
+  profile: Profile,
+  dietRules: string,
+  targets: Targets,
+  limits: MealLimits,
+): MealPlan | null {
+  if (plan.dietRules !== dietRules) return null;
+  const { meals, guidance, issues = [] } = plan.meals;
+  const warnings = checkMeals(profile, meals);
+  if (warnings.some((warning) => !plan.meals.warnings.includes(warning))) return null;
+
+  const coachMeals = meals.flatMap((meal) => (meal.swap ? (meal.swap.original ?? []) : meal));
+  const before = guidance
+    ? checkMealLimits(profile, coachMeals, plan.meals.targets, guidance)
+    : issues;
+  const misses = checkMealLimits(profile, coachMeals, targets, limits);
+  if (misses.some((miss) => !before.includes(miss))) return null;
+
+  return {
+    ...plan.meals,
+    targets,
+    warnings,
+    issues: issues.filter((issue) => misses.includes(issue) || !before.includes(issue)),
+    guidance: mealGuidance(meals, limits),
+  };
+}
+
 /** Raised when a day's settings changed during every try at its plan, so none was saved. */
 export class SettingsChangedError extends Error {
   readonly status = 409;
@@ -279,33 +342,29 @@ export class Planner {
     }));
     const weekday = WEEKDAYS[parseDate(date).getDay()] ?? "";
 
-    const targets = dailyTargets(profile, checkIns, {
-      date,
-      trainingDay,
-      pregnancy: medical.includes("pregnancy"),
-    });
+    const pregnancy = medical.includes("pregnancy");
+    const targets = dailyTargets(profile, checkIns, { date, trainingDay, pregnancy });
     const trend = weightTrend(profile, checkIns);
     // Drinks this week count toward the weekly drinking amount: those in the plans, with logged
     // meals in place of the planned meals they replaced.
     const recentDrinks = drinksBetween(this.store, addDays(date, -6), yesterday);
-    const limits = mealLimits(profile, {
-      pregnancy: medical.includes("pregnancy"),
-      recentDrinks,
-    });
+    const limits = mealLimits(profile, { pregnancy, recentDrinks });
     const equipment = availableEquipment(profile);
     const guardrails = workoutGuardrails(profile, flags, recent, recovery);
 
-    // Going to the gym or staying home changes only the workout: when that is all that changed,
-    // the day keeps its meals, as long as it is still at the same place and still a training day
-    // (or still a rest day), so the targets the meals were planned for still hold.
+    // Going to the gym or staying home changes only the workout, so the day keeps its meals, as
+    // long as it is still at the same place, still a training day (or still a rest day), and the
+    // meals still fit the profile and check-ins as they are now.
+    const dietRules = dietRulesKey(profile, pregnancy);
     const replaced = trip ? null : this.store.choiceReplacedPlan(date);
-    const keptMeals =
+    const kept =
       replaced &&
       !replaced.travel &&
       replaced.place?.id === place?.id &&
       !replaced.workout.rest === trainingDay
-        ? { meals: replaced.meals, model: replaced.models.diet }
+        ? keepMeals(replaced, profile, dietRules, targets, limits)
         : null;
+    const keptMeals = replaced && kept ? { meals: kept, model: replaced.models.diet } : null;
 
     progress(
       `planning ${weekday} ${date}: ${split.label}, ${sessionType}${trip ? `, travelling in ${trip.location}` : ""}${keptMeals ? ", keeping the meals" : ""}`,
@@ -368,6 +427,7 @@ export class Planner {
       ...(trip ? { travel: planTravel(trip) } : {}),
       ...(place ? { place } : {}),
       ...(choice ? { trainingChoice: choice } : {}),
+      dietRules,
     };
   }
 }
