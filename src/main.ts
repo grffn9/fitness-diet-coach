@@ -153,7 +153,7 @@ async function serve(
   });
 }
 
-async function buildOrLoadPlan(
+export async function buildOrLoadPlan(
   asker: Asker,
   store: Store,
   profile: Profile,
@@ -174,7 +174,10 @@ async function buildOrLoadPlan(
   const plan =
     existing && !options.force
       ? existing
-      : await new Planner(asker, store).plan(date, (m) => console.error(`· ${m}`));
+      : // The person's own terminal, about to show the whole plan, so with the details.
+        await new Planner(asker, store).plan(date, (m, personal) =>
+          console.error(`· ${personal ?? m}`),
+        );
   return { plan };
 }
 

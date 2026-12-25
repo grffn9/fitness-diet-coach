@@ -86,6 +86,8 @@ docker compose up -d --build
 
 The container runs `src/main.ts` directly on Node 24+ as an unprivileged user, binds `0.0.0.0` behind session auth, and sets `APP_DATA_DIR=/data` backed by the `coach_data` volume so registered users, profiles, plans, check-ins and `usage.db` persist across restarts. Check container health with `docker compose ps` (uses `GET /health`).
 
+If one account's `users/<id>/coach.json` can't be read, only that account stops working: everyone else keeps their pages and nightly plans, and the log names the file, at most once an hour. Once the file is fixed the account works again without a restart. The server won't start without a readable `auth.json`, since nobody could sign in.
+
 Or build and run with `docker` directly:
 
 ```bash
@@ -253,7 +255,7 @@ Everything lives in `data/` (gitignored), or in the folder `APP_DATA_DIR` names:
 
 ## How a plan is built
 
-1. `training.ts` turns conditions and medical free text into flags, picks the split, decides whether the day trains (your fixed days, or, when the coach chooses, the sessions per week the split needs spread so you never go more than two days without training or train more days in a row than your level allows), and works out the next session from recent plans and check-ins. Sleep and recent external workload can lower the session's effort and volume or defer the next slot in the rotation until after a recovery day. Clinician restrictions and the prescribed exercises of every PT and OT program the person attends now still apply. The profile holds up to 20 programs, each marked PT or OT with its own condition, exercises and restrictions; past programs stay on file but don't shape workouts.
+1. `training.ts` turns conditions and medical free text into flags, picks the split, decides whether the day trains (your fixed days, or, when the coach chooses, the sessions per week the split needs spread so you never go more than two days without training or train more days in a row than your level allows), and works out the next session from recent plans and check-ins. Sleep and recent external workload can lower the session's effort and volume or defer the next slot in the rotation until after a recovery day. A rest or recovery day is held to easy work: RPE 4 or below, at most 3 sets of an exercise and 18 in the main session, which leaves room for prescribed therapy. Clinician restrictions and the prescribed exercises of every PT and OT program the person attends now still apply. The profile holds up to 20 programs, each marked PT or OT with its own condition, exercises and restrictions; past programs stay on file but don't shape workouts.
 
    For each exercise the agent also writes the muscles it works and how to do it, for the guided workout. Plans made before that walk through without them. The rest timer reads the plan's rest text (`90 s`, `2-3 min`, `1:30`) and takes the longer end of a range; text without a time, such as "as needed", waits for a tap instead. Your place in a workout is kept in the browser, per account and for that day only, without anything the plan says. So leaving or reloading picks up where you were on the same device, and rebuilding the plan starts it over. A walk-through with a skipped exercise suggests "Partly done" in the check-in. Each extra session has its own **Start** button.
 

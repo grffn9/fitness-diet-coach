@@ -57,7 +57,7 @@ import {
   swapOwnMeal,
   undoSwap,
 } from "./swap.ts";
-import type { Store } from "./store.ts";
+import { DataFileError, type Store } from "./store.ts";
 import { EQUIPMENT_LABELS, FOOD_SOURCE_INFO, MAX_TRIP_DAYS, parseTrip } from "./travel.ts";
 import { EQUIPMENT, FOOD_SOURCES, type CheckIn, type Profile, type PublicUser } from "./types.ts";
 import {
@@ -579,6 +579,30 @@ function getUserPlanner(
   return planner;
 }
 
+/** A file the server couldn't read or write. The text of such an error has the file's path. */
+const isFileError = (error: unknown): boolean =>
+  error instanceof DataFileError || (error instanceof Error && "path" in error);
+
+const FILE_ERROR =
+  "The server can't read or save the data it needs right now. Whoever runs it can check its log.";
+
+/** How long a problem that keeps coming back stays out of the log once it's there. */
+const REPEAT_LOG_MS = 60 * 60_000;
+
+/** A log that leaves out a message it had within the last hour. */
+function logWithoutRepeats(
+  log: (message: string) => void,
+  now: () => Date,
+): (message: string) => void {
+  const loggedAt = new Map<string, number>();
+  return (message) => {
+    const time = now().getTime();
+    if (time - (loggedAt.get(message) ?? -Infinity) < REPEAT_LOG_MS) return;
+    loggedAt.set(message, time);
+    log(message);
+  };
+}
+
 export function createServer(deps: ServerDeps): http.Server {
   const host = deps.host ?? "127.0.0.1";
   const allowRemote = !isLoopbackHost(host);
@@ -599,6 +623,8 @@ export function createServer(deps: ServerDeps): http.Server {
   }
 
   const log = deps.log ?? ((m: string) => console.log(m));
+  // An open page asks for its data every minute, so a file that stays broken would fill the log.
+  const logFileError = logWithoutRepeats(log, deps.now ?? (() => new Date()));
   const planners = deps.planners ?? new Map<string, Planner>();
   // Behind Access no other origin is allowed: the phone app can't get through it anyway, and
   // Access's cookie would sign in a request from any page on an allowed origin.
@@ -1160,6 +1186,10 @@ export function createServer(deps: ServerDeps): http.Server {
           cors,
         );
       }
+      if (isFileError(error)) {
+        logFileError(`error: ${errorForLog(error)}`);
+        return sendJson(res, 500, { error: FILE_ERROR }, cors);
+      }
       const failure = error instanceof BackendError ? AiError.from(error) : error;
       const known = failure instanceof HttpError || failure instanceof AiError ? failure : null;
       const status = known?.status ?? 500;
@@ -1178,6 +1208,8 @@ export function createServer(deps: ServerDeps): http.Server {
 /**
  * Checks once a minute whether the scheduled plan is due (planTime passed, no plan yet for the
  * target date) and builds it. Also checks right away, so a missed evening catches up on start.
+ * Each account is checked on its own, so one whose data can't be read is logged and skipped until
+ * it can be, and never stops the others or the server.
  */
 export function startScheduler(
   deps: ServerDeps,
@@ -1186,6 +1218,7 @@ export function startScheduler(
 ): () => void {
   const log = deps.log ?? ((m: string) => console.log(m));
   const now = deps.now ?? (() => new Date());
+  const logProblem = logWithoutRepeats(log, now);
   const planners = deps.planners ?? new Map<string, Planner>();
   /** A failed date waits retryMs before the next try, so an outage doesn't burn quota. */
   const failedAt = new Map<string, number>();
@@ -1203,13 +1236,16 @@ export function startScheduler(
     const date = dateToPlan(key, store, planner);
     if (!date) return;
     log(`scheduled plan for ${date}`);
-    planner.plan(date, log).then(
-      (plan) => log(`plan for ${date} ready: ${plan.workout.title}`),
-      (error: unknown) => {
-        failedAt.set(`${key}:${date}`, now().getTime());
-        log(`plan for ${date} failed: ${errorForLog(error)}`);
-      },
-    );
+    planner
+      .plan(date, (m) => log(m))
+      .then(
+        // Without its title, which the model may have written around an injury or a trip.
+        () => log(`plan for ${date} ready`),
+        (error: unknown) => {
+          failedAt.set(`${key}:${date}`, now().getTime());
+          log(`plan for ${date} failed: ${errorForLog(error)}`);
+        },
+      );
   };
 
   /**
@@ -1221,35 +1257,49 @@ export function startScheduler(
     if ("asker" in (await aiFor(deps, user))) scheduleFor(user.id, store, planner);
   };
 
+  const checkUser = async (auth: AuthStore, user: PublicUser) => {
+    // Also skips someone taken off ALLOWED_EMAILS, who can't see a plan any more.
+    const { access, profiles } = deps;
+    if (access && !(profiles ? access.allows(user.username) : access.mayUseAi(user.username))) {
+      return;
+    }
+    const store = auth.storeFor(user.id);
+    const planner = getUserPlanner(planners, user.id, store, askerFor(deps, user), deps.now);
+    if (profiles) await scheduleWithProfile(user, store, planner);
+    else scheduleFor(user.id, store, planner);
+  };
+
+  const checkSingleUserData = (auth: AuthStore, asker: Asker) => {
+    const legacy = auth.legacyStore();
+    if (!legacy?.profile) return;
+    const planner = getUserPlanner(planners, "__legacy__", legacy, asker, deps.now);
+    scheduleFor("__legacy__", legacy, planner);
+  };
+
+  /** Runs one check. Nothing it throws gets out, because that would end the process. */
+  const attempt = async (whose: string, check: () => unknown) => {
+    try {
+      await check();
+    } catch (error) {
+      logProblem(`scheduled plan${whose} not started: ${errorForLog(error)}`);
+    }
+  };
+
   const tick = () => {
-    if (deps.auth && deps.asker) {
-      for (const user of deps.auth.listUsers()) {
-        // Also skips someone taken off ALLOWED_EMAILS, who can't see a plan any more.
-        const { access, profiles } = deps;
-        if (access && !(profiles ? access.allows(user.username) : access.mayUseAi(user.username))) {
-          continue;
+    const { auth, asker, store, planner } = deps;
+    if (auth && asker) {
+      void attempt("s", () => {
+        for (const user of auth.listUsers()) {
+          void attempt(` for account ${user.id}`, () => checkUser(auth, user));
         }
-        const store = deps.auth.storeFor(user.id);
-        const planner = getUserPlanner(planners, user.id, store, askerFor(deps, user), deps.now);
-        if (profiles) {
-          scheduleWithProfile(user, store, planner).catch((error: unknown) =>
-            log(`scheduled plan not started: ${errorForLog(error)}`),
-          );
-        } else {
-          scheduleFor(user.id, store, planner);
-        }
-      }
+      });
       // Nobody signs in to the single-user data behind Access, so nobody was given AI for it.
-      const legacy = deps.access ? null : deps.auth.legacyStore();
-      if (legacy?.profile) {
-        const legacyPlanner = getUserPlanner(planners, "__legacy__", legacy, deps.asker, deps.now);
-        scheduleFor("__legacy__", legacy, legacyPlanner);
+      if (!deps.access) {
+        void attempt(" for the single-user data", () => checkSingleUserData(auth, asker));
       }
       return;
     }
-    if (deps.store && deps.planner) {
-      scheduleFor("default", deps.store, deps.planner);
-    }
+    if (store && planner) void attempt("", () => scheduleFor("default", store, planner));
   };
 
   tick();
