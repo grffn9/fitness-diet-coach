@@ -6,6 +6,7 @@ import { addDays } from "./training.ts";
 import { MAX_PAST_TRIPS, tripIsOver } from "./travel.ts";
 import type {
   CheckIn,
+  CheckInUpdate,
   DayPlan,
   DiningRecord,
   HistoryDay,
@@ -310,12 +311,18 @@ export class Store {
     return ended;
   }
 
-  /** Merges partial reports. A supplied workout list replaces that day's list, including []. */
-  saveCheckIn(checkIn: CheckIn): CheckIn {
-    let merged = checkIn;
+  /**
+   * Merges partial reports: null removes that answer, and one left out stays as it was. A supplied
+   * workout list replaces that day's list, including [].
+   */
+  saveCheckIn(update: CheckInUpdate): CheckIn {
+    let merged: CheckIn = { date: update.date };
     this.update((data) => {
-      merged = { ...data.checkIns[checkIn.date], ...checkIn };
-      data.checkIns[checkIn.date] = merged;
+      const answers = { ...data.checkIns[update.date], ...update };
+      merged = Object.fromEntries(
+        Object.entries(answers).filter(([, value]) => value !== null),
+      ) as unknown as CheckIn;
+      data.checkIns[update.date] = merged;
     });
     return merged;
   }

@@ -257,6 +257,11 @@ export interface CheckIn {
   extraSessions?: ExtraSessionCheckIn[];
 }
 
+/** A partial report of a day: null clears that answer, and one left out stays as it was. */
+export type CheckInUpdate = Pick<CheckIn, "date"> & {
+  [K in Exclude<keyof CheckIn, "date">]?: CheckIn[K] | null;
+};
+
 /** One day in the dashboard's calendar: its workout and how that went, null when not saved. */
 export interface PastDaySummary {
   date: string;

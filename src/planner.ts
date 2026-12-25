@@ -153,6 +153,31 @@ export function trainingForDay(
   } as const;
 }
 
+/** The most times one request writes a plan, when the day's settings keep changing under it. */
+const MAX_BUILDS = 3;
+
+/**
+ * What a day's plan is made from, to tell whether it changed during a build. When to plan is left
+ * out: it doesn't change the plan.
+ */
+function settingsKey(store: Store, date: string, today: string): string {
+  const { homeProfile, trip, place, choice } = dayProfile(store, date, today);
+  const settings = { ...homeProfile, planMode: null, planTime: null };
+  return JSON.stringify([settings, trip, place, choice]);
+}
+
+/** Raised when a day's settings changed during every try at its plan, so none was saved. */
+export class SettingsChangedError extends Error {
+  readonly status = 409;
+
+  constructor() {
+    super(
+      "Your settings kept changing while the plan was being written, so it wasn't saved. Build it again when you've finished changing them.",
+    );
+    this.name = "SettingsChangedError";
+  }
+}
+
 /** Turns the profile and the last few weeks into a day's workout and meals. */
 export class Planner {
   private readonly app: Asker;
@@ -170,11 +195,14 @@ export class Planner {
     return this.app;
   }
 
-  /** Builds the plan for a date, or joins the build already running for it. */
+  /**
+   * Builds the plan for a date, or joins the build already running for it. Joining is safe after a
+   * settings change too: a build only ends with a plan made from the settings as they are then.
+   */
   plan(date: string, progress: Progress = () => {}): Promise<DayPlan> {
     const running = this.running.get(date);
     if (running) return running;
-    const job = this.build(date, progress).finally(() => this.running.delete(date));
+    const job = this.buildCurrent(date, progress).finally(() => this.running.delete(date));
     this.running.set(date, job);
     return job;
   }
@@ -200,12 +228,27 @@ export class Planner {
     return this.running.has(date);
   }
 
-  private async build(date: string, progress: Progress): Promise<DayPlan> {
-    const { homeProfile, profile, trip, place, choice } = dayProfile(
-      this.store,
-      date,
-      isoDate(this.now()),
-    );
+  /**
+   * Builds and saves the plan for a date. A build takes minutes, so when the profile, trip, place
+   * or gym-or-home choice changed meanwhile, its plan is thrown away and built again.
+   */
+  private async buildCurrent(date: string, progress: Progress): Promise<DayPlan> {
+    // One "today" throughout, so a build that runs past midnight doesn't look like a change.
+    const today = isoDate(this.now());
+    for (let tries = 1; tries <= MAX_BUILDS; tries++) {
+      const before = settingsKey(this.store, date, today);
+      const plan = await this.build(date, today, progress);
+      if (settingsKey(this.store, date, today) === before) {
+        this.store.savePlan(plan);
+        return plan;
+      }
+      progress(`settings for ${date} changed while its plan was being written`);
+    }
+    throw new SettingsChangedError();
+  }
+
+  private async build(date: string, today: string, progress: Progress): Promise<DayPlan> {
+    const { homeProfile, profile, trip, place, choice } = dayProfile(this.store, date, today);
     const from = addDays(date, -profile.historyDays);
     const yesterday = addDays(date, -1);
     const checkIns = this.store.checkIns(from, date);
@@ -314,7 +357,7 @@ export class Planner {
         ),
     ]);
 
-    const plan: DayPlan = {
+    return {
       date,
       createdAt: new Date().toISOString(),
       split,
@@ -326,7 +369,5 @@ export class Planner {
       ...(place ? { place } : {}),
       ...(choice ? { trainingChoice: choice } : {}),
     };
-    this.store.savePlan(plan);
-    return plan;
   }
 }
