@@ -262,6 +262,151 @@ test("menu picks are checked against food-group allergies", () => {
   assert.deepEqual(check("tree nuts").warnings, []);
 });
 
+/** The warnings on a plain chicken dish with this description and these changes. */
+function pickWarnings(dish: { description?: string; modifications?: string[]; name?: string }) {
+  const value = checkDiningRecommendations(
+    {
+      ...goodDiningResponse(),
+      meals: [{ name: "Chicken plate", ingredients: ["chicken breast"], ...dish }],
+      drinks: [],
+    },
+    profile({ allergies: "peanuts, tree nuts", constraints: ["dairy_free"] }),
+    0,
+    "",
+  ).value!;
+  return value.meals[0]!.warnings;
+}
+
+test("a change that adds an allergen or breaks a diet rule is reported", () => {
+  for (const [change, label] of [
+    ["Swap fries for mac and cheese", "dairy"],
+    ["Add peanut sauce", "allergy: peanuts"],
+    ["Peanut sauce on the side", "allergy: peanuts"],
+    ["Swap the salsa for peanut sauce", "allergy: peanuts"],
+    ["Swap in peanut sauce for the salsa", "allergy: peanuts"],
+    ["Swap peanut sauce in for the salsa", "allergy: peanuts"],
+    ["Swap the dairy-free dressing for cheese", "dairy"],
+    ["Replace the fries with mac and cheese", "dairy"],
+    ["Substitute peanut sauce for the salsa", "allergy: peanuts"],
+    ["Leave the peanut sauce on and the cilantro off", "allergy: peanuts"],
+    ["Instead of fries get mac and cheese", "dairy"],
+    ["Hold the cilantro and add peanut sauce", "allergy: peanuts"],
+    ["Skip the bread and peanut sauce", "allergy: peanuts"],
+    ["Swap the fries and get peanut sauce for free", "allergy: peanuts"],
+    ["No extra cheese", "dairy"],
+    ["No need to skip the peanut sauce", "allergy: peanuts"],
+    ["Don't hold the cheese", "dairy"],
+  ] as const) {
+    assert.deepEqual(pickWarnings({ modifications: [change] }), [label], change);
+  }
+});
+
+test("a change that removes an allergen isn't reported", () => {
+  for (const change of [
+    "No cheese",
+    "Ask for no shredded parmesan cheese",
+    "Swap the peanut sauce for salsa",
+    "Swap out the mac and cheese for steamed vegetables",
+    "Replace the creamy peanut dressing with oil and vinegar",
+    "Hold the cheese",
+    "Skip the bread and butter",
+    "Skip the garlic butter",
+    "Leave off the crushed peanuts",
+    "Don’t add cheese",
+    "Avocado instead of cheese",
+    "No croutons or cheese",
+    "Remove the cheese, dressing on the side",
+    "Swap the milk for oat milk",
+    "Swap the buttermilk cream dressing for oil",
+    "Dairy-free cheese instead of regular cheese",
+  ]) {
+    assert.deepEqual(pickWarnings({ modifications: [change] }), [], change);
+  }
+});
+
+test("a wheat bun or tortilla can be swapped out or skipped, but not swapped in", () => {
+  const warnings = (change: string) =>
+    checkDiningRecommendations(
+      { meals: [{ name: "Chicken plate", modifications: [change] }] },
+      profile({ constraints: ["gluten_free"] }),
+      0,
+      "",
+    ).value!.warnings;
+  for (const change of [
+    "Swap the brioche bun for a gluten-free bun",
+    "Skip the flour tortilla",
+    "No garlic bread",
+  ]) {
+    assert.deepEqual(warnings(change), [], change);
+  }
+  for (const change of [
+    "Swap the gluten-free bun for a brioche bun",
+    "Swap the salad and add garlic bread for a treat",
+  ]) {
+    assert.deepEqual(warnings(change), ["gluten"], change);
+  }
+});
+
+test("an allergen named after something else is left out is still reported", () => {
+  for (const [description, label] of [
+    ["No cilantro but crushed peanuts on top", "allergy: peanuts"],
+    ["Made without dairy and finished in a peanut sauce", "allergy: peanuts"],
+    ["No cilantro, crushed peanuts on top", "allergy: peanuts"],
+    ["No dairy peanut sauce", "allergy: peanuts"],
+    ["No garlic peanut sauce", "allergy: peanuts"],
+    ["No-bake peanut bar", "allergy: peanuts"],
+    ["Free of dairy and peanut-crusted", "allergy: peanuts"],
+    ["Served with or without peanuts", "allergy: peanuts"],
+    ["Cannot be made without peanuts", "allergy: peanuts"],
+    ["Not suitable for people with a peanut allergy", "allergy: peanuts"],
+    ["No nuts except cashews", "allergy: tree nuts"],
+  ] as const) {
+    assert.deepEqual(pickWarnings({ description }), [label], description);
+  }
+  assert.deepEqual(pickWarnings({ name: "Chicken with or without peanuts" }), ["allergy: peanuts"]);
+});
+
+test("a description that says a dish has no nuts isn't reported", () => {
+  for (const description of [
+    "No nuts",
+    "Contains no peanuts or tree nuts",
+    "Made without any nuts, topped with herbs",
+    "Free from peanuts",
+    "Free of nuts or dairy",
+    "Nut-free and peanut-free",
+    "Does not contain nuts",
+    "Not spicy with no nuts",
+    "Zero nuts",
+  ]) {
+    assert.deepEqual(pickWarnings({ description }), [], description);
+  }
+});
+
+test("a pick whose changes add an allergen is sent back, then dropped before saving", async () => {
+  const store = new Store(":memory:");
+  store.saveProfile(profile({ allergies: "peanuts" }));
+  const { asker, calls } = diningAsker(() => {
+    const answer = goodDiningResponse();
+    answer.meals[0]!.modifications = ["Add peanut sauce"];
+    return answer;
+  });
+  const record = await recommendDining(
+    asker,
+    store,
+    parseDiningRequest({ menuText: "Grilled Salmon, Herb Chicken Salad, Sparkling Water" }, TODAY),
+    { now: () => NOW },
+  );
+  assert.equal(calls.length, 2);
+  assert.match(calls[1]!.messages.at(-1)!.content, /'Add peanut sauce' \(allergy: peanuts\)/);
+  assert.deepEqual(
+    record.recommendations.meals.map((m) => m.name),
+    ["Herb Chicken Salad"],
+  );
+  assert.deepEqual(record.recommendations.warnings, [
+    'Excluded meal "Grilled Salmon & Greens" (allergy: peanuts)',
+  ]);
+});
+
 test("recommendDining checks allergies, constraints, and alcohol limits and retries violations", async () => {
   const store = new Store(":memory:");
   store.saveProfile(
