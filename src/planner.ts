@@ -229,6 +229,20 @@ function keepMeals(
   };
 }
 
+/**
+ * A saved plan to show, with its diet warnings worked out from the profile as it is now. A day
+ * before `today` keeps the warnings it had. The stored plan isn't changed: `keepMeals` needs the
+ * warnings its meals were planned with, to tell which problems are new.
+ */
+export function withCurrentWarnings(
+  plan: DayPlan | null,
+  profile: Profile,
+  today: string,
+): DayPlan | null {
+  if (!plan || plan.date < today) return plan;
+  return { ...plan, meals: { ...plan.meals, warnings: checkMeals(profile, plan.meals.meals) } };
+}
+
 /** Raised when a day's settings changed during every try at its plan, so none was saved. */
 export class SettingsChangedError extends Error {
   readonly status = 409;
@@ -350,7 +364,7 @@ export class Planner {
     const recentDrinks = drinksBetween(this.store, addDays(date, -6), yesterday);
     const limits = mealLimits(profile, { pregnancy, recentDrinks });
     const equipment = availableEquipment(profile);
-    const guardrails = workoutGuardrails(profile, flags, recent, recovery);
+    const guardrails = workoutGuardrails(profile, flags, recent, recovery, trainingDay);
 
     // Going to the gym or staying home changes only the workout, so the day keeps its meals, as
     // long as it is still at the same place, still a training day (or still a rest day), and the
@@ -366,8 +380,11 @@ export class Planner {
         : null;
     const keptMeals = replaced && kept ? { meals: kept, model: replaced.models.diet } : null;
 
+    const planning = (away: string) =>
+      `planning ${weekday} ${date}: ${split.label}, ${sessionType}${away}${keptMeals ? ", keeping the meals" : ""}`;
     progress(
-      `planning ${weekday} ${date}: ${split.label}, ${sessionType}${trip ? `, travelling in ${trip.location}` : ""}${keptMeals ? ", keeping the meals" : ""}`,
+      planning(trip ? ", travelling" : ""),
+      planning(trip ? `, travelling in ${trip.location}` : ""),
     );
     const [exercise, diet] = await Promise.all([
       runExerciseAgent(

@@ -35,6 +35,7 @@ import {
   SettingsChangedError,
   targetDate,
   trainingForDay,
+  withCurrentWarnings,
 } from "./planner.ts";
 import { parseCheckIn, parseProfile, ValidationError } from "./profile.ts";
 import {
@@ -336,7 +337,10 @@ export function dashboardState(deps: DashboardDeps) {
     today,
     tomorrow,
     next,
-    plans: { [today]: store.plan(today), [tomorrow]: store.plan(tomorrow) },
+    plans: {
+      [today]: withCurrentWarnings(store.plan(today), profile, today),
+      [tomorrow]: withCurrentWarnings(store.plan(tomorrow), profile, today),
+    },
     planning: [today, tomorrow].filter((d) => planner.isPlanning(d)),
     // The day the scheduler next builds a plan, skipping runs whose day already has one.
     nextAutoPlan: nextScheduledPlan(profile, store, now),
@@ -399,8 +403,8 @@ export function dashboardState(deps: DashboardDeps) {
 }
 
 /** What was saved for one day: its plan, check-in and meals. Null when nothing was. */
-function dayRecord(store: Store, date: string) {
-  const plan = store.plan(date);
+function dayRecord(store: Store, profile: Profile, date: string, today: string) {
+  const plan = withCurrentWarnings(store.plan(date), profile, today);
   const checkIn = store.checkIn(date);
   const logs = store.mealLogs(date);
   if (!plan && !checkIn && !logs.length) return null;
@@ -763,8 +767,10 @@ export function createServer(deps: ServerDeps): http.Server {
           const { store } = requireUserContext(req);
           const date = url.searchParams.get("date") ?? "";
           if (!DATE.test(date)) throw new HttpError(400, "date must be YYYY-MM-DD");
-          if (!store.profile) throw new HttpError(409, "Fill in your profile first");
-          const day = dayRecord(store, date);
+          const profile = store.profile;
+          if (!profile) throw new HttpError(409, "Fill in your profile first");
+          const today = isoDate((deps.now ?? (() => new Date()))());
+          const day = dayRecord(store, profile, date, today);
           if (!day) throw new HttpError(404, "Nothing was saved for that day");
           return sendJson(res, 200, day, cors);
         }
@@ -1206,13 +1212,16 @@ export function startScheduler(
     const date = dateToPlan(key, store, planner);
     if (!date) return;
     log(`scheduled plan for ${date}`);
-    planner.plan(date, log).then(
-      (plan) => log(`plan for ${date} ready: ${plan.workout.title}`),
-      (error: unknown) => {
-        failedAt.set(`${key}:${date}`, now().getTime());
-        log(`plan for ${date} failed: ${errorForLog(error)}`);
-      },
-    );
+    planner
+      .plan(date, (m) => log(m))
+      .then(
+        // Without its title, which the model may have written around an injury or a trip.
+        () => log(`plan for ${date} ready`),
+        (error: unknown) => {
+          failedAt.set(`${key}:${date}`, now().getTime());
+          log(`plan for ${date} failed: ${errorForLog(error)}`);
+        },
+      );
   };
 
   /**

@@ -8,7 +8,7 @@ import { App, mealPlanLines, resolveDataDir, ROOT } from "./app.ts";
 import type { AccountStatus } from "./app.ts";
 import { type Asker, collectText } from "./agents.ts";
 import { AuthStore } from "./auth.ts";
-import { Planner, targetDate } from "./planner.ts";
+import { Planner, targetDate, withCurrentWarnings } from "./planner.ts";
 import { askerFor, createServer, parseAllowedOrigins, startScheduler } from "./server.ts";
 import { Store } from "./store.ts";
 import { EQUIPMENT_LABELS, FOOD_SOURCE_INFO } from "./travel.ts";
@@ -153,7 +153,7 @@ async function serve(
   });
 }
 
-async function buildOrLoadPlan(
+export async function buildOrLoadPlan(
   asker: Asker,
   store: Store,
   profile: Profile,
@@ -170,11 +170,14 @@ async function buildOrLoadPlan(
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
     return { error: "--date must be YYYY-MM-DD" };
   }
-  const existing = store.plan(date);
+  const existing = withCurrentWarnings(store.plan(date), profile, today);
   const plan =
     existing && !options.force
       ? existing
-      : await new Planner(asker, store).plan(date, (m) => console.error(`· ${m}`));
+      : // The person's own terminal, about to show the whole plan, so with the details.
+        await new Planner(asker, store).plan(date, (m, personal) =>
+          console.error(`· ${personal ?? m}`),
+        );
   return { plan };
 }
 
