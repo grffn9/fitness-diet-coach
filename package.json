@@ -28,7 +28,7 @@
   },
   "dependencies": {
     "jose": "^6.3.1",
-    "model-backends": "github:grffn9/model-backends#v0.19.0"
+    "model-backends": "github:grffn9/model-backends#v0.20.1"
   },
   "devDependencies": {
     "@capacitor/android": "^9.2.0",
