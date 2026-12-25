@@ -98,3 +98,14 @@ test("`plan` succeeds when every account gets a plan, and a lone person isn't na
   assert.equal(single.code, 0, single.stderr);
   assert.match(single.stdout, new RegExp(`^# ${DATE}`));
 });
+
+test("`plan` refuses a --date that isn't on the calendar before asking for a plan", async () => {
+  const dir = await accounts({ alice: "no plan", bob: "saved plan" });
+  for (const date of ["2026-02-31", "2026-13-45"]) {
+    // The last --date wins.
+    const run = await plan(dir, "--date", date);
+    assert.equal(run.code, 1);
+    assert.equal(run.stderr.trim(), "--date must be a calendar day in YYYY-MM-DD format");
+    assert.equal(run.stdout, "");
+  }
+});
