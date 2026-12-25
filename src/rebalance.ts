@@ -23,7 +23,7 @@ import {
   weightTrend,
 } from "./nutrition.ts";
 import { dayProfile, type Planner } from "./planner.ts";
-import type { Store } from "./store.ts";
+import type { Store, StoreReads } from "./store.ts";
 import { addDays, isoDate, medicalFlags, parseDate } from "./training.ts";
 import type {
   DayIntake,
@@ -81,7 +81,7 @@ interface TodaysMeals {
 }
 
 /** Which of today's planned meals are settled and which are still to come. */
-function todaysMeals(store: Store, now: Date): TodaysMeals {
+function todaysMeals(store: StoreReads, now: Date): TodaysMeals {
   const date = isoDate(now);
   const time = clock(now);
   const plan = store.plan(date);
@@ -515,7 +515,7 @@ export function acceptRebalance(planner: Planner, store: Store, id: string, now:
  * took into account. Null when there's nothing to offer.
  */
 export function rebalanceOffer(
-  store: Store,
+  store: StoreReads,
   now: Date,
 ): { mealsToCome: { slot: string; title: string }[] } | null {
   let today: TodaysMeals;

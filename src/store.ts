@@ -75,14 +75,31 @@ export const emptyCoachData = (): CoachData => ({
   profileDraft: null,
 });
 
+/** What can be read from a store or a snapshot of one. A new way to save doesn't belong here. */
+export type StoreReads = Pick<
+  Store,
+  | "profile"
+  | "profileDraft"
+  | "stays"
+  | "activeTrip"
+  | "trainingChoice"
+  | "plan"
+  | "plans"
+  | "checkIn"
+  | "checkIns"
+  | "mealLogs"
+>;
+
 /**
  * The profile, plans and check-ins, kept in one JSON file (data/coach.json by default).
- * Every call reads the file again, so the server and the `plan` command can both use it.
+ * Every call reads the file again, so the server and the `plan` command can both use it. Code that
+ * needs many answers at one moment takes a `snapshot`, which reads it once.
  * Writes go to a temp file first, so a crash never leaves half a file. ":memory:" keeps none.
  */
 export class Store {
   private readonly file: string | null;
-  private memory = emptyCoachData();
+  /** The data of a store without a file. Frozen, since every read shares it. */
+  private memory = deepFreeze(emptyCoachData());
 
   constructor(dataDir: string) {
     this.file = dataDir === ":memory:" ? null : path.join(dataDir, "coach.json");
@@ -94,10 +111,33 @@ export class Store {
   }
 
   private update(change: (data: CoachData) => void): void {
-    const data = this.data;
+    if (this.file) {
+      const data = this.data;
+      change(data);
+      writeJsonAtomic(this.file, data);
+      return;
+    }
+    const data = structuredClone(this.memory);
     change(data);
-    if (!this.file) return;
-    writeJsonAtomic(this.file, data);
+    // Another copy, so what the caller passed in or gets back isn't frozen with it.
+    this.memory = deepFreeze(structuredClone(data));
+  }
+
+  /**
+   * Everything saved as it is now, from one read of the file, for code that looks up many things
+   * and answers right away. It never sees a later change, so don't keep it: take a new one each
+   * time. Changing what it returns throws. A trip that ended before `today` is ended first, as in
+   * `activeTrip`.
+   */
+  snapshot(today: string): StoreReads {
+    let data = this.data;
+    if (data.trip?.active && tripIsOver(data.trip, today)) {
+      this.activeTrip(today);
+      data = this.data;
+    }
+    const copy = new Store(":memory:");
+    copy.memory = deepFreeze(data);
+    return copy;
   }
 
   get profile(): Profile | null {
@@ -429,6 +469,13 @@ export class Store {
     });
     return record;
   }
+}
+
+/** Freezes plain JSON data all the way down, so changing it throws instead of going unnoticed. */
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== "object" || Object.isFrozen(value)) return value;
+  for (const child of Object.values(value)) deepFreeze(child);
+  return Object.freeze(value);
 }
 
 function archive(data: CoachData, trip: Trip): Trip {

@@ -168,3 +168,36 @@ test("history returns the main meals and workouts of the days before a date", as
   assert.equal(history[0]?.workout?.exercises[0], "Bench press");
   assert.equal(history[1]?.workout, null);
 });
+
+for (const kind of ["file", "memory"] as const) {
+  const open = () => new Store(kind === "file" ? mkdtempSync(path.join(dir, "view-")) : ":memory:");
+
+  test(`what a snapshot returns can't be changed (${kind})`, () => {
+    const store = open();
+    store.saveProfile(profile({ allergies: "peanut" }));
+    store.saveCheckIn({ date: "2026-11-26", weightKg: 80 });
+    const snapshot = store.snapshot("2026-11-26");
+    assert.throws(() => (snapshot.profile!.allergies = ""), TypeError);
+    assert.throws(() => snapshot.profile!.trainingDays.push(6), TypeError);
+    assert.throws(() => (snapshot.checkIn("2026-11-26")!.weightKg = 90), TypeError);
+    assert.equal(store.profile?.allergies, "peanut");
+    assert.equal(snapshot.checkIn("2026-11-26")?.weightKg, 80);
+  });
+
+  test(`a snapshot stays as it was when the store is saved to (${kind})`, () => {
+    const store = open();
+    store.saveCheckIn({ date: "2026-11-26", weightKg: 80 });
+    const snapshot = store.snapshot("2026-11-26");
+    store.saveCheckIn({ date: "2026-11-26", weightKg: 79 });
+    assert.equal(snapshot.checkIn("2026-11-26")?.weightKg, 80);
+    assert.equal(store.checkIn("2026-11-26")?.weightKg, 79);
+  });
+}
+
+test("a store in memory keeps its own copy of what it's given", () => {
+  const store = new Store(":memory:");
+  const saved = profile({ allergies: "peanut" });
+  store.saveProfile(saved);
+  saved.allergies = "";
+  assert.equal(store.profile?.allergies, "peanut");
+});
