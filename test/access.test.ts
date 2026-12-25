@@ -294,7 +294,7 @@ test("passwords and registration are off, and password sessions don't count", as
   }
   assert.equal(auth.listUsers().length, before);
 
-  const { token: session } = auth.register("eve", "eve-password-123");
+  const { token: session } = await auth.register("eve", "eve-password-123");
   const headers = { cookie: `fdc_session=${session}`, authorization: `Bearer ${session}` };
   assert.equal((await send("GET", "/api/state", null, { headers })).status, 403);
   const state = JSON.parse((await send("GET", "/api/state", await token(), { headers })).text);
@@ -314,7 +314,7 @@ test("a malformed path gets an error, and the server stays up", async () => {
   assert.equal((await send("GET", "/health", null)).status, 200);
 });
 
-test("an Access account has no password, and never takes over a single-user coach.json", () => {
+test("an Access account has no password, and never takes over a single-user coach.json", async () => {
   const dir = mkdtempSync(path.join(tempRoot, "legacy-"));
   new Store(dir).saveProfile(profile({ name: "Owner" }));
   const store = new AuthStore(dir);
@@ -323,14 +323,14 @@ test("an Access account has no password, and never takes over a single-user coac
   assert.equal(store.storeFor(user.id).profile, null);
   assert.equal(store.legacyStore()?.profile?.name, "Owner");
   // A password account can't claim an email before its owner arrives, or sign in as them after.
-  assert.throws(() => store.register("sam@example.com", "long-password-123"), /Username must be/);
-  assert.throws(() => store.login("friend@example.com", "long-password-123"), /Username must be/);
+  await assert.rejects(store.register("sam@example.com", "long-password-123"), /Username must be/);
+  await assert.rejects(store.login("friend@example.com", "long-password-123"), /Username must be/);
 
   writeFileSync(
     path.join(dir, "auth.json"),
     JSON.stringify({ version: 1, users: { x: { id: "x", username: "x1", passwordHash: null } } }),
   );
-  assert.throws(() => new AuthStore(dir).login("x1", "anything"), /Invalid username or password/);
+  await assert.rejects(new AuthStore(dir).login("x1", "anything"), /Invalid username or password/);
 });
 
 test("the scheduler plans only for people on the AI list who are still allowed in", async () => {
