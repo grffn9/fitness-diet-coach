@@ -102,6 +102,7 @@ export function weightTrend(profile: Profile, checkIns: CheckIn[]): WeightTrend 
 /**
  * Daily calorie and macro targets from the profile, adjusted by the recent weight trend:
  * a stalled cut or bulk moves 150 kcal, and losing or gaining too fast moves it back.
+ * During pregnancy the trend can only raise calories, since weight gain is expected.
  */
 export function dailyTargets(
   profile: Profile,
@@ -120,7 +121,7 @@ export function dailyTargets(
   let adjust = GOAL_ADJUST[profile.goal];
   if (options.pregnancy && adjust < 0) {
     adjust = 0;
-    why.push("No calorie deficit during pregnancy.");
+    why.push("No weight-loss calorie deficit during pregnancy.");
   }
   let calories = tdee * (1 + adjust);
   why.push(
@@ -133,7 +134,7 @@ export function dailyTargets(
   if (rate !== null) {
     const pct = (rate / weight) * 100;
     if (profile.goal === "lose_fat" || profile.goal === "recomposition") {
-      if (rate > -0.1 && profile.goal === "lose_fat") {
+      if (rate > -0.1 && profile.goal === "lose_fat" && !options.pregnancy) {
         calories -= 150;
         why.push(`Weight is flat (${rate} kg/week) over recent weeks: −150 kcal.`);
       } else if (pct < -1) {
@@ -144,7 +145,7 @@ export function dailyTargets(
       if (rate < 0.05) {
         calories += 150;
         why.push(`Weight isn't rising (${rate} kg/week): +150 kcal.`);
-      } else if (pct > 0.5) {
+      } else if (pct > 0.5 && !options.pregnancy) {
         calories -= 100;
         why.push(`Gaining over 0.5% a week (${rate} kg/week): −100 kcal to limit fat gain.`);
       }
