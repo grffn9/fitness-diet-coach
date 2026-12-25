@@ -1555,6 +1555,7 @@ function createUiHarness(
     ["#shopping-status", makeMockNode()],
     ["#shopping-range", makeMockNode()],
     ["#build-shopping", makeMockNode()],
+    ["#retry-shopping", makeMockNode()],
     ["#travel-form", makeMockNode()],
     ["#travel-active", makeMockNode({ hidden: true })],
     ["#travel-msg", makeMockNode()],
