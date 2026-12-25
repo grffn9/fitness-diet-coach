@@ -52,7 +52,12 @@ import {
   RebalanceError,
   rebalanceOffer,
 } from "./rebalance.ts";
-import { buildShoppingList, DEFAULT_SHOPPING_DAYS, MAX_SHOPPING_DAYS } from "./shopping.ts";
+import {
+  buildShoppingList,
+  DEFAULT_SHOPPING_DAYS,
+  MAX_SHOPPING_DAYS,
+  withCurrentLabels,
+} from "./shopping.ts";
 import {
   acceptPantryMeal,
   discardPantryMeal,
@@ -66,7 +71,13 @@ import {
 } from "./swap.ts";
 import { DataFileError, type Store } from "./store.ts";
 import { EQUIPMENT_LABELS, FOOD_SOURCE_INFO, MAX_TRIP_DAYS, parseTrip } from "./travel.ts";
-import { EQUIPMENT, FOOD_SOURCES, type Profile, type PublicUser } from "./types.ts";
+import {
+  EQUIPMENT,
+  FOOD_SOURCES,
+  type Profile,
+  type PublicUser,
+  type ShoppingList,
+} from "./types.ts";
 import { addDays, extraSessionKeys, isoDate, needsClearance } from "./training.ts";
 
 const MAX_BODY_BYTES = 256 * 1024;
@@ -643,6 +654,12 @@ export function createServer(deps: ServerDeps): http.Server {
     return { user, store, planner };
   };
 
+  /** A saved shopping list, labelled for the diet rules as they are now. */
+  const shownList = (store: Store, list: ShoppingList) =>
+    withCurrentLabels(list, store.profile, isoDate((deps.now ?? (() => new Date()))()), (date) =>
+      store.plan(date),
+    );
+
   return http.createServer(async (req, res) => {
     const { host, origin } = req.headers;
     // TLS may terminate at a reverse proxy in front of this HTTP listener.
@@ -851,7 +868,8 @@ export function createServer(deps: ServerDeps): http.Server {
         case "GET /api/shopping-list": {
           const { store } = requireUserContext(req);
           const startDate = requestDate(url.searchParams.get("startDate"), "startDate");
-          return sendJson(res, 200, store.shoppingList(startDate), cors);
+          const list = store.shoppingList(startDate);
+          return sendJson(res, 200, list && shownList(store, list), cors);
         }
         case "GET /api/shopping-list/current": {
           // The list to shop from: the newest that still covers today or the next planned day.
@@ -860,7 +878,7 @@ export function createServer(deps: ServerDeps): http.Server {
           if (!profile) throw new HttpError(409, "Fill in your profile first");
           const now = (deps.now ?? (() => new Date()))();
           const list = store.newestShoppingList(isoDate(now), targetDate(profile, now));
-          return sendJson(res, 200, list, cors);
+          return sendJson(res, 200, list && shownList(store, list), cors);
         }
         case "POST /api/shopping-list":
         case "POST /api/shopping-list/generate": {
@@ -892,7 +910,7 @@ export function createServer(deps: ServerDeps): http.Server {
             now,
           );
           store.saveShoppingList(list);
-          return sendJson(res, 200, list, cors);
+          return sendJson(res, 200, shownList(store, list), cors);
         }
         case "PUT /api/shopping-list/check": {
           const { store } = requireUserContext(req);
@@ -907,7 +925,7 @@ export function createServer(deps: ServerDeps): http.Server {
           }
           const list = store.setShoppingItemChecked(startDate, body.key, body.checked);
           if (!list) throw new HttpError(404, "No such shopping list item");
-          return sendJson(res, 200, list, cors);
+          return sendJson(res, 200, shownList(store, list), cors);
         }
         case "GET /api/travel": {
           const { store } = requireUserContext(req);

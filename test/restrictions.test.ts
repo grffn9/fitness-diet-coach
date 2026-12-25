@@ -340,6 +340,81 @@ test("a list restricts nothing past its end or under a heading that forbids noth
   );
 });
 
+test("lines straight after a restriction heading are checked without bullets", () => {
+  const broken = ["Easy run", "Box jumps"];
+  const fine = ["Stationary cycle", "Goblet squat"];
+  for (const heading of [
+    "Avoid:",
+    "Avoid",
+    "**Avoid:**",
+    "Do not do the following:",
+    "Knee surgery in May. Avoid these for 6 weeks:",
+    "Movements to avoid:",
+    "Cannot do:",
+    "Restrictions:",
+    "Restrictions",
+    "Knee restrictions",
+    "Not allowed:",
+    "- Avoid:",
+  ]) {
+    assertFlags(`${heading}\nRunning\njumping.`, broken, fine);
+    assertFlags(`${heading}\r\n  Running\r\n  jumping`, broken, fine);
+  }
+  assertFlags("Restrictions:\nKnee: running\nno jumping", broken, fine);
+  assertFlags("Restrictions:\nno running\njumping", broken, fine);
+  assertFlags("Avoid:\nrunning until it is cleared\njumping", broken, fine);
+  assertFlags("Avoid:\nrunning is not safe\njumping", ["Box jumps"], fine);
+  assertFlags("Avoid:\nrunning\n- jumping", broken, fine);
+  assertFlags("Do not:\nstart running\ndo jumps", broken, fine);
+  assert.equal(cautioned("Avoid:\nsquats below parallel", ["Goblet squat"]).length, 1);
+});
+
+test("a list without bullets ends where the note turns to something else", () => {
+  const names = ["Goblet squat", "Glute bridge"];
+  for (const next of [
+    "\nsquats\nglute bridges",
+    "Home program:\nsquats\nglute bridges",
+    "Home program: squats\nglute bridges",
+    "Home program\nsquats\nglute bridges",
+    "Prescribed exercises\nsquats\nglute bridges",
+    "Allowed:\nsquats\nglute bridges",
+    "Allowed: squats, glute bridges",
+    "squats are fine\nglute bridges",
+    "Do squats\nglute bridges",
+    "Continue squats\nglute bridges",
+    "squats 3x10\nglute bridges 2 sets",
+    "squats daily\nglute bridges",
+    "She enjoys squats\nglute bridges",
+    "Can squat\nglute bridges",
+    "- squats 3 x 10\n- glute bridges",
+  ]) {
+    assertFlags(`Avoid:\nrunning\n${next}`, ["Easy run"], names);
+  }
+  assertFlags("- Avoid:\nrunning\n- squats", ["Easy run"], names);
+});
+
+test("lines without bullets restrict nothing after a heading that leaves nothing restricted", () => {
+  const names = ["Easy run", "Goblet squat"];
+  for (const note of [
+    "Restrictions:\nNone\nrunning\nsquats",
+    "Restrictions:\nNo known restrictions\nrunning\nsquats",
+    "Restrictions:\n\nrunning\nsquats",
+    "Restrictions lifted:\nrunning\nsquats",
+    "Restricted to:\nrunning\nsquats",
+    "No need to avoid:\nrunning\nsquats",
+    "Lunges not allowed\nrunning\nsquats",
+    "Avoid heavy lifts\nrunning\nsquats",
+  ]) {
+    assertFlags(note, [], names);
+  }
+});
+
+test("a line without a bullet doesn't cut off the bulleted list it introduces", () => {
+  for (const intro of ["  My knee is sore", "  Home program:", "  None", "  impact\n"]) {
+    assertFlags(`Avoid:\n${intro}\n- running`, ["Easy run"], ["Goblet squat"]);
+  }
+});
+
 test("a long note is read quickly, whatever it repeats", () => {
   for (const words of [
     "until ",
@@ -350,6 +425,8 @@ test("a long note is read quickly, whatever it repeats", () => {
     "a ",
     " ",
     "avoid:\n- ",
+    "avoid:\nrun\n",
+    "a\n",
     "avoid these ",
     "on the ",
     "e.g. ",

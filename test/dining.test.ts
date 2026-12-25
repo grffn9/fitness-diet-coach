@@ -349,6 +349,11 @@ test("a change that adds alcohol is reported when none is allowed", () => {
     "Don't skip the rum",
     "No extra shot of rum",
     "Rum on the side",
+    "Make it a mojito",
+    "Swap the virgin mojito for a mojito",
+    "Make it a virgin mojito and add rum",
+    "Add a splash of Baileys",
+    "Add a glass of rosé",
   ]) {
     const { warnings, problems } = colaCheck(change);
     assert.deepEqual(warnings, ["no alcohol allowed"], change);
@@ -377,6 +382,11 @@ test("a change that takes alcohol out isn't reported", () => {
     "Ask for the rum-free version",
     "Swap the cola for ginger beer",
     "Red wine vinegar on the side",
+    "Swap the mojito for a virgin mojito",
+    "Make it a virgin gin and tonic",
+    "Skip the splash of triple sec",
+    "Swap the rosé for sparkling water",
+    "Hold the Kahlúa",
   ]) {
     assert.deepEqual(colaCheck(change), { warnings: [], problems: [] }, change);
   }
