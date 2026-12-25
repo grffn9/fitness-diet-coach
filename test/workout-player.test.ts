@@ -371,7 +371,10 @@ test("signing out mid-workout stops the timer", async () => {
   const ui = workoutHarness(withRest("90 s"));
   await ui.tap("Start workout", "card");
   await ui.tap("Set 1 done");
-  ui.run("stopPlayer()");
+  assert.equal(ui.intervals.size, 1);
+  await ui.run("signOutUser()");
   assert.equal(ui.intervals.size, 0);
   assert.equal(ui.player(), "");
+  assert.equal(ui.$("#workout-view").hidden, true);
+  assert.equal(ui.$("#auth-view").hidden, false);
 });

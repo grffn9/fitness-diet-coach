@@ -220,6 +220,7 @@ async function api(method, url, body, { quiet = false } = {}) {
     // Makes Cloudflare Access answer 401 once its sign-in has expired, not redirect to a login page.
     headers["x-requested-with"] = "XMLHttpRequest";
   }
+  const epoch = sessionEpoch;
   const res = await fetch(resolveApiUrl(url), options);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -230,6 +231,8 @@ async function api(method, url, body, { quiet = false } = {}) {
     } else if (
       res.status === 401 &&
       !quiet &&
+      // A late reply to someone who has signed out says nothing about who is signed in now.
+      epoch === sessionEpoch &&
       url !== "/api/auth/login" &&
       url !== "/api/auth/register"
     ) {
@@ -341,6 +344,9 @@ function resetUserState() {
   $("#profile-form").reset();
   profilePage = 0;
   profileReached = 0;
+  for (const button of [$("#profile-next"), $("#profile-done")]) {
+    if (button) button.disabled = false;
+  }
   $("#checkin-form").reset();
   checkInDraft = null;
   checkInForm = { date: "", plan: null };
@@ -880,17 +886,21 @@ async function saveProfile(event, target) {
   const last = profilePage >= profilePages.length - 1;
   const finishing = target === undefined && (last || button?.id === "profile-done");
   const destination = target ?? profilePage + 1;
+  const epoch = sessionEpoch;
   try {
     const first = !state?.profile;
     // A copy, since rows can be added or removed while the save is on its way.
     const sentRows = [...placeRows];
+    let next;
     if (first && !finishing) {
       // A draft keeps the furthest page reached, so setup resumes there after a reload.
       const step = Math.max(profileReached, destination);
-      state = await api("PUT", "/api/profile/draft", { profile: readProfile(), step });
+      next = await api("PUT", "/api/profile/draft", { profile: readProfile(), step });
     } else {
-      state = await api("PUT", "/api/profile", readProfile());
+      next = await api("PUT", "/api/profile", readProfile());
     }
+    if (epoch !== sessionEpoch) return;
+    state = next;
     keepPlaceIds(sentRows, state.profile ?? state.draft?.profile);
     if (!finishing) {
       showProfilePage(destination);
@@ -908,6 +918,7 @@ async function saveProfile(event, target) {
       buildPlan();
     }
   } catch (error) {
+    if (epoch !== sessionEpoch) return;
     fill(
       errors,
       error.problems?.length
@@ -921,7 +932,7 @@ async function saveProfile(event, target) {
     errors.hidden = false;
     errors.scrollIntoView({ block: "center" });
   } finally {
-    if (button) button.disabled = false;
+    if (button && epoch === sessionEpoch) button.disabled = false;
   }
 }
 
@@ -4379,10 +4390,15 @@ async function startTrip(event) {
     primaryFoodSource: f.primaryFoodSource.value,
     foodNotes: f.foodNotes.value.trim(),
   };
+  const epoch = sessionEpoch;
   try {
     await api("POST", "/api/travel", body);
-    state = await api("GET", "/api/state");
+    if (epoch !== sessionEpoch) return;
+    const next = await api("GET", "/api/state");
+    if (epoch !== sessionEpoch) return;
+    state = next;
   } catch (error) {
+    if (epoch !== sessionEpoch) return;
     travelMessage(
       `Couldn't start the trip: ${(error.problems ?? [error.message]).join("; ")}`,
       true,
@@ -4396,10 +4412,15 @@ async function startTrip(event) {
 }
 
 async function endTrip() {
+  const epoch = sessionEpoch;
   try {
     await api("POST", "/api/travel/end", {});
-    state = await api("GET", "/api/state");
+    if (epoch !== sessionEpoch) return;
+    const next = await api("GET", "/api/state");
+    if (epoch !== sessionEpoch) return;
+    state = next;
   } catch (error) {
+    if (epoch !== sessionEpoch) return;
     travelMessage(`Couldn't end the trip: ${error.message}`, true);
     return;
   }
@@ -4408,42 +4429,50 @@ async function endTrip() {
   loadDining();
 }
 
-async function buildTripPlan() {
+/**
+ * Has the plan for the day shown built, and updates `state` with how that went. Returns the day and
+ * the error, if any, or null when the person who asked has signed out meanwhile.
+ */
+async function requestPlan(url) {
+  const epoch = sessionEpoch;
   const date = dayDate();
   building = true;
   state.planning = [...(state.planning ?? []), date];
   renderDashboard();
+  let plan = null;
+  let error = null;
   try {
-    const plan = await api("POST", "/api/travel/plan", { date });
-    state = await api("GET", "/api/state");
-    state.plans[date] = plan;
-    travelMessage(`Trip plan ready for ${shortDate(date)}.`);
-  } catch (error) {
-    state = await api("GET", "/api/state");
-    travelMessage(withProfileLink("Couldn't build the trip plan", error), true);
-  } finally {
-    building = false;
+    plan = await api("POST", url, { date });
+  } catch (failure) {
+    error = failure;
+  }
+  if (epoch !== sessionEpoch) return null;
+  const next = await api("GET", "/api/state").catch(() => null);
+  if (epoch !== sessionEpoch) return null;
+  building = false;
+  // Without a connection the page goes on with what it had, and stops waiting for this build.
+  state = next ?? { ...state, planning: state.planning?.filter((day) => day !== date) };
+  if (plan) state.plans[date] = plan;
+  return { date, error };
+}
+
+async function buildTripPlan() {
+  const built = await requestPlan("/api/travel/plan");
+  if (!built) return;
+  if (built.error) {
+    travelMessage(withProfileLink("Couldn't build the trip plan", built.error), true);
+  } else {
+    travelMessage(`Trip plan ready for ${shortDate(built.date)}.`);
   }
   renderDashboard();
   loadModels();
 }
 
 async function buildPlan() {
-  const date = dayDate();
-  building = true;
-  state.planning = [...(state.planning ?? []), date];
-  renderDashboard();
-  try {
-    const plan = await api("POST", "/api/plan", { date });
-    state = await api("GET", "/api/state");
-    state.plans[date] = plan;
-    buildFailure = null;
-  } catch (error) {
-    state = await api("GET", "/api/state");
-    buildFailure = { date, error, planAt: state.plans?.[date]?.createdAt };
-  } finally {
-    building = false;
-  }
+  const built = await requestPlan("/api/plan");
+  if (!built) return;
+  const { date, error } = built;
+  buildFailure = error && { date, error, planAt: state.plans?.[date]?.createdAt };
   renderDashboard();
   // The build used the AI of that moment, which may not be the one this page last heard of.
   loadModels();
@@ -5058,18 +5087,24 @@ async function loadShopping() {
 }
 
 async function buildShopping() {
+  const epoch = sessionEpoch;
   const start = shoppingStart();
   generatingShopping = true;
   $("#shopping-status").textContent = "Building the list… planning any missing days.";
   $("#shopping-status").className = "muted small";
   renderShopping();
   try {
-    shopping = await api("POST", "/api/shopping-list", {
+    const made = await api("POST", "/api/shopping-list", {
       startDate: start,
       days: SHOPPING_DAYS,
     });
-    state = await api("GET", "/api/state");
+    if (epoch !== sessionEpoch) return;
+    shopping = made;
+    const next = await api("GET", "/api/state");
+    if (epoch !== sessionEpoch) return;
+    state = next;
   } catch (error) {
+    if (epoch !== sessionEpoch) return;
     generatingShopping = false;
     renderShopping();
     fill($("#shopping-status"), ...withProfileLink("Couldn't build the list", error));
@@ -5083,13 +5118,15 @@ async function buildShopping() {
 }
 
 async function toggleShoppingItem(startDate, key, checked, box) {
+  const epoch = sessionEpoch;
   try {
     const saved = await api("PUT", "/api/shopping-list/check", { startDate, key, checked });
     // A new list may have replaced this one meanwhile.
-    if (shopping?.startDate !== startDate) return;
+    if (epoch !== sessionEpoch || shopping?.startDate !== startDate) return;
     shopping = saved;
     renderShopping();
   } catch (error) {
+    if (epoch !== sessionEpoch) return;
     box.checked = !checked;
     $("#shopping-status").textContent = `Couldn't save that: ${error.message}`;
     $("#shopping-status").className = "error small";
