@@ -206,6 +206,45 @@ test("the drink is checked against the same rules as the ingredients", () => {
   }
 });
 
+test("a planned meal's food counts as left out only when the text clearly says so", () => {
+  const p = profile({ allergies: "peanuts, milk, eggs", constraints: ["gluten_free"] });
+  const caught = [
+    "Zero-lactose milk",
+    "No-butter cream sauce",
+    "Zero fat milk",
+    "Tiramisu (no raw eggs)",
+    "Porridge, no whole milk",
+    "No-bake peanut bars",
+    "No-cook peanut noodles",
+    "No-bake oat or peanut bars",
+    "No added sugar jam or peanut spread",
+    "No garlic bread",
+    "No sugar added peanut spread",
+    "Noodles with or without peanuts",
+    "Can't be made without eggs",
+    "Dairy-free sauce for cheese",
+    // Ordering words mean something else in a recipe.
+    "Remove the peanut noodles from the heat",
+    "Hold the cheese in the fridge",
+    "Skip the cheese",
+    "Swap the milk for water",
+    "Leave out the butter to soften",
+    "Avoid browning the butter",
+    "Add the milk without boiling",
+  ];
+  assert.deepEqual(reported(p, caught), caught);
+  const fine = [
+    "Coffee, no milk",
+    "Granola without any peanuts",
+    "Salad (no eggs or cheese)",
+    "Oat milk instead of milk",
+    "Curry free of peanuts",
+    "Does not contain eggs",
+    "Tea, zero added milk",
+  ];
+  assert.deepEqual(reported(p, fine), []);
+});
+
 test("dairy_free and gluten_free catch more cheeses, breads and plurals", () => {
   const dairy = ["buttermilk", "gouda", "2 cheeses", "cheeseburger", "gruyère"];
   assert.deepEqual(reported(profile({ constraints: ["dairy_free"] }), dairy), dairy);

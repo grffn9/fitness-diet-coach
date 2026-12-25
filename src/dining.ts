@@ -357,7 +357,7 @@ ${SAFETY}
 Recommend ONLY meals and drinks that actually appear on the provided menu (never invent dishes or drinks absent from the menu).
 Every allergy, dietary constraint, diet style, medical condition, and medication interaction is a hard rule: never recommend a dish or drink that breaks one. Avoid the user's dislikes.
 Rank meals (best fit first, rank 1, 2, 3...) and drinks (rank 1, 2, 3...) tailored to the user's remaining daily macros: prioritize hitting remaining protein without exceeding remaining calories, carbs, or fat.
-Include practical ordering modifications (such as sauce or dressing on the side, swap fries for steamed vegetables, no croutons, grilled instead of fried) so the dish fits safely.
+Include practical ordering modifications (such as sauce or dressing on the side, swap fries for steamed vegetables, no croutons, grilled instead of fried) so the dish fits safely. Write each modification as its own short entry, such as "no cheese" or "swap the fries for salad", and never add something the hard rules forbid. Put allergy reminders and questions for the kitchen in notes, not in modifications.
 Respect drinking preferences and maxAlcoholicDrinksToday: when maxAlcoholicDrinksToday is 0, recommend ONLY non-alcoholic drinks (alcoholDrinks: 0) that match the user's drinking notes; when maxAlcoholicDrinksToday > 0, include at most that many standard alcoholic drinks in any recommended drink alongside great non-alcoholic options, and count drink calories/carbs toward remaining macros.
 When a travel section is present, the user is away from home: factor in the trip location, food source, and food notes.
 When a menu photo is attached, read the dishes, descriptions, and drinks directly from the attached image.
@@ -445,9 +445,6 @@ function parseItems(rawList: unknown, category: "meal" | "drink"): DiningRecomme
   parsed.sort((a, b) => a.rank - b.rank);
   return parsed.map((item, i) => ({ ...item, rank: i + 1 }));
 }
-
-const NEGATED_SPAN =
-  /\b(?:no|without|free of|hold|skip|omit|avoid)\s+(?:(?!\b(?:with|topped|served|contains|including)\b)[^,.;:()])+/gi;
 
 const MENU_STOPWORDS = new Set([
   "and",
@@ -551,10 +548,6 @@ export function matchesSubmittedMenu(itemName: string, menuText: string): boolea
   return containers.every((c) => menuTokens.has(c));
 }
 
-function stripNegations(text: string): string {
-  return text.replace(NEGATED_SPAN, " ");
-}
-
 function inspectItemRules(
   item: DiningRecommendationItem,
   profile: Profile,
@@ -567,18 +560,11 @@ function inspectItemRules(
   const softWarnings = new Set<string>();
   const problems: string[] = [];
 
-  const fields: { label: string; text: string }[] = [
-    { label: item.name, text: item.name },
-    ...item.ingredients.map((ing) => ({ label: ing, text: ing })),
-    ...(item.description
-      ? [{ label: item.description, text: stripNegations(item.description) }]
-      : []),
-  ];
-
-  for (const field of fields) {
-    for (const label of brokenRules(rules, field.text)) {
-      problems.push(`breaks the user's rules: '${field.label}' (${label}). Replace or fix it.`);
-      if (label.startsWith("dislike:")) softWarnings.add(`${field.label} (${label})`);
+  const dish = [item.name, item.description, ...item.ingredients];
+  for (const [i, text] of [...dish, ...item.modifications].entries()) {
+    for (const label of brokenRules(rules, text, i >= dish.length)) {
+      problems.push(`breaks the user's rules: '${text}' (${label}). Replace or fix it.`);
+      if (label.startsWith("dislike:")) softWarnings.add(`${text} (${label})`);
       else hardReasons.add(label);
     }
   }
