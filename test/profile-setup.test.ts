@@ -431,8 +431,10 @@ test("editing a set-up profile saves each page to the profile and opens any sect
     assert.equal(store.profileDraft, null);
     assert.equal(ui.views.length, 0, "saving a page stays on the profile");
 
+    // A new planning time can bring in another shopping list, so it's read again.
+    ui.run('loadShopping = () => views.push("shopping read")');
     await ui.submit(ui.byId("#profile-done"));
-    assert.equal(ui.views.at(-1), "dashboard");
+    assert.deepEqual(ui.views, ["dashboard", "shopping read"]);
 
     // The dashboard's "manage locations" link opens the page that holds them.
     const places = LEGENDS.indexOf("Where you train and eat");
