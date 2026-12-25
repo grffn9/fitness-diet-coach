@@ -676,8 +676,10 @@ export function restrictionStem(word: string): string {
 }
 
 function keywords(text: string): string[] {
+  // "Push-up" and "pull ups" are one word each, or "up" and "ups" wouldn't meet.
   return text
     .toLowerCase()
+    .replace(/([a-z]{3})[- ]up(s?)\b/g, "$1up$2")
     .replace(/[^a-z0-9\s]/g, " ")
     .split(/\s+/)
     .filter((w) => w.length >= 3 && !/\d/.test(w) && !STOP_WORDS.has(w))
@@ -699,6 +701,156 @@ function matchesKeywords(haystack: string, targetWords: string[]): boolean {
     (w) => hayWords.has(w) || rawWords.some((h) => h.startsWith(w)),
   ).length;
   return hits >= Math.min(2, targetWords.length);
+}
+
+const stems = (words: string): Set<string> => new Set(words.split(" ").map(restrictionStem));
+
+// Words that say nothing about which movement is meant.
+const FILLER = stems(
+  "any all other such like also especially including include involving involve that do doing perform performing use using your kind kinds type types",
+);
+// Words for training or therapy as a whole. On their own they name no movement.
+const GENERIC = stems(
+  "train training workout workouts session sessions therapy therapies occupational physical routine program",
+);
+const BODY_PARTS = stems(
+  "knee shoulder hip ankle wrist elbow neck spine hand foot chest back leg arm body upper lower left right",
+);
+// Words that describe a movement named after them: "barbell or dumbbell rows".
+const MODIFIERS = new Set([
+  ...BODY_PARTS,
+  ...stems(
+    "barbell dumbbell kettlebell band banded cable machine smith front overhead side lateral reverse incline decline flat single double box broad wide narrow close bent seated standing weighted loaded goblet sumo romanian bulgarian",
+  ),
+]);
+
+// Something that happens on most days. "Before" or "after" one of these is about when to train,
+// unless it goes on to an assessment ("before PT clears it"), which ends the restriction for good.
+const DAILY_EVENT =
+  "(?:(?:or|and|before|after|the|your|my|an?|any|each|every|doing|completing|finishing|hand|leg|strength)\\s+)*" +
+  "(?:ot|pt|occupational therapy|physical therapy|physio|therapy|workouts?|work(?:ing)? out|train(?:ing)?|lifting|exercis(?:e|es|ing)|sessions?|meals?|eating|breakfast|lunch|dinner|bed|bedtime|sleep|noon|\\d{1,2}(?::\\d\\d)?\\s*[ap]m)\\b" +
+  "(?!\\s+(?:clear|approv|ok|sign|allow|say|agree|eval|assess|review|discharge))";
+
+// Where a restriction turns to how long it lasts, why, or what lifts it. The movement before that
+// is off limits today, so this part is dropped and the movement is still checked.
+const LIMIT = new RegExp(
+  [
+    "\\b(?:for|during|in|over|through|within|until|till|before|after)\\s+(?:(?!hours?\\b|minutes?\\b)\\S+\\s+){0,5}(?:weeks?|months?|years?)\\b",
+    "\\bfor\\s+(?:(?!hours?\\b|minutes?\\b)\\S+\\s+){0,5}days?\\b",
+    `\\bfor\\s+(?!more\\b|longer\\b|over\\b)(?:\\S+\\s+){0,4}hours?\\b(?!.*\\b(?:before|after)\\s+${DAILY_EVENT})`,
+    `\\b(?:until|till)\\b(?!.*\\b(?:before|after)\\s+${DAILY_EVENT})`,
+    `\\b(?:before|after|following|since)\\b(?!\\s+(?:\\S+\\s+){0,2}(?:hours?|minutes?)\\b)(?!\\s+${DAILY_EVENT})`,
+    "\\b(?:for (?:now|the moment|the time being|a while|some time)|at (?:the moment|this time|any time|all)|right now|currently|yet|any ?more|this (?:week|month|year))\\b",
+    "\\b(?:due to|because|unless|except|without (?:\\S+\\s+){0,3}(?:clearance|approval|permission))\\b",
+  ].join("|"),
+  "i",
+);
+
+function withoutLimit(text: string): string {
+  const at = text.search(LIMIT);
+  return at < 0 ? text : text.slice(0, at);
+}
+
+// "No pain with squats", "no more than 3 sets" and "don't skip" don't forbid what they go on to
+// list, so these are only compared as one phrase.
+const NOT_A_BAN =
+  /^(?:(?:known|current|new|major|significant|real|other|recent|past)\s+)*(?:pain|issues?|problems?|trouble|difficulty|discomfort|symptoms?|swelling|injur(?:y|ies)|surger(?:y|ies)|conditions?|concerns?|history|restrictions?|limitations?|limits?|need|reason|longer|more than|skip|miss|forget|neglect|avoid|stop)\b/i;
+
+const RESTRICTION_CUE = /\b(no|avoid|do not|don't|dont|never|limit|skip|exclude)\b:?\s+/gi;
+const LIST_SEPARATOR = /\b(?:and|or|nor|plus)\b|[&+]|(?<=[a-z]{3})\/(?=[a-z]{3})/i;
+const PERMITTED = /\b(?:instead|ok(?:ay)?|allowed|(?:is|are) (?:fine|safe|good|encouraged))\b/i;
+const INSTRUCTION =
+  /^\s*(?:(?:then|so|please|also)\s+)*(?:keep|focus|only|just|try|start|continue|prefer|stick|substitute|swap|replace|switch|choose)\b/i;
+
+interface Restriction {
+  /** What the note says after "no", "avoid" and the like, for the problem message. */
+  text: string;
+  /** The keywords of each movement it names. */
+  movements: string[][];
+}
+
+/** The movements that injury and clinician notes forbid. Limits on when to train name none. */
+function parseRestrictions(notes: string): Restriction[] {
+  const restrictions: Restriction[] = [];
+  for (const sentence of notes.replace(/[\u2018\u2019\u02bc`]/g, "'").split(/[.;\n]+/)) {
+    // A later cue starts its own restriction, except one that is part of the wording before it,
+    // such as "no need to avoid" or "never skip".
+    const cues = [...sentence.matchAll(RESTRICTION_CUE)].filter(
+      (cue, i) =>
+        i === 0 ||
+        /^(?:no|do not|don't|dont|never)$/i.test(cue[1] ?? "") ||
+        /(?:[,(/&\u2013\u2014-]|\b(?:and|or|but|then|please))\s*$/i.test(
+          sentence.slice(0, cue.index),
+        ),
+    );
+    cues.forEach((cue, i) => {
+      const text = sentence
+        .slice(cue.index + cue[0].length, cues[i + 1]?.index)
+        .replace(/(?:[\s,(/&\u2013\u2014-]|\b(?:and|or|but|then|please)\s*$)+$/i, "")
+        .trim();
+      const movements = restrictedMovements(text);
+      if (movements.length) restrictions.push({ text, movements });
+    });
+  }
+  return restrictions;
+}
+
+function restrictedMovements(text: string): string[][] {
+  const clause =
+    text
+      .replace(/\([^()]*\)/g, (aside) => (PERMITTED.test(aside) ? " " : aside))
+      .split(/\b(?:but|however|although)\b/i)[0] ?? "";
+  const segments = clause.split(/,|\s-+\s|[\u2013\u2014]/);
+  const isList = /\b(?:or|nor)\b/i.test(clause);
+  const isAllowed = (item: string) =>
+    PERMITTED.test(item) ||
+    INSTRUCTION.test(item) ||
+    // "Do not run, do squats or jump" goes on forbidding; "no running, do yoga" doesn't.
+    (!isList && /^\s*(?:do|use|perform)\b/i.test(item));
+
+  const items: string[] = [];
+  if (NOT_A_BAN.test(clause)) {
+    const phrase = withoutLimit(segments[0] ?? "");
+    if (!TIMING_RESTRICTION.test(phrase)) items.push(phrase);
+  } else {
+    segments: for (const [i, segment] of segments.entries()) {
+      if (i > 0 && isAllowed(withoutLimit(segment))) break;
+      if (TIMING_RESTRICTION.test(withoutLimit(segment))) {
+        // ", within 2 hours of OT" is about everything listed before it.
+        if (/^\s*(?:(?:on|at) )?(?:the same|before|after|within|until|till)\b/i.test(segment)) {
+          return [];
+        }
+        break;
+      }
+      for (const part of segment.split(LIST_SEPARATOR)) {
+        const item = withoutLimit(part);
+        if (items.length && isAllowed(item)) break segments;
+        items.push(item);
+      }
+    }
+  }
+
+  const movements: { words: string[]; plural: boolean }[] = [];
+  for (const item of items) {
+    let words = keywords(item).filter((w) => !FILLER.has(w));
+    if (words.every((w) => GENERIC.has(w))) continue;
+    // "Loading knees and shoulders" is about loading both.
+    const previous = movements.at(-1)?.words ?? [];
+    if (words.every((w) => BODY_PARTS.has(w)) && BODY_PARTS.has(previous.at(-1) ?? "")) {
+      words = [...previous.filter((w) => !BODY_PARTS.has(w)), ...words];
+    }
+    movements.push({ words, plural: /s\s*$/i.test(item) });
+  }
+  // "Barbell or dumbbell rows" is about rows with either, but "barbells or dumbbell rows" isn't.
+  for (let i = movements.length - 2; i >= 0; i--) {
+    const movement = movements[i];
+    const next = movements[i + 1]?.words ?? [];
+    if (!movement || movement.plural || !movement.words.every((w) => MODIFIERS.has(w))) continue;
+    if (next.some((w) => MODIFIERS.has(w))) {
+      movement.words = [...movement.words, ...next.filter((w) => !MODIFIERS.has(w))];
+    }
+  }
+  return movements.map((movement) => movement.words);
 }
 
 const EXERCISE_EQUIPMENT_PATTERNS: [EquipmentCategory, RegExp][] = [
@@ -799,20 +951,13 @@ export function checkWorkoutSafety(
   const restrictionSources = [...therapies.map((t) => t.clinicianRestrictions), profile.injuries]
     .filter(Boolean)
     .join("\n");
-  const restrictionPhrases: string[] = [];
-  const restrictRe = /\b(?:no|avoid|do not|don't|limit|skip|exclude)\s+([^,.;\n]+)/gi;
-  let m: RegExpExecArray | null;
-  while ((m = restrictRe.exec(restrictionSources)) !== null) {
-    const phrase = m[1]?.trim();
-    if (phrase && !TIMING_RESTRICTION.test(phrase)) restrictionPhrases.push(phrase);
-  }
+  const restrictions = parseRestrictions(restrictionSources);
 
   const movementNames = [...allExercises.map((e) => e.name), ...plan.warmup, ...plan.cooldown];
   for (const name of movementNames) {
-    for (const phrase of restrictionPhrases) {
-      const words = keywords(phrase);
-      if (words.length && matchesKeywords(name, words)) {
-        problems.push(`breaks clinician/injury restriction ("${phrase}"): "${name}"`);
+    for (const { text, movements } of restrictions) {
+      if (movements.some((words) => matchesKeywords(name, words))) {
+        problems.push(`breaks clinician/injury restriction ("${text}"): "${name}"`);
       }
     }
     for (const [flag, pattern, reason] of FLAG_FORBIDDEN_EXERCISES) {
