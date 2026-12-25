@@ -90,6 +90,73 @@ test("aggregation sums quantities across the week and merges plurals", () => {
   assert.equal(mixed.filter((i) => i.name === "oat").length, 2);
 });
 
+test("parseIngredient keeps a food's name when its description has commas", () => {
+  const name = (text: string) => parseIngredient(text)?.name;
+  assert.deepEqual(parseIngredient("150 g boneless, skinless chicken breast"), {
+    name: "boneless skinless chicken breast",
+    unit: "g",
+    quantity: 150,
+  });
+  assert.deepEqual(parseIngredient("1 large, ripe avocado"), {
+    name: "large ripe avocado",
+    unit: "",
+    quantity: 1,
+  });
+  assert.equal(name("200 g peeled, deveined shrimp"), "peeled deveined shrimp");
+  assert.equal(name("1 cup low-fat, sugar-free, plain yogurt"), "low-fat sugar-free plain yogurt");
+  assert.equal(name("1 cup low fat, sugar free yogurt"), "low fat sugar free yogurt");
+  assert.equal(name("1 large (about 200 g), ripe mango, diced"), "large ripe mango");
+});
+
+test("parseIngredient leaves out preparation notes after the food", () => {
+  const name = (text: string) => parseIngredient(text)?.name;
+  assert.equal(name("1 clove garlic, minced"), "clove garlic");
+  assert.equal(name("150 g chicken breast, boneless, skinless"), "chicken breast");
+  assert.equal(
+    name("150 g boneless, skinless chicken breast, sliced"),
+    name("boneless skinless chicken breast"),
+  );
+  assert.equal(name("1 tbsp flaxseed, ground"), "flaxseed");
+  assert.equal(name("salt, to taste"), "salt");
+  // Words that can describe a food but are the food here.
+  assert.equal(name("50 g brown sugar, packed"), "brown sugar");
+  assert.equal(name("1 medium orange, peeled"), "medium orange");
+});
+
+test("parseIngredient reads thousands separators and fluid ounces", () => {
+  assert.deepEqual(parseIngredient("1,000 g rice"), { name: "rice", unit: "g", quantity: 1000 });
+  assert.equal(parseIngredient("1,000g rice")?.quantity, 1000);
+  assert.equal(parseIngredient("1,000-1,200 g potatoes")?.quantity, 1200);
+  for (const text of ["8 fl oz milk", "8 fl. oz. milk", "8 fluid ounces of milk"]) {
+    const milk = parseIngredient(text);
+    assert.deepEqual([milk?.name, milk?.unit], ["milk", "ml"], text);
+    assert.equal(Math.round(milk?.quantity ?? 0), 237, text);
+  }
+  const [milk] = aggregateIngredients([dayPlan(START, ["8 fl oz milk", "100 ml milk"])]).filter(
+    (i) => i.name === "milk",
+  );
+  assert.equal(milk?.amount, "336.6 ml");
+});
+
+test("singular and plural names share a line", () => {
+  for (const [one, many] of [
+    ["tomato", "tomatoes"],
+    ["strawberry", "strawberries"],
+    ["peach", "peaches"],
+    ["radish", "radishes"],
+    ["bay leaf", "bay leaves"],
+    ["cookie", "cookies"],
+    ["olive", "olives"],
+    ["quiche", "quiches"],
+  ] as const) {
+    const items = aggregateIngredients([dayPlan(START, [`1 ${one}`, `2 ${many}`])]);
+    assert.deepEqual(
+      items.filter((i) => i.unit === "").map((i) => [i.name, i.amount]),
+      [[one, "3"]],
+    );
+  }
+});
+
 test("a list only covers the requested days and notes days without a plan", () => {
   const list = buildShoppingList(profile(), week().slice(0, 5), START, 7);
   assert.deepEqual(
@@ -155,6 +222,36 @@ test("ingredients that break the user's diet are flagged", () => {
   assert.ok(omnivore.items.every((i) => i.flags.length === 0));
 });
 
+test("items are flagged from the ingredient as the plan wrote it", () => {
+  const flags = (overrides: Record<string, unknown>, lunch: string[]) =>
+    buildShoppingList(profile(overrides), [dayPlan(START, lunch)], START, 1)
+      .items.filter((i) => i.flags.length)
+      .map((i) => [i.name, i.flags]);
+  assert.deepEqual(flags({ allergies: "nuts" }, ["30 g mixed nuts"]), [
+    ["mixed nut", ["allergy: nuts"]],
+  ]);
+  assert.deepEqual(flags({ allergies: "nuts" }, ["1 energy bar (contains almonds)"]), [
+    ["energy bar", ["allergy: nuts"]],
+  ]);
+  assert.deepEqual(
+    flags({ constraints: ["gluten_free"] }, ["80 g noodles", "20 g breadcrumbs", "5 crackers"]),
+    [
+      ["breadcrumb", ["gluten"]],
+      ["cracker", ["gluten"]],
+      ["noodle", ["gluten"]],
+    ],
+  );
+  assert.deepEqual(flags({ constraints: ["low_fodmap"] }, ["100 g black beans"]), [
+    ["black bean", ["high FODMAP"]],
+  ]);
+  // One line for both, flagged once for each rule that either breaks.
+  const bars = ["1 energy bar", "1 energy bar (contains almonds)", "1 energy bar (almonds, milk)"];
+  assert.deepEqual(flags({ allergies: "nuts, milk" }, bars), [
+    ["energy bar", ["allergy: nuts", "allergy: milk"]],
+  ]);
+  assert.deepEqual(flags({ allergies: "nuts" }, ["1 energy bar (no nuts)"]), []);
+});
+
 test("regenerating keeps ticks for items that are still on the list", () => {
   const first = buildShoppingList(profile(), week(), START);
   first.items.find((i) => i.name === "chicken breast")!.checked = true;
@@ -187,6 +284,40 @@ test("a list keeps ticks from an overlapping one unless its added days need the 
   for (const item of gap.items) item.checked = true;
   const filled = buildShoppingList(profile(), week(), START, 7, gap);
   assert.equal(filled.items.find((i) => i.name === "lentil")?.checked, false);
+});
+
+test("a list saved under the old item names still loads, and its ticks carry over", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "coach-shopping-"));
+  try {
+    const plans = week(["2 tomatoes", "8 fl oz milk", "80 g blueberries", "1 peach", "2 peaches"]);
+    const saved = buildShoppingList(profile(), plans, START);
+    const old = (name: string, unit: string, quantity: number, checked: boolean) => ({
+      ...{ key: `${name}|${unit}`, name, unit, quantity, amount: `${quantity} ${unit}`.trim() },
+      ...{ uses: 7, flags: [], checked },
+    });
+    saved.items = [
+      old("tomatoe", "", 14, false),
+      old("fl oz milk", "", 56, true),
+      old("blueberrie", "g", 560, true),
+      old("peach", "", 7, true),
+      old("peache", "", 14, false),
+    ];
+    new Store(dir).saveShoppingList(saved);
+
+    const store = new Store(dir);
+    assert.deepEqual(store.shoppingList(START), saved);
+    const ticked = store.setShoppingItemChecked(START, "tomatoe|", true);
+    assert.equal(ticked?.items[0]?.checked, true);
+
+    const next = buildShoppingList(profile(), plans, START, 7, store.shoppingList(START));
+    const checked = (name: string) => next.items.find((i) => i.name === name)?.checked;
+    assert.equal(checked("tomato"), true);
+    assert.equal(checked("milk"), true);
+    assert.equal(checked("blueberry"), true);
+    assert.equal(checked("peach"), false, "one of the two old lines wasn't bought");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the store finds the newest list that covers any of the days", () => {
