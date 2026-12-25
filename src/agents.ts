@@ -2,6 +2,8 @@ import type { ChatMessage, RunEvent } from "model-backends";
 import type { AskOptions } from "./app.ts";
 import { dayIntake } from "./intake.ts";
 import {
+  breaksDietRule,
+  checkDrinks,
   checkMealCooldown,
   checkMealLimits,
   checkMeals,
@@ -16,7 +18,7 @@ import { dietTravelPrompt, exerciseTravelPrompt } from "./travel.ts";
 import {
   availableEquipment,
   checkWorkoutRotation,
-  checkWorkoutSafety,
+  inspectWorkout,
   extraSessionKeys,
   FLAG_RULES,
   needsClearance,
@@ -66,7 +68,15 @@ export const WEEKDAYS = [
   "Saturday",
 ];
 
-export type Check<T> = { value: T; problems: string[] } | { value: null; problems: string[] };
+/**
+ * A checked answer. `unsafe` is true when it breaks an allergy, diet, injury, clinician, alcohol
+ * or intensity limit, or is empty, so there is nothing to call safe. Checks with no such limits
+ * leave it out.
+ */
+export type Check<T> = ({ value: T } | { value: null }) & {
+  problems: string[];
+  unsafe?: boolean;
+};
 
 /** Runs a prompt and returns the full answer text and the model that wrote it. */
 export async function collectText(
@@ -99,8 +109,10 @@ export function extractJson(text: string): unknown {
 }
 
 /**
- * Asks for JSON and checks it. On a parse failure or problems, asks once more with the
- * problems listed. Returns the last valid value with any problems that remain.
+ * Asks for JSON and checks it. On a parse failure or problems, asks again with the problems
+ * listed, up to `attempts` times. Returns the first answer without problems, else the best valid
+ * one with the problems it has: a safe answer beats an unsafe one, then fewer problems wins, and
+ * on a tie the earlier answer is kept.
  */
 export async function askChecked<T>(
   app: Asker,
@@ -112,6 +124,7 @@ export async function askChecked<T>(
 ): Promise<{ value: T; problems: string[]; model: string }> {
   const messages: ChatMessage[] = [{ role: "user", content: prompt }];
   let best: { value: T; problems: string[]; model: string } | null = null;
+  let bestUnsafe = false;
   let lastError = "";
   for (let attempt = 1; attempt <= attempts; attempt++) {
     const { text, model } = await collectText(app, messages, options, progress);
@@ -122,10 +135,14 @@ export async function askChecked<T>(
       result = { value: null, problems: [error instanceof Error ? error.message : String(error)] };
     }
     if (result.value !== null) {
-      if (!best || result.problems.length < best.problems.length) {
-        best = { value: result.value, problems: result.problems, model };
+      const { value, problems, unsafe = false } = result;
+      if (!problems.length) return { value, problems, model };
+      const better =
+        !best || (unsafe === bestUnsafe ? problems.length < best.problems.length : bestUnsafe);
+      if (better) {
+        best = { value, problems, model };
+        bestUnsafe = unsafe;
       }
-      if (!result.problems.length) return best;
     }
     lastError = result.problems.join("\n");
     if (attempt < attempts) {
@@ -481,6 +498,8 @@ export function checkWorkout(
     extraSessions: extras.slice(0, allowed),
   };
   const problems: string[] = [];
+  const empty = ctx.trainingDay && exercises.length === 0;
+  let unsafe = empty;
   if (extras.length > allowed) {
     problems.push(
       allowed === 0
@@ -488,22 +507,22 @@ export function checkWorkout(
         : `extraSessions has ${extras.length} sessions; plan at most ${allowed} extra session${allowed === 1 ? "" : "s"} (${allowed + 1} a day in all)`,
     );
   }
-  if (ctx.trainingDay && exercises.length === 0) problems.push("exercises is empty");
+  if (empty) problems.push("exercises is empty");
   if (!plan.rationale) problems.push("rationale is missing");
   if (ctx.profile) {
-    problems.push(
-      ...checkWorkoutSafety(ctx.profile, plan, {
-        trainingDay: ctx.trainingDay,
-        flags: ctx.flags ?? [],
-        recent: ctx.recent ?? [],
-        recovery: ctx.recovery,
-      }),
-    );
+    const inspected = inspectWorkout(ctx.profile, plan, {
+      trainingDay: ctx.trainingDay,
+      flags: ctx.flags ?? [],
+      recent: ctx.recent ?? [],
+      recovery: ctx.recovery,
+    });
+    problems.push(...inspected.problems);
+    unsafe ||= inspected.unsafe;
   }
   if (ctx.date && ctx.history) {
     problems.push(...checkWorkoutRotation(plan, ctx.history, ctx.date));
   }
-  return { value: plan, problems };
+  return { value: plan, problems, unsafe };
 }
 
 export async function runExerciseAgent(
@@ -797,6 +816,8 @@ export function checkMealPlan(
       guidance: mealGuidance(meals, limits),
     },
     problems,
+    unsafe:
+      !meals.length || breaksDietRule(profile, meals) || checkDrinks(meals, limits).length > 0,
   };
 }
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { extractJson, normalizeTime, recipeSteps } from "../src/agents.ts";
+import { askChecked, extractJson, normalizeTime, recipeSteps } from "../src/agents.ts";
 import { mealPlanLines } from "../src/app.ts";
 import { nextScheduledPlan, planDue, Planner, targetDate } from "../src/planner.ts";
 import { planFor } from "./meal-fixtures.ts";
@@ -124,6 +124,142 @@ test("a rule break the model doesn't fix stays on the plan as a warning", async 
   );
   const plan = await new Planner(asker, store).plan(MONDAY);
   assert.deepEqual(plan.meals.warnings, ["Lunch: 'sourdough bread' (gluten)"]);
+});
+
+/** The plan saved when the diet agent answers first `a`, then `b`, for the given profile. */
+async function planFromMeals(
+  overrides: Record<string, unknown>,
+  answers: (targets: { calories: number; proteinG: number }) => [unknown, unknown],
+) {
+  const { store, targets } = setup(overrides);
+  const [a, b] = answers(targets);
+  const { asker, calls } = scriptedAsker((agent, attempt) =>
+    agent === "exercise" ? WORKOUT : attempt === 1 ? a : b,
+  );
+  const plan = await new Planner(asker, store).plan(MONDAY);
+  assert.equal(calls.filter((c) => c.agent === "diet").length, 2, "neither answer was clean");
+  return plan.meals;
+}
+
+/** The workout saved when the exercise agent answers first `a`, then `b`. */
+async function planFromWorkouts(overrides: Record<string, unknown>, a: unknown, b: unknown) {
+  const { store, targets } = setup(overrides);
+  const { asker, calls } = scriptedAsker((agent, attempt) =>
+    agent === "diet" ? meals(targets.calories, targets.proteinG) : attempt === 1 ? a : b,
+  );
+  const plan = await new Planner(asker, store).plan(MONDAY);
+  assert.equal(calls.filter((c) => c.agent === "exercise").length, 2, "neither answer was clean");
+  return plan.workout;
+}
+
+/** Over on cooking time and budget: two problems, but nothing unsafe. */
+const SLOW_AND_COSTLY = { prepMinutes: 40, estimatedCost: 20 };
+const TIGHT = { cookingMinutes: 60, foodBudgetAmount: 15, foodBudgetPeriod: "daily" };
+
+test("meals that break an allergy, diet or alcohol limit never beat meals that don't", async () => {
+  const cases: [Record<string, unknown>, string[]][] = [
+    [{ constraints: ["peanut_free"] }, ["rice", "peanut sauce"]],
+    [{ allergies: "sesame" }, ["rice", "sesame oil"]],
+    [{ dietStyle: "pescatarian" }, ["rice", "beef strips"]],
+    [{ drinkingLevel: "none" }, ["rice", "50 ml white wine"]],
+  ];
+  for (const [overrides, unsafe] of cases) {
+    const food = unsafe[1]!;
+    // The other meals must fit every profile above, so they have no meat.
+    const plain = (i: number) => (i === 1 ? {} : { ingredients: ["tofu", "rice"] });
+    const answers = (t: { calories: number; proteinG: number }): [unknown, unknown] => [
+      meals(t.calories, t.proteinG, unsafe, plain),
+      meals(t.calories, t.proteinG, ["rice"], (i) => ({ ...plain(i), ...SLOW_AND_COSTLY })),
+    ];
+    for (const order of ["first", "last"]) {
+      const saved = await planFromMeals({ ...TIGHT, ...overrides }, (t) => {
+        const [bad, safe] = answers(t);
+        return order === "first" ? [bad, safe] : [safe, bad];
+      });
+      assert.deepEqual(saved.meals[1]?.ingredients, ["rice"], `${food}, unsafe answer ${order}`);
+      assert.deepEqual(saved.warnings, []);
+      assert.equal(saved.issues?.length, 2, "what the safe answer missed is still shown");
+    }
+  }
+});
+
+test("a disliked food isn't a safety limit, so fewer problems wins", async () => {
+  const saved = await planFromMeals({ ...TIGHT, dislikes: "olives" }, (t) => [
+    meals(t.calories, t.proteinG, ["rice", "olives"]),
+    meals(t.calories, t.proteinG, ["rice"], SLOW_AND_COSTLY),
+  ]);
+  assert.deepEqual(saved.meals[1]?.ingredients, ["rice", "olives"]);
+});
+
+test("a retry with no meals or exercises doesn't pass as the safest answer", async () => {
+  const saved = await planFromMeals({ constraints: ["peanut_free"] }, (t) => [
+    meals(t.calories, t.proteinG, ["peanut sauce"]),
+    { meals: [] },
+  ]);
+  assert.equal(saved.meals.length, 3);
+  assert.equal(saved.warnings.length, 1, "the rule break stays visible");
+
+  const squat = { ...WORKOUT, exercises: [{ ...WORKOUT.exercises[0], name: "Back squat" }] };
+  const workout = await planFromWorkouts({ injuries: "No squats" }, squat, { exercises: [] });
+  assert.equal(workout.exercises.length, 1);
+});
+
+test("a workout that breaks an injury, clinician or intensity limit never beats one that doesn't", async () => {
+  const bench = WORKOUT.exercises[0]!;
+  /** Too long and with too many sets: two problems, but nothing unsafe. */
+  const long = { ...WORKOUT, durationMinutes: 90, exercises: [{ ...bench, sets: 30 }] };
+  const therapy = (clinicianRestrictions: string) => ({
+    therapies: [
+      { kind: "pt", condition: "rehab", recommendedExercises: "", clinicianRestrictions },
+    ],
+  });
+  const cases: [string, Record<string, unknown>, Record<string, unknown>][] = [
+    ["injury", { injuries: "No squats" }, { name: "Back squat" }],
+    ["clinician", therapy("No overhead pressing"), { name: "Overhead press" }],
+    ["injury flag", { injuries: "torn meniscus, right knee" }, { name: "Box jumps" }],
+    [
+      "clearance hold",
+      { conditions: ["heart_condition"], doctorCleared: false },
+      { name: "Bench press", intensity: "RPE 9" },
+    ],
+    ["intensity", {}, { name: "Bench press", intensity: "RPE 10" }],
+  ];
+  for (const [label, overrides, exercise] of cases) {
+    const safe = { ...long, exercises: [{ ...long.exercises[0], intensity: "RPE 5" }] };
+    const unsafe = { ...WORKOUT, exercises: [{ ...bench, intensity: "RPE 5", ...exercise }] };
+    for (const [a, b] of [
+      [unsafe, safe],
+      [safe, unsafe],
+    ]) {
+      const saved = await planFromWorkouts(overrides, a, b);
+      assert.equal(saved.durationMinutes, 90, `${label}: the safe answer is saved`);
+      assert.ok(saved.cautions.length >= 2, "what it missed is still shown");
+    }
+  }
+});
+
+test("equally safe answers are ranked by problems, and a tie keeps the earlier one", async () => {
+  const pick = async (...answers: { problems: string[]; unsafe?: boolean }[]) => {
+    const { asker } = scriptedAsker((_agent, attempt) => ({ attempt }));
+    const { value } = await askChecked<number>(
+      asker,
+      "plan",
+      {},
+      (raw) => {
+        const { attempt } = raw as { attempt: number };
+        return { value: attempt, ...answers[attempt - 1]! };
+      },
+      () => {},
+      answers.length,
+    );
+    return value;
+  };
+  for (const unsafe of [undefined, false, true]) {
+    assert.equal(await pick({ problems: ["a", "b"], unsafe }, { problems: ["c"], unsafe }), 2);
+    assert.equal(await pick({ problems: ["a"], unsafe }, { problems: ["b", "c"], unsafe }), 1);
+    assert.equal(await pick({ problems: ["a"], unsafe }, { problems: ["b"], unsafe }), 1);
+  }
+  assert.equal(await pick({ problems: ["a"] }, { problems: ["b"], unsafe: false }), 1);
 });
 
 test("unusable answers fail with a clear error and save nothing", async () => {
