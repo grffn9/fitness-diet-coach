@@ -157,8 +157,7 @@ export function rebalanceDay(store: Store, now: Date): RebalanceDay {
 
 /**
  * What the meals still to come aim at: what's left of the targets, held at the meals' sensible
- * minimums. The macros always add up to the calories, so the model is never asked for the
- * impossible, such as no fat at all after a greasy lunch.
+ * minimums.
  */
 function aimFor(
   left: Macros,
@@ -171,6 +170,20 @@ function aimFor(
     const min = isSnack(meal.slot) ? MINIMUMS.snack : MINIMUMS.meal;
     for (const key of MACROS) floor[key] += key === "carbsG" && keto ? 0 : min[key];
   }
+  return fitMacros(left, targets, floor, keto);
+}
+
+/**
+ * An aim of what's `left` of the day's `targets`, held at `floor`. The macros always add up to the
+ * calories, so the model is never asked for the impossible, such as no fat at all after a greasy
+ * lunch. On keto the carbs never go over what's left, so `floor` should ask for none.
+ */
+export function fitMacros(
+  left: Macros,
+  targets: Macros,
+  floor: Macros,
+  keto: boolean,
+): { aim: Macros; floored: boolean } {
   const floored = left.calories < floor.calories;
   const calories = Math.max(left.calories, floor.calories);
   // Protein as left, but leaving room for the carb and fat minimums.

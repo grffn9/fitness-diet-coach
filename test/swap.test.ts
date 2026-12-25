@@ -18,7 +18,7 @@ import {
   proposePantryMeal,
   undoSwap,
 } from "../src/swap.ts";
-import type { DayPlan, PantryMealProposal } from "../src/types.ts";
+import type { DayPlan, Macros, PantryMealProposal } from "../src/types.ts";
 import { profile } from "./helpers.ts";
 import { estimateAsker, logged, planFor, TODAY } from "./meal-fixtures.ts";
 
@@ -255,11 +255,25 @@ test("an extra pantry meal on a full day is aimed at a small snack and says so",
   );
 });
 
+/** Protein, carbs and fat come to the calories, give or take rounding to whole grams. */
+function assertMacrosFit(aim: Macros) {
+  const energy = 4 * aim.proteinG + 4 * aim.carbsG + 9 * aim.fatG;
+  assert.ok(
+    Math.abs(energy - aim.calories) <= 9,
+    `${energy} kcal of macros in ${aim.calories} kcal`,
+  );
+}
+
 /** Today as an extra pantry meal sees it: `target` kcal, three 700 kcal meals, and `logs`. */
-function extraDay(target: number, logs: Record<string, unknown>[], proteinG = 150) {
+function extraDay(
+  target: number,
+  logs: Record<string, unknown>[],
+  proteinG = 150,
+  overrides: Record<string, unknown> = {},
+) {
   const plan = planFor(TODAY);
   plan.meals.targets = { ...plan.meals.targets, calories: target, proteinG };
-  const store = storeWith(plan);
+  const store = storeWith(plan, overrides);
   for (const log of logs) store.saveMealLog(logged(log));
   const planner = new Planner(estimateAsker(() => ({})).asker, store, () => NOW);
   const req = parsePantryRequest({ date: TODAY, ingredients: "apple, peanut butter" });
@@ -273,12 +287,11 @@ test("an extra pantry meal is aimed at what logged and still-planned meals leave
   const left = (key: "calories" | "proteinG" | "carbsG" | "fatG") =>
     targets[key] - soup[key] - meals[0]![key] - meals[2]![key];
   assert.equal(day.aim.calories, 600);
-  assert.deepEqual(day.aim, {
-    calories: left("calories"),
-    proteinG: left("proteinG"),
-    carbsG: left("carbsG"),
-    fatG: left("fatG"),
-  });
+  assert.equal(day.aim.proteinG, left("proteinG"));
+  // What's left adds up to 606 kcal, so carbs and fat may move a gram to fit the 600.
+  assert.ok(Math.abs(day.aim.carbsG - left("carbsG")) <= 1);
+  assert.ok(Math.abs(day.aim.fatG - left("fatG")) <= 1);
+  assertMacrosFit(day.aim);
   assert.equal(day.note, "", "the day isn't full");
 
   const unlogged = extraDay(2800, []);
@@ -287,7 +300,8 @@ test("an extra pantry meal is aimed at what logged and still-planned meals leave
 });
 
 test("an extra pantry meal after logging past the target is a small snack, with the day's real numbers", () => {
-  const snack = { calories: 200, proteinG: 10, carbsG: 15, fatG: 7 };
+  // A 200 kcal snack with as much protein as fits beside its least carbs and fat.
+  const snack = { calories: 200, proteinG: 19, carbsG: 15, fatG: 7 };
   // 900 kcal on top of the 2100 planned, with little protein: 200 kcal can't hold what's missing.
   const over = extraDay(2800, [{ calories: 900, proteinG: 0, carbsG: 0, fatG: 0 }], 250);
   assert.deepEqual(over.aim, snack);
@@ -302,6 +316,51 @@ test("an extra pantry meal after logging past the target is a small snack, with 
   const prompt = JSON.parse(pantryPrompt(nearly)) as { meal: { aim: unknown; note: string } };
   assert.deepEqual(prompt.meal.aim, nearly.aim);
   assert.equal(prompt.meal.note, nearly.note);
+});
+
+test("an extra pantry meal's macros add up to its calories on a day with logged meals", () => {
+  const lunch = { slot: "Lunch", title: "Lunch bowl" };
+  const burger = { title: "Burger", calories: 500, proteinG: 25, carbsG: 30, fatG: 30 };
+  const greasy = extraDay(2100, [{ ...burger, replaces: lunch }]);
+  assert.equal(greasy.aim.calories, 200);
+  assertMacrosFit(greasy.aim);
+
+  // Plenty of calories left, but every macro already eaten.
+  const heavy = { calories: 900, proteinG: 150, carbsG: 200, fatG: 60 };
+  const roomy = extraDay(3500, [heavy]);
+  assert.equal(roomy.aim.calories, 500);
+  assertMacrosFit(roomy.aim);
+
+  const past = extraDay(2100, [{ calories: 800 }]);
+  assert.equal(past.aim.calories, 200);
+  assertMacrosFit(past.aim);
+});
+
+test("an extra pantry meal on keto gets no more carbs than the day has left", () => {
+  const day = extraDay(2800, [{ calories: 300, proteinG: 20, carbsG: 78, fatG: 10 }], 180, {
+    dietStyle: "keto",
+  });
+  const { targets, meals } = day.plan.meals;
+  const carbsLeft = targets.carbsG - 78 - meals.reduce((sum, meal) => sum + meal.carbsG, 0);
+  assert.ok(carbsLeft < 15, "less than a usual snack's carbs");
+  assert.ok(day.aim.carbsG <= Math.max(0, carbsLeft));
+  assert.equal(day.aim.calories, 400);
+  assertMacrosFit(day.aim);
+});
+
+test("a planned meal replaced by a logged one leaves its cooking time to an extra pantry meal", () => {
+  const store = storeWith(
+    planFor(TODAY, () => ({ prepMinutes: 20 })),
+    { cookingMinutes: 60 },
+  );
+  const planner = new Planner(estimateAsker(() => ({})).asker, store, () => NOW);
+  const req = parsePantryRequest({ date: TODAY, ingredients: "apple, peanut butter" });
+  const cooking = () => pantryDay(planner, store, req, NOW).limits.cookingMinutes;
+  assert.equal(cooking(), 10, "three 20 minute meals use it all, so the extra gets the minimum");
+  store.saveMealLog(logged({ title: "Pretzel" }));
+  assert.equal(cooking(), 10, "a logged extra replaces nothing");
+  store.saveMealLog(logged({ replaces: { slot: "Lunch", title: "Lunch bowl" } }));
+  assert.equal(cooking(), 20, "lunch was never cooked");
 });
 
 test("a pantry meal's shopping list is only what it also needs", () => {
