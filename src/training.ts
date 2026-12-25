@@ -281,15 +281,22 @@ export interface RecentSession {
 /**
  * The next session type in the split's rotation: the one after the last planned session that
  * wasn't skipped. A session with no check-in counts as done. Skipped sessions don't advance
- * the rotation, so a missed leg day comes back.
+ * the rotation, so a missed leg day comes back. A type the rotation holds twice, such as
+ * conditioning, is placed by the different session done before it; when that one isn't known, it
+ * counts as the first of the two.
  */
 export function nextSessionType(split: Split, recent: RecentSession[]): string {
   const done = recent
     .filter((s) => s.status !== "skipped" && s.status !== "rest" && s.sessionType !== "rest")
     .sort((a, b) => a.date.localeCompare(b.date));
   const last = done.at(-1);
-  const index = last ? split.rotation.indexOf(last.sessionType) : -1;
-  return split.rotation[(index + 1) % split.rotation.length] ?? split.rotation[0] ?? "full_body_a";
+  const before = done.findLast((s) => s.sessionType !== last?.sessionType);
+  const { rotation } = split;
+  const placed = rotation.findIndex(
+    (type, i) => type === last?.sessionType && rotation.at(i - 1) === before?.sessionType,
+  );
+  const index = placed >= 0 ? placed : rotation.indexOf(last?.sessionType ?? "");
+  return rotation[(index + 1) % rotation.length] ?? "full_body_a";
 }
 
 const LOWER_BODY_ACTIVITY =
