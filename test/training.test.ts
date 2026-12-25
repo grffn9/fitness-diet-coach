@@ -67,6 +67,11 @@ test("words that only start like a condition set no flag", () => {
     "Operational stress at work",
     "Signed the HIPAA (HIPPA) form",
     "Seen by Dr. McLean and Dr. McLeod",
+    "Cardio three times a week, cardiovascular fitness is good",
+    "Tested negative for coronavirus",
+    "In a clinical trial for eczema",
+    "BP is normal",
+    "No high bpm intervals",
   ];
   for (const medicalNotes of unrelated) {
     const p = profile({ medicalNotes });
@@ -85,6 +90,20 @@ test("real mentions still set their flag, however they are written", () => {
       "congestive heart failure, and heartburn",
       "heart burns when I climb stairs",
       "cardiac arrhythmia",
+      "cardiomyopathy",
+      "myocardial infarction",
+      "myocarditis in 2021",
+      "atrial fibrillation",
+      "AFib",
+      "a-fib since 2020",
+      "pacemaker",
+      "implanted defibrillator",
+      "coronary artery disease",
+      "cardiovascular disease",
+      "cardiovascular problems",
+      "sees a cardiologist",
+      "tachycardia",
+      "aortic stenosis",
     ],
     lower_back: [
       "disc herniation",
@@ -99,7 +118,24 @@ test("real mentions still set their flag, however they are written", () => {
       "discomfort in my back",
       "backache",
       "backpain",
+      "spinal stenosis",
+      "bulging disk",
+      "slipped disks",
+      "scoliosis",
+      "spondylolisthesis",
     ],
+    hypertension: [
+      "high BP",
+      "high-BP meds",
+      "high blood-pressure",
+      "elevated blood pressure",
+      "BP is high",
+      "blood pressure runs high",
+      "hypertensive",
+    ],
+    diabetes: ["prediabetes", "pre-diabetes", "prediabetic"],
+    elbow_wrist: ["tendinopathy", "tendonopathy", "tendinosis", "tendonitis"],
+    arthritis: ["arthritis in both hands", "osteoarthritis", "arthritic fingers"],
     recent_surgery: ["operation on my foot", "two operations last year", "gallbladder surgery"],
     hip: ["hip pain", "both hips ache", "hip-flexor strain"],
     knee: ["MCL sprain", "ACLR last spring", "torn ACL/MCL"],
@@ -107,6 +143,25 @@ test("real mentions still set their flag, however they are written", () => {
   for (const [flag, phrases] of Object.entries(mentions)) {
     for (const injuries of phrases) {
       assert.deepEqual(medicalFlags(profile({ injuries })), [flag], injuries);
+    }
+  }
+});
+
+test("a heart condition typed in any medical field holds training until a clinician clears it", () => {
+  const phrases = [
+    "cardiomyopathy",
+    "myocardial infarction",
+    "atrial fibrillation",
+    "pacemaker",
+    "coronary artery disease",
+  ];
+  for (const phrase of phrases) {
+    for (const field of ["injuries", "medications", "medicalNotes"]) {
+      const typed = { [field]: phrase };
+      assert.equal(needsClearance(profile(typed)), true, `${phrase} in ${field}`);
+      assert.equal(needsClearance(profile({ ...typed, doctorCleared: true })), false, phrase);
+      const guardrails = workoutGuardrails(profile(typed), medicalFlags(profile(typed)), []);
+      assert.equal(guardrails.maxRpe, 6, `${phrase} in ${field}`);
     }
   }
 });

@@ -42,6 +42,17 @@ export function splitById(id: SplitId, why: string): Split {
 /** Words that start like a disc problem but aren't one, such as discontinued and discomfort. */
 const NOT_DISC = "harg|ern|iplin|lo[su]|o[lmnruv]|re[et]|repan|rimin|us";
 
+/** High blood pressure in either order: "high BP" or "BP runs high". */
+const HIGH_BP =
+  "(high|elevated|raised)[ -]?(bp\\b|blood[ -]pressure)|(bp|blood[ -]pressure)( is| runs)? (high|elevated|raised)\\b";
+
+/**
+ * Heart terms that don't start with "heart". A bare "cardio" is left out because it usually means
+ * exercise.
+ */
+const HEART_TERMS =
+  "cardiac|cardio(my|meg|log|vascular (disease|condition|problem|event))|(myo|peri|endo|tachy|brady)card|arrhythmi|angina|atrial|a[ -]?fib\\b|pacemaker|defibrillator|coronary|aort";
+
 /**
  * Free-text words that mean a condition the coach should plan around. Each matches the start of a
  * word and leaves out only known unrelated words, because a missed condition is worse than a false
@@ -51,18 +62,22 @@ const TEXT_FLAGS: [RegExp, string][] = [
   [/\b(knee|acl|mcl(?![aeou])|meniscus|patell)/i, "knee"],
   [/\b(shoulder|rotator|labrum|impingement)/i, "shoulder"],
   [
-    new RegExp(`\\b(back(?!ground|-?up\\b)|spine|disc(?!${NOT_DISC})|hernia|sciatica|lumbar)`, "i"),
+    new RegExp(
+      `\\b(back(?!ground|-?up\\b)|spin(e|al)|spondyl|scolio|dis[ck](?!${NOT_DISC})|hernia|sciatica|lumbar)`,
+      "i",
+    ),
     "lower_back",
   ],
   [/\b(hip(?!aa\b|pa\b)|labral)/i, "hip"],
-  [/\b(wrist|elbow|tendinitis|tendonitis|epicondyl)/i, "elbow_wrist"],
+  [/\b(wrist|elbow|tend[io]n(itis|osis|opath)|epicondyl)/i, "elbow_wrist"],
   [/\b(ankle|achilles|plantar)/i, "ankle"],
   [/\b(surgery|post-?op|operation(?!al))/i, "recent_surgery"],
   [/\b(pregnan)/i, "pregnancy"],
-  [/\b(hypertension|high blood pressure)/i, "hypertension"],
-  [/\b(heart(?!-?burn|break|broken)|cardiac|arrhythmi|angina)/i, "heart_condition"],
-  [/\b(diabet)/i, "diabetes"],
+  [new RegExp(`\\b(hypertensi|${HIGH_BP})`, "i"), "hypertension"],
+  [new RegExp(`\\b(heart(?!-?burn|break|broken)|${HEART_TERMS})`, "i"), "heart_condition"],
+  [/\b(pre)?diabet/i, "diabetes"],
   [/\b(osteopor|osteopen)/i, "osteoporosis"],
+  [/\b(osteo)?arthrit/i, "arthritis"],
   [/\b(asthma)/i, "asthma"],
   [/\b(concussion)/i, "concussion"],
 ];
