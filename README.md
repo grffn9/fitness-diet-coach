@@ -295,7 +295,7 @@ npm run typecheck
 
 Tests use a scripted model, so they need no account. To update the connection layer, bump the `model-backends` tag in `package.json` and run `npm install`. The committed `.npmrc` sets `allow-git=root`, because npm 12 refuses git dependencies by default.
 
-The acceptance tests start real servers, one file at a time, and expect each to answer within 15 seconds, so a very busy computer can fail them. To run one file, name it: `npm run test:acceptance -- acceptance/travel-and-dining.test.ts`. Don't start them with `node --test`: they pass on the environment they get, so one would read your own data folder and ask your signed-in accounts for usage. The script gives them empty folders and no keys, and deletes what they write.
+The acceptance tests start real servers, one file at a time, and expect each to answer within 15 seconds, so a very busy computer can fail them. To run one file, name it: `npm run test:acceptance -- acceptance/travel-and-dining.test.ts`. Don't start them with `node --test`: they pass on the environment they get, so one would read your own data folder and ask your signed-in accounts for usage. The script gives them empty folders and no keys, and deletes what they write. It also hides Docker from them, so the step that builds and runs a container is skipped even when Docker is up: on GitHub's runner that step took 49 seconds and failed.
 
 ## License
 
