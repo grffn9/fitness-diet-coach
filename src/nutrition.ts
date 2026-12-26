@@ -159,7 +159,11 @@ export function dailyTargets(
 
   if (options.trainingDay) {
     calories += 100;
-    why.push("Training day: +100 kcal, mostly carbs.");
+    why.push(
+      profile.dietStyle === "keto"
+        ? "Training day: +100 kcal, added as fat (keto carbs stay at 25 g)."
+        : "Training day: +100 kcal, mostly carbs.",
+    );
   } else if (options.deferredRecovery && estimate > 0) {
     why.push(
       "Recovery day after logged external workouts: holding baseline calories to support recovery.",
