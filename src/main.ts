@@ -111,7 +111,9 @@ export function formatPlan(plan: DayPlan): string {
     ...mealPlanLines(m),
     m.rationale,
     "",
-    `Written by ${plan.models.exercise} (exercise) and ${plan.models.diet} (diet).`,
+    plan.models.diet
+      ? `Written by ${plan.models.exercise} (exercise) and ${plan.models.diet} (diet).`
+      : `Written by ${plan.models.exercise} (exercise).`,
   ];
   return lines.join("\n");
 }

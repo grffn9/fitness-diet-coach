@@ -276,6 +276,13 @@ function requestDate(value: unknown, field = "date"): string {
   return value;
 }
 
+/** Whether a plan request leaves the meals for the person to choose ("ask") or has them written. */
+function asksForMeals(value: unknown): boolean {
+  if (value === undefined || value === "write") return false;
+  if (value !== "ask") throw new HttpError(400, 'meals must be "ask" or "write"');
+  return true;
+}
+
 export interface ServerDeps {
   app: Pick<App, "status"> &
     Partial<Pick<App, "hasImageBackend" | "forPerson" | "personalProviders">>;
@@ -846,10 +853,11 @@ export function createServer(deps: ServerDeps): http.Server {
         }
         case "POST /api/plan": {
           const { store, planner } = requireUserContext(req);
-          const body = (await readJson(req)) as { date?: unknown };
+          const body = (await readJson(req)) as { date?: unknown; meals?: unknown };
           const date = requestDate(body?.date);
+          const ask = asksForMeals(body?.meals);
           if (!store.profile) throw new HttpError(409, "Fill in your profile first");
-          const plan = await planner.plan(date, (m) => log(m));
+          const plan = await planner.plan(date, (m) => log(m), { ask });
           return sendJson(res, 200, plan, cors);
         }
         case "POST /api/checkin": {
@@ -958,9 +966,10 @@ export function createServer(deps: ServerDeps): http.Server {
           if (!profile) throw new HttpError(409, "Fill in your profile first");
           const now = (deps.now ?? (() => new Date()))();
           if (!store.activeTrip(isoDate(now))) throw new HttpError(409, "No trip is active");
-          const body = (await readJson(req)) as { date?: unknown };
+          const body = (await readJson(req)) as { date?: unknown; meals?: unknown };
+          const ask = asksForMeals(body?.meals);
           const date = requestDate(body?.date === undefined ? targetDate(profile, now) : body.date);
-          const plan = await planner.plan(date, (m) => log(m));
+          const plan = await planner.plan(date, (m) => log(m), { ask });
           return sendJson(res, 200, plan, cors);
         }
         case "GET /api/dining": {
@@ -1245,7 +1254,7 @@ export function startScheduler(
     if (!date) return;
     log(`scheduled plan for ${date}`);
     planner
-      .plan(date, (m) => log(m))
+      .plan(date, (m) => log(m), { ask: true })
       .then(
         // Without its title, which the model may have written around an injury or a trip.
         () => log(`plan for ${date} ready`),

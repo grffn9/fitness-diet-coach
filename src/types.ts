@@ -364,13 +364,28 @@ export interface Meal {
   swap?: MealSwap;
 }
 
+/** What a meal the coach writes on request is made from: their ingredients, or anything. */
+export type MealWriteKind = "pantry" | "coach";
+
+/** A meal of the day the person hasn't chosen yet. `slot` is unique within the day. */
+export interface MealSlot {
+  slot: string;
+  /** "HH:MM". */
+  suggestedTime: string;
+}
+
 /** How a planned meal came to be the person's choice rather than the coach's. */
 export interface MealSwap {
-  /** "own": their food and numbers, no model. "pantry": written from ingredients they had. */
-  kind: "own" | "pantry";
+  /**
+   * "own": their food and numbers, no model. "pantry": written from ingredients they had.
+   * "coach": any meal, written because they asked for one.
+   */
+  kind: "own" | MealWriteKind;
   at: string;
   /** The coach's meal it took the place of, which undoing the swap puts back. Null for an extra. */
   original: Meal | null;
+  /** The slot it was chosen for on a day that asks, which undoing it opens again. */
+  slot?: MealSlot;
   /** The model that wrote a pantry meal. Empty for their own meal. */
   model: string;
   /** The ingredients they said they had, for a pantry meal. */
@@ -385,19 +400,22 @@ export interface MealRef {
   title: string;
 }
 
-/** A meal written from the person's ingredients, waiting for them to add it or discard it. */
+/** A meal written because the person asked, waiting for them to add it or discard it. */
 export interface PantryMealProposal {
   id: string;
   date: string;
   createdAt: string;
   model: string;
-  /** The planned meal it would take the place of, or null when it would be an extra. */
+  kind: MealWriteKind;
+  /** The planned meal it would take the place of, or null when it fills a slot or is an extra. */
   replaces: (MealRef & { slot: string }) | null;
+  /** The slot not chosen yet that it would fill, or null. */
+  slot: string | null;
   /** The ingredients they said they had. */
   have: string[];
   /** The calories and macros it was aimed at. */
   aim: Macros;
-  /** Says how the aim was chosen when it's an extra meal on a full day. Empty otherwise. */
+  /** Says how the aim was chosen when it puts the day over its target. Empty otherwise. */
   note: string;
   meal: Meal;
   alsoNeeds: string[];
@@ -445,6 +463,11 @@ export interface Targets {
 export interface MealPlan {
   targets: Targets;
   meals: Meal[];
+  /**
+   * Set on a day that asks what the person wants for each meal: the slots still to choose, empty
+   * once they all are. Missing on a day whose meals the coach wrote.
+   */
+  open?: MealSlot[];
   hydration: string;
   groceryList: string[];
   rationale: string;
@@ -593,6 +616,8 @@ export interface ShoppingList {
    * more than one, or says it isn't split. Empty for someone with one location.
    */
   placeNote?: string;
+  /** Meals its days still ask about, whose food isn't on it. Absent on lists made before. */
+  unchosen?: number;
   /**
    * The meals it was made from, without their recipes, to check against the diet rules again when
    * those change. Absent on lists made before, and never sent to the page.

@@ -1,5 +1,6 @@
-// Changing a planned meal by hand: the person's own food and numbers, or a meal the diet model
-// writes from the ingredients they have. Either can be undone, which puts the coach's meal back.
+// Choosing or changing a meal by hand: the person's own food and numbers, or a meal the diet model
+// writes, from the ingredients they have or from anything. Each can be undone, which puts the
+// coach's meal back, or asks about the meal again on a day the person chooses the meals of.
 import { randomUUID } from "node:crypto";
 import {
   askChecked,
@@ -14,20 +15,34 @@ import {
   progressOf,
 } from "./agents.ts";
 import { dayIntake } from "./intake.ts";
-import { breaksDietRule, checkMeals, mealGuidance, mealLimits, minutesOfDay } from "./nutrition.ts";
+import { byTime, isSnack, slotWeight } from "./meal-slots.ts";
+import {
+  breaksDietRule,
+  checkMealCooldown,
+  checkMeals,
+  MEAL_COOLDOWN_DAYS,
+  mealGuidance,
+  mealLimits,
+  minutesOfDay,
+} from "./nutrition.ts";
+import { dietPlacePrompt } from "./places.ts";
 import { dayProfile, type Planner } from "./planner.ts";
 import { calendarDateProblem, isCalendarDate, Reader, ValidationError } from "./profile.ts";
-import { fitMacros, limitsOf } from "./rebalance.ts";
+import { fitMacros, limitsOf, MINIMUMS } from "./rebalance.ts";
 import type { Store } from "./store.ts";
 import { isoDate } from "./training.ts";
+import { dietTravelPrompt } from "./travel.ts";
 import type {
   DayIntake,
   DayPlan,
+  HistoryDay,
   Macros,
   Meal,
   MealLimits,
   MealRef,
+  MealSlot,
   MealSwap,
+  MealWriteKind,
   PantryMealProposal,
   Profile,
 } from "./types.ts";
@@ -108,13 +123,26 @@ export function parseIngredients(raw: unknown, label: string, problems: string[]
   return out.slice(0, MAX_INGREDIENTS);
 }
 
+/** Reads the name of the slot to fill on a day that asks, or null. */
+function parseSlot(raw: unknown, replaces: MealRef | null, problems: string[]): string | null {
+  if (raw === undefined || raw === null) return null;
+  const slot = typeof raw === "string" ? raw.trim() : "";
+  if (!slot || slot.length > 40) problems.push("slot must name one of the day's meals");
+  else if (replaces) problems.push("Give a slot to fill or a meal to replace, not both");
+  return slot;
+}
+
 export interface PantryRequest {
   date: string;
   replaces: MealRef | null;
+  /** The slot to fill on a day that asks. With neither this nor `replaces`, it's an extra. */
+  slot: string | null;
+  kind: MealWriteKind;
+  /** What the person has. Empty when any meal will do. */
   have: string[];
 }
 
-/** Validates a request to write a meal from the ingredients the person has. */
+/** Validates a request to write a meal, from the ingredients the person has or, with `any`, not. */
 export function parsePantryRequest(input: unknown): PantryRequest {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new ValidationError(["The request must be an object"]);
@@ -123,15 +151,21 @@ export function parsePantryRequest(input: unknown): PantryRequest {
   const problems: string[] = [];
   const date = parseDate(raw.date, problems);
   const replaces = parseMealRef(raw.replaces, problems);
-  const have = parseIngredients(raw.ingredients, "ingredients", problems);
-  if (!have.length && !problems.length) problems.push("List the ingredients you have");
+  const slot = parseSlot(raw.slot, replaces, problems);
+  const kind = raw.any === true ? "coach" : "pantry";
+  const have = kind === "coach" ? [] : parseIngredients(raw.ingredients, "ingredients", problems);
+  if (kind === "pantry" && !have.length && !problems.length) {
+    problems.push("List the ingredients you have");
+  }
   if (problems.length) throw new ValidationError(problems);
-  return { date, replaces, have };
+  return { date, replaces, slot, kind, have };
 }
 
 export interface OwnMealRequest {
   date: string;
   replaces: MealRef | null;
+  /** The slot to fill on a day that asks. */
+  slot?: string | null;
   title: string;
   ingredients: string[];
   macros: Macros;
@@ -146,6 +180,7 @@ export function parseOwnMeal(input: unknown): OwnMealRequest {
   const r = new Reader(raw);
   const date = parseDate(raw.date, r.problems);
   const replaces = parseMealRef(raw.replaces, r.problems);
+  const slot = parseSlot(raw.slot, replaces, r.problems);
   const title = r.text("title", 200);
   if (!title) r.problems.push("Give the meal a name");
   const calories = r.number("calories", "calories", 0, 10_000);
@@ -157,7 +192,7 @@ export function parseOwnMeal(input: unknown): OwnMealRequest {
   };
   const ingredients = parseIngredients(raw.ingredients, "ingredients", r.problems);
   if (r.problems.length) throw new ValidationError(r.problems);
-  return { date, replaces, title, ingredients, macros };
+  return { date, replaces, slot, title, ingredients, macros };
 }
 
 /** A day's plan that may still change: today's or later, with nothing being built for it. */
@@ -186,6 +221,15 @@ function findMeal(store: Store, plan: DayPlan, ref: MealRef): Meal {
   return meal;
 }
 
+/** The slot a request names, when it's still to choose. */
+function findSlot(plan: DayPlan, name: string): MealSlot {
+  const slot = plan.meals.open?.find((open) => open.slot === name);
+  if (!slot) {
+    throw new SwapError(`${name} is already chosen, or isn't one of the day's meals. Pick again.`);
+  }
+  return slot;
+}
+
 const at = (meal: Meal) => minutesOfDay(meal.suggestedTime) ?? Number.POSITIVE_INFINITY;
 function withoutSwap(meal: Meal): Meal {
   const copy = { ...meal };
@@ -198,8 +242,17 @@ function planLimits(plan: DayPlan, profile: Profile): MealLimits {
   return plan.meals.guidance ? limitsOf(plan.meals.guidance) : mealLimits(profile);
 }
 
-/** Saves the day with `meals`, recounting its warnings and guidance. */
-function saveMeals(store: Store, plan: DayPlan, meals: Meal[], dropIssuesFor: string[]): DayPlan {
+/**
+ * Saves the day with `meals`, recounting its warnings and guidance. `open` is the slots still to
+ * choose, on a day that asks.
+ */
+function saveMeals(
+  store: Store,
+  plan: DayPlan,
+  meals: Meal[],
+  dropIssuesFor: string[],
+  open = plan.meals.open,
+): DayPlan {
   const profile = store.profile;
   if (!profile) throw new SwapError("Fill in your profile first");
   const sorted = [...meals].sort((a, b) => at(a) - at(b));
@@ -213,6 +266,7 @@ function saveMeals(store: Store, plan: DayPlan, meals: Meal[], dropIssuesFor: st
     meals: {
       ...plan.meals,
       meals: sorted,
+      ...(open ? { open } : {}),
       warnings: checkMeals(profile, sorted),
       issues,
       guidance: mealGuidance(sorted, planLimits(plan, profile)),
@@ -223,28 +277,36 @@ function saveMeals(store: Store, plan: DayPlan, meals: Meal[], dropIssuesFor: st
 }
 
 /**
- * Puts `meal` in the day in place of the planned meal `ref` names, or adds it as an extra. The
- * coach's meal is kept on it, so the swap can be undone; swapping again keeps the coach's.
+ * Puts `meal` in the day in place of the planned meal `ref` names, in the open `slot`, or as an
+ * extra. The coach's meal, or the slot, is kept on it, so the swap can be undone; swapping again
+ * keeps what the first one did.
  */
 function putMeal(
   store: Store,
   plan: DayPlan,
   ref: MealRef | null,
+  slot: MealSlot | null,
   meal: Omit<Meal, "swap">,
-  swap: Omit<MealSwap, "original">,
+  swap: Omit<MealSwap, "original" | "slot">,
 ): DayPlan {
   const meals = [...plan.meals.meals];
+  if (slot) {
+    meals.push({ ...meal, swap: { ...swap, original: null, slot } });
+    const open = plan.meals.open?.filter((other) => other.slot !== slot.slot);
+    return saveMeals(store, plan, meals, [], open);
+  }
   if (!ref) {
     meals.push({ ...meal, swap: { ...swap, original: null } });
     return saveMeals(store, plan, meals, []);
   }
   const old = findMeal(store, plan, ref);
   const original = old.swap ? old.swap.original : withoutSwap(old);
-  meals[ref.index] = { ...meal, swap: { ...swap, original } };
+  const filled = old.swap?.slot ? { slot: old.swap.slot } : {};
+  meals[ref.index] = { ...meal, swap: { ...swap, original, ...filled } };
   return saveMeals(store, plan, meals, [old.slot]);
 }
 
-/** Saves the person's own meal in place of a planned one, or as an extra. No model is asked. */
+/** Saves the person's own meal in a slot, in place of a planned one, or as an extra. No model. */
 export function swapOwnMeal(
   planner: Planner,
   store: Store,
@@ -253,10 +315,11 @@ export function swapOwnMeal(
 ): DayPlan {
   const plan = changeablePlan(planner, store, req.date, now);
   const old = req.replaces ? findMeal(store, plan, req.replaces) : null;
+  const slot = req.slot ? findSlot(plan, req.slot) : null;
   const meal: Omit<Meal, "swap"> = {
-    slot: old?.slot ?? EXTRA_SLOT,
+    slot: (old ?? slot)?.slot ?? EXTRA_SLOT,
     title: req.title,
-    suggestedTime: old?.suggestedTime ?? "",
+    suggestedTime: (old ?? slot)?.suggestedTime ?? "",
     ingredients: req.ingredients,
     instructions: "",
     recipe: [],
@@ -267,7 +330,7 @@ export function swapOwnMeal(
     alcoholDrinks: 0,
     ...req.macros,
   };
-  return putMeal(store, plan, req.replaces, meal, {
+  return putMeal(store, plan, req.replaces, slot, meal, {
     kind: "own",
     at: now.toISOString(),
     model: "",
@@ -276,7 +339,10 @@ export function swapOwnMeal(
   });
 }
 
-/** Undoes a swap: the coach's meal goes back in its place, and an extra meal is removed. */
+/**
+ * Undoes a swap: the coach's meal goes back in its place, a meal chosen for a slot opens the slot
+ * again, and an extra meal is removed.
+ */
 export function undoSwap(planner: Planner, store: Store, date: string, ref: MealRef, now: Date) {
   const plan = changeablePlan(planner, store, date, now);
   const meal = plan.meals.meals[ref.index];
@@ -288,10 +354,12 @@ export function undoSwap(planner: Planner, store: Store, date: string, ref: Meal
   const meals = [...plan.meals.meals];
   if (meal.swap.original) meals[ref.index] = meal.swap.original;
   else meals.splice(ref.index, 1);
-  return saveMeals(store, plan, meals, [meal.slot]);
+  const { slot } = meal.swap;
+  const open = slot ? [...(plan.meals.open ?? []), slot].sort(byTime) : plan.meals.open;
+  return saveMeals(store, plan, meals, [meal.slot], open);
 }
 
-// ---------- A meal from what the person has ----------
+// ---------- A meal the coach writes on request ----------
 
 export const PANTRY_INSTRUCTIONS = `You are a registered-dietitian-level cook writing one meal from the ingredients the user already has at home.
 ${SAFETY}
@@ -304,6 +372,18 @@ Name ingredients plainly with amounts, such as "150 g chicken breast" or "1 cup 
 Reply with one JSON object only, no prose, in this shape:
 {"meal": {"slot": string, "suggestedTime": "HH:MM", "title": string, "ingredients": [string], "instructions": string, "recipe": [string], "prepMinutes": number, "eatingMinutes": number, "estimatedCost": number, "drink": string, "alcoholDrinks": 0, "calories": number, "proteinG": number, "carbsG": number, "fatG": number}, "alsoNeeds": [string], "notes": string}
 Keep "slot" and "suggestedTime" as meal.slot and meal.suggestedTime when they are given; otherwise choose a slot (Breakfast, Lunch, Dinner or Snack) and a time that doesn't clash with meal.otherMeals. "instructions" is a one-line summary; "recipe" holds the steps. "estimatedCost" is what the alsoNeeds items cost, in the user's budget currency, 0 when it needs nothing new. "notes" is one or two sentences on how the meal uses what they have and anything you left out.`;
+
+export const ANY_MEAL_INSTRUCTIONS = `You are a registered-dietitian-level cook writing one meal for the user, who asked you to choose it.
+${SAFETY}
+Every constraint, allergy and diet style is a hard rule: never include an ingredient that breaks one, including hidden sources (soy sauce has wheat, pesto has nuts, many broths have gluten). Avoid the dislikes. Lean on the favorite meals and cuisines, but never repeat a main meal listed in mealCooldown, and never one listed in meal.turnedDown.
+Aim one serving at meal.aim: calories within about 5%, protein close to it, carbs and fat within about 10%. Make it suit its slot and go with meal.otherMeals without repeating them.
+Keep the prep time within limits.maxPrepMinutes when it is given, the meal quick enough to eat within limits.eatingMinutesPerMeal when that is given, and its ingredient cost within limits.maxCost when that is given. Use no alcohol, including in cooking.
+When the prompt has a travel or foodPlace section, write a meal the user can get from that food source with that kitchen, and list the dish's main ingredients.
+Give a step-by-step recipe when the meal takes more than 5 minutes to make: short steps in order, with heat, times and amounts.
+Name ingredients plainly with amounts, such as "150 g chicken breast" or "1 cup cooked brown rice".
+Reply with one JSON object only, no prose, in this shape:
+{"meal": {"slot": string, "suggestedTime": "HH:MM", "title": string, "ingredients": [string], "instructions": string, "recipe": [string], "prepMinutes": number, "eatingMinutes": number, "estimatedCost": number, "drink": string, "alcoholDrinks": 0, "calories": number, "proteinG": number, "carbsG": number, "fatG": number}, "notes": string}
+Keep "slot" and "suggestedTime" as meal.slot and meal.suggestedTime when they are given; otherwise choose a slot (Breakfast, Lunch, Dinner or Snack) and a time that doesn't clash with meal.otherMeals. "instructions" is a one-line summary; "recipe" holds the steps. "estimatedCost" is the meal's ingredient cost in the user's budget currency. "notes" is one or two sentences on why it suits the day.`;
 
 /** Words in the person's ingredients that say what the food is, not how much or what state. */
 const NOT_FOOD =
@@ -319,9 +399,18 @@ export interface PantryDay {
   date: string;
   plan: DayPlan;
   profile: Profile;
-  /** The planned meal it would replace, with its index, or null for an extra. */
+  /** The planned meal it would replace, with its index, or null for a slot or an extra. */
   target: { index: number; meal: Meal } | null;
+  /** The slot it would fill, on a day that asks. */
+  slot: MealSlot | null;
+  /** Whether it's sized to what the day has left, so it's out of date once that changes. */
+  fromLeft: boolean;
+  kind: MealWriteKind;
   have: string[];
+  /** Earlier days' main meals, which a meal of the coach's choosing doesn't repeat. */
+  history: HistoryDay[];
+  /** The trip's or the place's food source, for a meal of the coach's choosing. */
+  source: Record<string, unknown>;
   aim: Macros;
   note: string;
   /** Limits for this one meal: the day's eating time, cooking time left, and no alcohol. */
@@ -338,6 +427,39 @@ const macrosOf = (m: Macros): Macros => ({
 
 /** The smallest extra meal a pantry meal is aimed at, so a full day still gets a real snack. */
 const EXTRA_FLOOR: Macros = { calories: 200, proteinG: 10, carbsG: 15, fatG: 7 };
+
+/**
+ * What a meal on a day that asks aims at: its share of what's left of the day's targets, next to
+ * the other meals still to choose, never under a sensible minimum. `slot` is null for an extra,
+ * which takes a snack's share. `replaced` is the chosen meal it would take the place of.
+ */
+function slotAim(
+  plan: DayPlan,
+  slot: MealSlot | null,
+  replaced: { index: number; meal: Meal } | null,
+  { totals, planned }: DayIntake,
+  toChoose: MealSlot[],
+  keto: boolean,
+): { aim: Macros; note: string } {
+  const { targets } = plan.meals;
+  const name = slot?.slot ?? "Snack";
+  const own = slotWeight(name);
+  const others = toChoose.filter((other) => other.slot !== slot?.slot);
+  const share = own / others.reduce((sum, other) => sum + slotWeight(other.slot), own);
+  const counted = replaced && !planned[replaced.index]?.replacedBy ? replaced.meal : null;
+  const left = {} as Macros;
+  for (const key of MACROS) {
+    left[key] = Math.round((targets[key] - totals[key] + (counted?.[key] ?? 0)) * share);
+  }
+  const min = isSnack(name) ? MINIMUMS.snack : MINIMUMS.meal;
+  const { aim, floored } = fitMacros(left, targets, keto ? { ...min, carbsG: 0 } : min, keto);
+  return {
+    aim,
+    note: floored
+      ? `The day's other meals leave this one ${Math.max(0, left.calories)} of its ${targets.calories} kcal, so it's sized to a sensible minimum of ${aim.calories} kcal and the day may end over its target.`
+      : "",
+  };
+}
 
 /**
  * What the meal aims at: the coach's meal it replaces (the one the plan was sized with, even if
@@ -384,52 +506,85 @@ export function pantryDay(
   now: Date,
 ): PantryDay {
   const plan = changeablePlan(planner, store, req.date, now);
-  const { profile } = dayProfile(store, req.date, isoDate(now));
+  const { profile, trip, place } = dayProfile(store, req.date, isoDate(now));
   const target = req.replaces
     ? { index: req.replaces.index, meal: findMeal(store, plan, req.replaces) }
     : null;
+  const slot = req.slot === null ? null : findSlot(plan, req.slot);
   const intake = dayIntake(req.date, plan, store.mealLogs(req.date));
-  const { aim, note } = pantryAim(plan, target, intake, profile.dietStyle === "keto");
+  const keto = profile.dietStyle === "keto";
+  // A slot whose time has passed is one the person skipped, so nothing is set aside for it.
+  const nowMinutes = req.date === isoDate(now) ? now.getHours() * 60 + now.getMinutes() : 0;
+  const toChoose = (plan.meals.open ?? []).filter(
+    (open) => (minutesOfDay(open.suggestedTime) ?? 0) >= nowMinutes,
+  );
+  const filled = slot ?? target?.meal.swap?.slot ?? null;
+  const shared = Boolean(filled) || (!target && toChoose.length > 0);
+  const { aim, note } = shared
+    ? slotAim(plan, filled, target, intake, toChoose, keto)
+    : pantryAim(plan, target, intake, keto);
   const day = planLimits(plan, profile);
   // The meal this one replaces, and any that a logged meal replaced, are never cooked.
   const others = plan.meals.meals.filter(
     (_, i) => i !== target?.index && !intake.planned[i]?.replacedBy,
   );
+  const foodPlace = place ? dietPlacePrompt(profile, place.id) : undefined;
+  const foodSource = {
+    ...(trip ? { travel: dietTravelPrompt(trip) } : {}),
+    ...(foodPlace ? { foodPlace } : {}),
+  };
   const otherPrep = others.reduce((sum, meal) => sum + meal.prepMinutes, 0);
   return {
     date: req.date,
     plan,
     profile,
     target,
+    slot,
+    fromLeft: shared || !target,
+    kind: req.kind,
     have: req.have,
+    history: req.kind === "coach" ? store.history(req.date, MEAL_COOLDOWN_DAYS) : [],
+    source: req.kind === "coach" ? foodSource : {},
     aim,
     note,
     limits: {
       ...day,
-      // They already have the food, so the day's budget isn't asked of it.
-      dailyBudget: null,
+      // What they already have costs nothing. Any other meal gets its share of the day's budget.
+      dailyBudget:
+        req.kind === "coach" && day.dailyBudget !== null
+          ? Math.round(((day.dailyBudget * aim.calories) / plan.meals.targets.calories) * 100) / 100
+          : null,
       budgetNote: "",
       cookingMinutes:
         day.cookingMinutes === null
           ? null
           : Math.max(day.cookingMinutes - otherPrep, MIN_PANTRY_PREP),
       maxDrinks: 0,
-      drinkingNote: "No alcohol in a meal cooked from what you have.",
+      drinkingNote: "No alcohol in a meal the coach writes on request.",
     },
   };
 }
 
-/** The prompt for one meal from the person's ingredients, with their rules and the day's limits. */
-export function pantryPrompt(day: PantryDay): string {
+/**
+ * The prompt for one meal, from the person's ingredients or of the coach's choosing, with their
+ * rules and the day's limits. `turnedDown` is the last meal offered here, when they want another.
+ */
+export function pantryPrompt(day: PantryDay, turnedDown = ""): string {
   const { profile, target } = day;
+  const coach = day.kind === "coach";
+  const from = coach ? "" : " from the ingredients the user has";
+  const slot = target?.meal ?? day.slot;
   return JSON.stringify(
     {
       task: target
-        ? `Write a ${target.meal.slot.toLowerCase()} for ${day.date} from the ingredients the user has, in place of the planned ${target.meal.title}.`
-        : `Write an extra meal or snack for ${day.date} from the ingredients the user has.`,
+        ? `Write a ${target.meal.slot.toLowerCase()} for ${day.date}${from}, in place of the planned ${target.meal.title}.`
+        : day.slot
+          ? `Write a ${day.slot.slot.toLowerCase()} for ${day.date}${from}.`
+          : `Write an extra meal or snack for ${day.date}${from}.`,
       meal: {
-        haveIngredients: day.have,
-        ...(target ? { slot: target.meal.slot, suggestedTime: target.meal.suggestedTime } : {}),
+        ...(coach ? {} : { haveIngredients: day.have }),
+        ...(slot ? { slot: slot.slot, suggestedTime: slot.suggestedTime } : {}),
+        ...(turnedDown ? { turnedDown: [turnedDown] } : {}),
         aim: day.aim,
         ...(day.note ? { note: day.note } : {}),
         otherMeals: day.plan.meals.meals
@@ -450,7 +605,17 @@ export function pantryPrompt(day: PantryDay): string {
       limits: {
         maxPrepMinutes: day.limits.cookingMinutes,
         eatingMinutesPerMeal: day.limits.eatingMinutes,
+        ...(coach ? { maxCost: day.limits.dailyBudget } : {}),
       },
+      ...day.source,
+      ...(coach
+        ? {
+            mealCooldown: {
+              days: MEAL_COOLDOWN_DAYS,
+              recentMainMeals: day.history.map((d) => ({ date: d.date, meals: d.mainMeals })),
+            },
+          }
+        : {}),
       preferences: {
         favoriteMeals: profile.favoriteMeals,
         dislikes: profile.dislikes,
@@ -498,8 +663,9 @@ export function checkPantryMeal(raw: unknown, day: PantryDay): Check<PantryValue
   );
   const parsed = result.value?.meals[0];
   if (!parsed) return { value: null, problems: ['Reply with one meal in "meal"'] };
-  const meal: Meal = day.target
-    ? { ...parsed, slot: day.target.meal.slot, suggestedTime: day.target.meal.suggestedTime }
+  const slot = day.target?.meal ?? day.slot;
+  const meal: Meal = slot
+    ? { ...parsed, slot: slot.slot, suggestedTime: slot.suggestedTime }
     : parsed;
   const problems = [...result.problems];
   const words = foodWords(day.have);
@@ -510,7 +676,9 @@ export function checkPantryMeal(raw: unknown, day: PantryDay): Check<PantryValue
     );
   }
   if (meal.alcoholDrinks > 0) problems.push("Use no alcohol in this meal.");
-  const alsoNeeds = strings(o.alsoNeeds);
+  problems.push(...checkMealCooldown([meal], day.history, day.date));
+  // A meal of the coach's choosing is bought from its ingredients, so it needs nothing besides.
+  const alsoNeeds = day.kind === "coach" ? [] : strings(o.alsoNeeds);
   const needs = [needsOf(meal, alsoNeeds)];
   problems.push(
     ...checkMeals(day.profile, needs).map(
@@ -528,28 +696,30 @@ interface Pending {
   proposal: PantryMealProposal;
   /** The day as it was when the meal was asked for: adding it needs it unchanged. */
   fingerprint: string;
+  /** Whether it was sized to what the day had left. */
+  fromLeft: boolean;
 }
 
 /** Each person's pantry meal waiting for an answer, held by their planner, in memory only. */
 const PENDING = new WeakMap<Planner, Pending>();
 
 /**
- * What a pantry meal depends on. Only an extra is aimed at what the day leaves (see `pantryAim`),
- * so only an extra counts what the day adds up to, logged meals included.
+ * What a pantry meal depends on. Only one sized to what the day leaves (`PantryDay.fromLeft`)
+ * counts what the day adds up to, logged meals included.
  */
-function fingerprint(store: Store, date: string, extra: boolean): string {
+function fingerprint(store: Store, date: string, fromLeft: boolean): string {
   const plan = store.plan(date);
   const logs = store.mealLogs(date);
   return JSON.stringify([
     plan?.createdAt,
     plan?.meals.meals.map((meal) => meal.title),
     logs.map((log) => log.id),
-    extra ? macrosOf(dayIntake(date, plan, logs).totals) : null,
+    fromLeft ? macrosOf(dayIntake(date, plan, logs).totals) : null,
   ]);
 }
 
 /**
- * Asks the diet model for a meal from the person's ingredients. Nothing is saved: they see the
+ * Asks the diet model for a meal, from the person's ingredients or any at all. Nothing is saved: they see the
  * meal and add it to the day or discard it.
  */
 export async function proposePantryMeal(
@@ -562,19 +732,30 @@ export async function proposePantryMeal(
   const progress = options.progress ?? (() => {});
   const day = pantryDay(planner, store, req, now);
   // Taken before asking: a day changed while the model is writing makes the meal out of date.
-  const asked = fingerprint(store, day.date, !day.target);
+  const asked = fingerprint(store, day.date, day.fromLeft);
+  const last = PENDING.get(planner)?.proposal;
+  const again =
+    day.kind === "coach" &&
+    last?.date === day.date &&
+    last.kind === day.kind &&
+    last.slot === (day.slot?.slot ?? null) &&
+    last.replaces?.index === day.target?.index;
   const { value, problems, model } = await askChecked(
     planner.asker,
-    pantryPrompt(day),
-    { instructions: PANTRY_INSTRUCTIONS, task: "diet-pantry" },
+    pantryPrompt(day, again ? last.meal.title : ""),
+    day.kind === "coach"
+      ? { instructions: ANY_MEAL_INSTRUCTIONS, task: "diet-meal" }
+      : { instructions: PANTRY_INSTRUCTIONS, task: "diet-pantry" },
     (raw) => checkPantryMeal(raw, day),
-    progressOf("pantry meal", progress),
+    progressOf(day.kind === "coach" ? "meal" : "pantry meal", progress),
   );
   const proposal: PantryMealProposal = {
     id: randomUUID(),
     date: day.date,
     createdAt: now.toISOString(),
     model,
+    kind: day.kind,
+    slot: day.slot?.slot ?? null,
     replaces: day.target
       ? { index: day.target.index, title: day.target.meal.title, slot: day.target.meal.slot }
       : null,
@@ -587,7 +768,7 @@ export async function proposePantryMeal(
     warnings: checkMeals(day.profile, [value.meal, needsOf(value.meal, value.alsoNeeds)]),
     issues: problems.filter((p) => !MACRO_MISS.test(p) && !RULE_BREAK.test(p)),
   };
-  PENDING.set(planner, { proposal, fingerprint: asked });
+  PENDING.set(planner, { proposal, fingerprint: asked, fromLeft: day.fromLeft });
   return proposal;
 }
 
@@ -598,22 +779,23 @@ export function discardPantryMeal(planner: Planner, id: string): boolean {
   return true;
 }
 
-/** Adds an accepted pantry meal to its day, in place of the meal it was written for. */
+/** Adds an accepted meal to its day, in the slot or in place of the meal it was written for. */
 export function acceptPantryMeal(planner: Planner, store: Store, id: string, now: Date): DayPlan {
   const pending = PENDING.get(planner);
   if (!pending || pending.proposal.id !== id) {
     throw new SwapError("That meal is no longer available. Ask for it again.");
   }
   const { proposal } = pending;
-  if (fingerprint(store, proposal.date, !proposal.replaces) !== pending.fingerprint) {
+  if (fingerprint(store, proposal.date, pending.fromLeft) !== pending.fingerprint) {
     PENDING.delete(planner);
     throw new SwapError(
       "The day has changed since this meal was written: a meal was swapped, logged, corrected or removed, or the plan was rebuilt. Ask for it again.",
     );
   }
   const plan = changeablePlan(planner, store, proposal.date, now);
-  const saved = putMeal(store, plan, proposal.replaces, withoutSwap(proposal.meal), {
-    kind: "pantry",
+  const slot = proposal.slot === null ? null : findSlot(plan, proposal.slot);
+  const saved = putMeal(store, plan, proposal.replaces, slot, withoutSwap(proposal.meal), {
+    kind: proposal.kind,
     at: now.toISOString(),
     model: proposal.model,
     have: proposal.have,

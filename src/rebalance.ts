@@ -22,6 +22,7 @@ import {
   minutesOfDay,
   weightTrend,
 } from "./nutrition.ts";
+import { isSnack } from "./meal-slots.ts";
 import { dayProfile, type Planner } from "./planner.ts";
 import type { Store, StoreReads } from "./store.ts";
 import { addDays, isoDate, medicalFlags, parseDate } from "./training.ts";
@@ -47,11 +48,10 @@ export const MIN_MEAL_CALORIES = 300;
 /** The smallest snack the coach plans. */
 export const MIN_SNACK_CALORIES = 100;
 /** Sensible minimums for one meal or snack, so a big lunch never leaves a 150 kcal dinner. */
-const MINIMUMS = {
+export const MINIMUMS = {
   meal: { calories: MIN_MEAL_CALORIES, proteinG: 20, carbsG: 20, fatG: 8 },
   snack: { calories: MIN_SNACK_CALORIES, proteinG: 5, carbsG: 5, fatG: 3 },
 };
-const isSnack = (slot: string) => /snack/i.test(slot);
 const MACROS = ["calories", "proteinG", "carbsG", "fatG"] as const;
 
 /** Why today can't be rebalanced, in words the person can act on. */
@@ -87,6 +87,11 @@ function todaysMeals(store: StoreReads, now: Date): TodaysMeals {
   const time = clock(now);
   const plan = store.plan(date);
   if (!plan) throw new RebalanceError("There's no plan for today to rebalance.");
+  if (plan.meals.open) {
+    throw new RebalanceError(
+      "You choose each of today's meals, and the ones still to choose are already sized to what's left.",
+    );
+  }
   const logs = store.mealLogs(date);
   if (!logs.length) {
     throw new RebalanceError("Log a meal first: with nothing logged, today's plan already fits.");
