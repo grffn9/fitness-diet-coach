@@ -1398,6 +1398,10 @@ ul.session-record li + li {
   flex-wrap: wrap;
   gap: var(--space-2);
 }
+/* The preview already has the slot's line above it. */
+.meal-ask .meal-swap {
+  border-top: 0;
+}
 .meal .meal-actions {
   margin: var(--space-2) 0 0;
 }

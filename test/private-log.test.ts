@@ -126,12 +126,11 @@ test("when every answer breaks the rules, the plan shows the problems and the lo
 
 test("the scheduler's log has no trip location, title or problem in it", async () => {
   const now = () => new Date(`${MONDAY}T07:00:00`);
-  for (const diet of [BAD_MEALS, BROKEN]) {
+  // The scheduler leaves the meals for the person to choose, so only the exercise agent is asked.
+  for (const workout of [{ ...BAD_WORKOUT, title: "Lisbon hotel session" }, BROKEN]) {
     const store = personStore();
     startTrip(store);
-    const { asker, calls } = scriptedAsker((agent) =>
-      agent === "exercise" ? { ...BAD_WORKOUT, title: "Lisbon hotel session" } : diet,
-    );
+    const { asker, calls } = scriptedAsker(() => workout);
     const logs: string[] = [];
     const ended = Promise.withResolvers<void>();
     const stop = startScheduler({
@@ -152,7 +151,7 @@ test("the scheduler's log has no trip location, title or problem in it", async (
     assert.match(lines, /planning Monday .*, travelling$/m);
     assert.match(
       lines,
-      diet === BROKEN
+      workout === BROKEN
         ? /^plan for 2026-11-30 failed: the model gave no usable answer \(1 problem\)$/m
         : /^plan for 2026-11-30 ready$/m,
     );

@@ -2062,9 +2062,9 @@ function renderMeals(plan) {
           list(m.issues, "plain"),
         )
       : null,
-    mealGuidance(m.guidance),
-    m.meals.map((meal, i) => renderMeal(meal, i, intake, canLog, canSwap)),
-    canSwap ? mealSwapSection(intake) : null,
+    m.meals.length ? mealGuidance(m.guidance) : null,
+    mealsInOrder(m, intake, canLog, canSwap),
+    canSwap ? mealSwapSection(intake, Boolean(m.open)) : null,
     canLog ? rebalanceSection() : null,
     canLog ? mealLogSection(intake) : null,
     viewingPast() ? pastMealLog(intake) : null,
@@ -2084,7 +2084,60 @@ function renderMeals(plan) {
       h("summary", {}, "How the targets were set"),
       list(m.targets.why, "plain"),
     ),
-    h("p", { class: "muted small" }, `Written by ${plan.models.diet}`),
+    plan.models.diet ? h("p", { class: "muted small" }, `Written by ${plan.models.diet}`) : null,
+  );
+}
+
+/** The day's meals, with a question in place of each one not chosen yet, in eating order. */
+function mealsInOrder(m, intake, canLog, canSwap) {
+  const cards = m.meals.map((meal, i) => ({
+    time: meal.suggestedTime,
+    card: renderMeal(meal, i, intake, canLog, canSwap),
+  }));
+  for (const slot of m.open ?? []) {
+    cards.push({ time: slot.suggestedTime, card: askMeal(slot, intake, canSwap) });
+  }
+  // "HH:MM" sorts as text. A meal without a time, such as an extra, comes last.
+  const order = (time) => time || "99:99";
+  return cards.sort((a, b) => order(a.time).localeCompare(order(b.time))).map(({ card }) => card);
+}
+
+/** Asks what the person wants for a meal, or shows the form or the meal they are choosing. */
+function askMeal(slot, intake, canSwap) {
+  const s =
+    canSwap && mealSwap?.date === dayDate() && mealSwap.slot === slot.slot ? mealSwap : null;
+  const start = (mode) => {
+    openMealSwap(mode, "extra", slot.slot);
+    // Any meal needs nothing more from the person, so one tap asks for it.
+    return mode === "any" ? writeMeal() : undefined;
+  };
+  let answer = null;
+  if (s) answer = s.proposal ? mealProposal(s) : mealSwapForm(s, intake);
+  else if (canSwap) {
+    answer = h(
+      "div",
+      { class: "meal-actions" },
+      SLOT_MODES.map(([mode, text]) =>
+        h(
+          "button",
+          { type: "button", disabled: Boolean(mealSwap?.busy), onclick: () => start(mode) },
+          text,
+        ),
+      ),
+    );
+  }
+  return h(
+    "div",
+    { class: "meal meal-ask" },
+    h(
+      "p",
+      { class: "eyebrow" },
+      h("time", { class: "meal-time" }, slot.suggestedTime),
+      " · ",
+      slot.slot,
+    ),
+    s?.proposal ? null : h("h3", {}, canSwap ? "What do you want?" : "Not chosen"),
+    answer,
   );
 }
 
@@ -2221,7 +2274,7 @@ function renderMeal(meal, index, intake, canLog, canSwap = false) {
               ? h(
                   "button",
                   { type: "button", onclick: () => undoMealSwap(index, meal) },
-                  meal.swap.original ? "Undo swap" : "Remove",
+                  meal.swap.slot ? "Choose again" : meal.swap.original ? "Undo swap" : "Remove",
                 )
               : null,
           )
@@ -3181,6 +3234,7 @@ function discardRebalanceMeals() {
 /**
  * A meal being changed, or null. Like the meal log it lives outside the DOM, so a refresh keeps
  * what was typed and a meal waiting to be added. `target` is a planned meal's index, or "extra".
+ * `slot` names the meal being chosen on a day that asks, or is null.
  */
 let mealSwap = null;
 /** Why the last undo failed, shown in the section until something else changes. */
@@ -3190,7 +3244,14 @@ let swapPhotoReadId = 0;
 
 const SWAP_MODES = [
   ["pantry", "Cook from what I have"],
+  ["any", "Write me any meal"],
   ["own", "Swap in my own meal"],
+];
+/** The same choices for a meal not chosen yet. */
+const SLOT_MODES = [
+  ["pantry", "Cook from my ingredients"],
+  ["any", "Write me any meal"],
+  ["own", "Add my own meal"],
 ];
 /** The numbers of a meal of the person's own: key, label, unit and max. Calories are required. */
 const OWN_MEAL_NUMBERS = [
@@ -3200,14 +3261,17 @@ const OWN_MEAL_NUMBERS = [
   ["fatG", "Fat", "g", 1000],
 ];
 
-function openMealSwap(mode, target = "extra") {
+function openMealSwap(mode, target = "extra", slot = null) {
   if (mealSwap?.busy) return;
-  const keep = mealSwap?.date === dayDate() ? mealSwap : null;
+  const sameDay = mealSwap?.date === dayDate() ? mealSwap : null;
+  // What they have in serves any meal, but their own meal belongs to the slot it was typed for.
+  const keep = sameDay?.slot === slot ? sameDay : null;
   mealSwap = {
     mode,
     date: dayDate(),
     target,
-    ingredients: keep?.ingredients ?? "",
+    slot,
+    ingredients: sameDay?.ingredients ?? "",
     draft: keep?.draft ?? {
       title: "",
       calories: "",
@@ -3249,9 +3313,23 @@ function mealRefOf(s) {
   return meal ? { index, title: meal.title } : null;
 }
 
+/** Where a meal goes, as the API wants it: an open slot, a planned meal's place, or an extra. */
+const mealPlaceOf = (s) => (s.slot ? { slot: s.slot } : { replaces: mealRefOf(s) });
+
 /** Says a meal is the person's, and what it took the place of. */
 function swapNote(swap) {
-  const instead = swap.original ? `in place of ${swap.original.title}` : "added as an extra meal";
+  const instead = swap.original
+    ? `in place of ${swap.original.title}`
+    : swap.slot
+      ? "chosen by you"
+      : "added as an extra meal";
+  if (swap.kind === "coach") {
+    return h(
+      "p",
+      { class: "small swapped" },
+      `Picked for you by ${swap.model}${swap.slot ? "" : `, ${instead}`}.`,
+    );
+  }
   return h(
     "p",
     { class: "small swapped" },
@@ -3268,14 +3346,18 @@ function mealSwapStatus(s) {
   return h("p", { class: s.isError ? "error small" : "muted small", role: "status" }, ...s.message);
 }
 
-/** Offers to change a meal, or shows the form or the meal waiting to be added. */
-function mealSwapSection(intake) {
-  const s = mealSwap?.date === dayDate() ? mealSwap : null;
-  if (s?.proposal) return pantryReview(s);
+/**
+ * Offers to change a meal, or shows the form or the meal waiting to be added. On a day that `asks`,
+ * each meal has its own choices, so this offers an extra one.
+ */
+function mealSwapSection(intake, asks = false) {
+  // A meal being chosen for a slot is shown there.
+  const s = mealSwap?.date === dayDate() && !mealSwap.slot ? mealSwap : null;
+  if (s?.proposal) return mealProposal(s);
   return h(
     "section",
     { class: "meal-log meal-swap" },
-    h("p", { class: "eyebrow" }, "Change a meal"),
+    h("p", { class: "eyebrow" }, asks && !s ? "Add an extra meal" : "Change a meal"),
     mealSwapNotice ? h("p", { class: "error small", role: "status" }, mealSwapNotice) : null,
     s
       ? mealSwapForm(s, intake)
@@ -3283,12 +3365,14 @@ function mealSwapSection(intake) {
           h(
             "p",
             { class: "muted small" },
-            "Got other food in? List what you have and the coach writes a meal from it, or put in your own meal with its calories and macros. Either one takes the place of a planned meal or adds an extra one, and you can undo it.",
+            asks
+              ? "Want something besides the meals above? It's sized to leave room for the ones you haven't chosen yet."
+              : "Got other food in? List what you have and the coach writes a meal from it, have it write any meal, or put in your own meal with its calories and macros. Each takes the place of a planned meal or adds an extra one, and you can undo it.",
           ),
           h(
             "div",
             { class: "actions" },
-            SWAP_MODES.map(([mode, text]) =>
+            (asks ? SLOT_MODES : SWAP_MODES).map(([mode, text]) =>
               h("button", { type: "button", onclick: () => openMealSwap(mode) }, text),
             ),
           ),
@@ -3319,7 +3403,7 @@ function mealSwapForm(s, intake) {
   const modes = h(
     "div",
     { class: "swap-modes", role: "tablist", "aria-label": "How to change the meal" },
-    SWAP_MODES.map(([mode, text]) =>
+    (s.slot ? SLOT_MODES : SWAP_MODES).map(([mode, text]) =>
       h(
         "button",
         {
@@ -3341,26 +3425,46 @@ function mealSwapForm(s, intake) {
     "div",
     { class: "meal-log-form" },
     modes,
-    swapTargetField(s, intake),
-    ...(s.mode === "pantry" ? pantryFields(s) : ownMealFields(s)),
+    s.slot ? null : swapTargetField(s, intake),
+    ...(s.mode === "own"
+      ? ownMealFields(s)
+      : s.mode === "any"
+        ? anyMealFields(s)
+        : pantryFields(s)),
     mealSwapStatus(s),
     h(
       "div",
       { class: "actions" },
-      s.mode === "pantry"
+      s.mode !== "own"
         ? h(
             "button",
-            { type: "button", class: "primary", disabled: s.busy, onclick: writePantryMeal },
+            { type: "button", class: "primary", disabled: s.busy, onclick: writeMeal },
             s.busy ? "Writing…" : "Write a meal",
           )
         : h(
             "button",
             { type: "button", class: "primary", disabled: s.busy, onclick: saveOwnMeal },
-            s.busy === true ? "Saving…" : "Save swap",
+            s.busy === true ? "Saving…" : s.slot ? "Save meal" : "Save swap",
           ),
       h("button", { type: "button", disabled: s.busy, onclick: closeMealSwap }, "Cancel"),
     ),
   );
+}
+
+/** How a meal the coach writes is sized, for the form that asks for it. */
+const sizedTo = (s) =>
+  s.slot
+    ? "it's sized to its share of what the day has left"
+    : "it's sized to the meal it replaces";
+
+function anyMealFields(s) {
+  return [
+    h(
+      "p",
+      { class: "muted small" },
+      `The coach picks the meal. It follows your allergies, diet rules and tastes, and ${sizedTo(s)}.`,
+    ),
+  ];
 }
 
 function pantryFields(s) {
@@ -3377,7 +3481,7 @@ function pantryFields(s) {
     h(
       "p",
       { class: "muted small" },
-      "One per line or separated by commas. Salt, pepper, oil and dried spices are assumed. The meal follows your allergies and diet rules, and it's sized to the meal it replaces.",
+      `One per line or separated by commas. Salt, pepper, oil and dried spices are assumed. The meal follows your allergies and diet rules, and ${sizedTo(s)}.`,
     ),
   ];
 }
@@ -3444,7 +3548,7 @@ function ownMealFields(s) {
       ? h(
           "p",
           { class: "muted small" },
-          `${e.confidence} confidence, from ${from} by ${e.model}. Check the numbers below, then save the swap.`,
+          `${e.confidence} confidence, from ${from} by ${e.model}. Check the numbers below, then save the ${s.slot ? "meal" : "swap"}.`,
         )
       : null,
     e?.warnings.length
@@ -3583,8 +3687,8 @@ async function estimateOwnMeal() {
   }
 }
 
-/** The meal written from what the person has, for them to add to the day or discard. */
-function pantryReview(s) {
+/** The meal the coach wrote on request, for the person to add to the day or discard. */
+function mealProposal(s) {
   const p = s.proposal;
   return h(
     "section",
@@ -3593,7 +3697,7 @@ function pantryReview(s) {
     h(
       "p",
       { class: "muted small" },
-      `${p.replaces ? `In place of ${p.replaces.title}` : "As an extra meal"}. Aimed at ${macroLine(p.aim)}. This meal: ${macroLine(p.meal)}.`,
+      `${p.slot ? `For ${p.slot.toLowerCase()}` : p.replaces ? `In place of ${p.replaces.title}` : "As an extra meal"}. Aimed at ${macroLine(p.aim)}. This meal: ${macroLine(p.meal)}.`,
     ),
     p.note ? h("p", { class: "why" }, p.note) : null,
     p.warnings.length
@@ -3608,18 +3712,20 @@ function pantryReview(s) {
       ? h(
           "div",
           { class: "banner warn" },
-          h("strong", {}, "Check these against your time limits:"),
+          h("strong", {}, "Check these against your limits:"),
           list(p.issues, "plain"),
         )
       : null,
     renderMeal(p.meal, -1, null, false),
-    h(
-      "p",
-      { class: "small" },
-      p.alsoNeeds.length
-        ? `Also needs: ${p.alsoNeeds.join(", ")}`
-        : "Needs nothing you didn't list, beyond basic staples.",
-    ),
+    p.kind === "coach"
+      ? null
+      : h(
+          "p",
+          { class: "small" },
+          p.alsoNeeds.length
+            ? `Also needs: ${p.alsoNeeds.join(", ")}`
+            : "Needs nothing you didn't list, beyond basic staples.",
+        ),
     p.notes ? h("p", { class: "why" }, p.notes) : null,
     h("p", { class: "muted small" }, `Written by ${p.model}`),
     mealSwapStatus(s),
@@ -3631,32 +3737,33 @@ function pantryReview(s) {
         { type: "button", class: "primary", disabled: s.busy, onclick: addPantryMeal },
         s.busy ? "Saving…" : "Add to my day",
       ),
-      h("button", { type: "button", disabled: s.busy, onclick: writePantryMeal }, "Try another"),
+      h("button", { type: "button", disabled: s.busy, onclick: writeMeal }, "Try another"),
       h("button", { type: "button", disabled: s.busy, onclick: closeMealSwap }, "Discard"),
     ),
   );
 }
 
-/** Asks the coach for a meal from what the person has. Nothing is saved yet. */
-async function writePantryMeal() {
+/** Asks the coach for a meal, from what the person has or any at all. Nothing is saved yet. */
+async function writeMeal() {
   const sent = mealSwap;
   if (!sent || sent.busy) return;
   const epoch = sessionEpoch;
-  if (!sent.ingredients.trim()) {
+  const any = sent.mode === "any";
+  if (!any && !sent.ingredients.trim()) {
     sent.message = ["List the ingredients you have."];
     sent.isError = true;
     renderMeals(currentPlan());
     return;
   }
   sent.busy = true;
-  sent.message = ["Writing a meal from what you have…"];
+  sent.message = [any ? "Writing a meal…" : "Writing a meal from what you have…"];
   sent.isError = false;
   renderMeals(currentPlan());
   try {
     const proposal = await api("POST", "/api/meals/pantry", {
       date: sent.date,
-      replaces: mealRefOf(sent),
-      ingredients: sent.ingredients,
+      ...mealPlaceOf(sent),
+      ...(any ? { any: true } : { ingredients: sent.ingredients }),
     });
     if (epoch !== sessionEpoch || mealSwap !== sent) return;
     sent.proposal = proposal;
@@ -3699,7 +3806,7 @@ async function addPantryMeal() {
   }
 }
 
-/** Saves the person's own meal in place of the planned one. No model is asked. */
+/** Saves the person's own meal in its slot or in place of the planned one. No model is asked. */
 async function saveOwnMeal() {
   const sent = mealSwap;
   if (!sent || sent.busy) return;
@@ -3719,7 +3826,7 @@ async function saveOwnMeal() {
   try {
     const next = await api("POST", "/api/meals/swap", {
       date: sent.date,
-      replaces: mealRefOf(sent),
+      ...mealPlaceOf(sent),
       title: draft.title.trim(),
       calories: number(draft.calories),
       proteinG: number(draft.proteinG),
@@ -4611,7 +4718,8 @@ async function requestPlan(url) {
   let plan = null;
   let error = null;
   try {
-    plan = await api("POST", url, { date });
+    // The day's meals are left for the person to choose.
+    plan = await api("POST", url, { date, meals: "ask" });
   } catch (failure) {
     error = failure;
   }

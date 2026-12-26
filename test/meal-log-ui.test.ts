@@ -986,3 +986,133 @@ test("with no model that reads photos the swap asks for what's in the meal", asy
   assert.doesNotMatch(text(ui.card()), /IMG_0103/, "the photo no model can read is dropped");
   assert.equal(ui.field("own-calories").value, "", "nothing is filled in");
 });
+
+// ---------- Choosing each meal ----------
+
+/** A day that asks, with lunch and dinner still to choose. */
+function askPlan(): DayPlan {
+  const plan = planFor(TODAY);
+  return {
+    ...plan,
+    models: { exercise: "Fake", diet: "" },
+    meals: {
+      ...plan.meals,
+      meals: [
+        {
+          ...plan.meals.meals[0]!,
+          swap: {
+            kind: "coach",
+            at: "",
+            original: null,
+            slot: { slot: "Breakfast", suggestedTime: "07:30" },
+            model: "Fake",
+            have: [],
+            alsoNeeds: [],
+          },
+        },
+      ],
+      open: [
+        { slot: "Lunch", suggestedTime: "12:30" },
+        { slot: "Dinner", suggestedTime: "18:30" },
+      ],
+    },
+  };
+}
+
+const openCards = (card: Node) => all(card, (n) => n.className.split(" ").includes("meal-ask"));
+
+function askHarness(answer: Parameters<typeof harness>[0] = () => ({ body: {} })) {
+  const ui = harness(answer);
+  ui.setState(stateWith(askPlan()));
+  ui.render();
+  return ui;
+}
+
+test("each meal not chosen yet asks what the person wants, with three ways to answer", () => {
+  const ui = askHarness();
+  const cards = openCards(ui.card());
+  assert.equal(cards.length, 2);
+  assert.match(text(cards[0]!), /12:30.*Lunch.*What do you want/s);
+  for (const label of [/from my ingredients/i, /any meal/i, /my own meal/i]) {
+    ui.button(label, cards[0]!);
+  }
+  // A chosen meal goes back to the question, and nothing is credited to a model that wrote nothing.
+  ui.button(/choose again/i);
+  assert.match(text(ui.card()), /Picked for you by Fake/);
+  assert.match(text(ui.card()), /Add an extra meal/);
+  assert.doesNotMatch(text(ui.card()), /Written by\s*$/);
+});
+
+test("any meal is asked for in one tap, previewed in its slot, then added", async () => {
+  const plan = askPlan();
+  const ui = askHarness((url) =>
+    url === "/api/meals/pantry"
+      ? {
+          body: {
+            id: "p1",
+            date: TODAY,
+            kind: "coach",
+            slot: "Dinner",
+            replaces: null,
+            have: [],
+            aim: { calories: 700, proteinG: 50, carbsG: 76, fatG: 22 },
+            note: "",
+            meal: { ...planFor(TODAY).meals.meals[2]!, title: "Salmon and potatoes" },
+            alsoNeeds: [],
+            notes: "",
+            warnings: [],
+            issues: [],
+            model: "Fake",
+          },
+        }
+      : { body: stateWith(plan) },
+  );
+  await ui.button(/any meal/i, openCards(ui.card())[1]!).fire("click");
+  const sent = ui.requests.find((r) => r.url === "/api/meals/pantry");
+  assert.deepEqual(sent?.body, { date: TODAY, slot: "Dinner", any: true });
+  const dinner = openCards(ui.card())[1]!;
+  assert.match(text(dinner), /For dinner.*Salmon and potatoes/s);
+  assert.doesNotMatch(text(dinner), /didn't list/);
+  await ui.button(/add to my day/i, dinner).fire("click");
+  assert.deepEqual(ui.requests.at(-1)?.body, { id: "p1" });
+});
+
+test("ingredients and the person's own meal are sent for the slot they were opened in", async () => {
+  const ui = askHarness((url) =>
+    url === "/api/meals/pantry"
+      ? { status: 502, body: { error: "No model answered" } }
+      : { body: stateWith(askPlan()) },
+  );
+  await ui.button(/from my ingredients/i, openCards(ui.card())[0]!).fire("click");
+  assert.equal(all(ui.card(), (n) => n.attrs.name === "swapTarget").length, 0);
+  ui.field("pantryIngredients").value = "eggs, rice";
+  await ui.field("pantryIngredients").fire("input");
+  await ui.button(/write a meal/i).fire("click");
+  assert.deepEqual(ui.requests.at(-1)?.body, {
+    date: TODAY,
+    slot: "Lunch",
+    ingredients: "eggs, rice",
+  });
+  assert.match(text(openCards(ui.card())[0]!), /No model answered/, "the error is in the slot");
+
+  await ui.button(/my own meal/i, openCards(ui.card())[0]!).fire("click");
+  ui.field("own-title").value = "Soup";
+  await ui.field("own-title").fire("input");
+  ui.field("own-calories").value = "400";
+  await ui.field("own-calories").fire("input");
+  await ui.button(/^save meal/i).fire("click");
+  const saved = ui.requests.find((r) => r.url === "/api/meals/swap");
+  assert.equal(saved?.body.slot, "Lunch");
+  assert.equal(saved?.body.title, "Soup");
+});
+
+test("a past day's unchosen meals are named without asking", () => {
+  const ui = askHarness();
+  const past = { date: "2026-12-19", plan: { ...askPlan(), date: "2026-12-19" }, intake: null };
+  vm.runInContext(
+    `pastDay = ${JSON.stringify(past)}; selectedDay = "past"; renderMeals(currentPlan())`,
+    ui.context as unknown as vm.Context,
+  );
+  assert.match(text(ui.card()), /Not chosen/);
+  assert.equal(all(openCards(ui.card())[0]!, (n) => n.tagName === "BUTTON").length, 0);
+});
