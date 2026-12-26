@@ -604,6 +604,7 @@ export function mealPlanLines(m: MealPlan): string[] {
   return [
     ...mealGuidanceLines(m.guidance),
     ...m.meals.flatMap(mealLines),
+    ...(m.open ?? []).map((s) => `- ${s.suggestedTime} ${s.slot}: not chosen yet`),
     ...(m.issues ?? []).map((issue) => `! limit: ${issue}`),
     ...m.warnings.map((warning) => `! check: ${warning}`),
   ];

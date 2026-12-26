@@ -332,6 +332,14 @@ function listWarnings(list: ShoppingList, dietProblems: string[]): string[] {
   const missing = days - plannedDates.length;
   if (missing > 0)
     warnings.push(`${missing} of ${days} days have no plan, so their food isn't listed.`);
+  const unchosen = list.unchosen ?? 0;
+  if (unchosen > 0) {
+    warnings.push(
+      unchosen === 1
+        ? "1 meal is not chosen yet, so its food isn't listed."
+        : `${unchosen} meals are not chosen yet, so their food isn't listed.`,
+    );
+  }
   return warnings;
 }
 
@@ -423,6 +431,7 @@ export function buildShoppingList(
     warnings: [],
     places,
     placeNote,
+    unchosen: inRange.reduce((sum, p) => sum + (p.meals.open?.length ?? 0), 0),
     meals: inRange.flatMap((p) => p.meals.meals.map(forChecking)),
   };
   return checkedAgainst(profile, list, list.meals ?? []);

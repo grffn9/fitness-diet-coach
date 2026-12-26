@@ -23,7 +23,7 @@ const TRIP = {
 
 let server: ReturnType<typeof createServer>;
 let base = "";
-/** Whose name the diet agent puts on the meals it writes. */
+/** Whose name the agents put on the workouts and meals they write. */
 let cook = "";
 let alice: Awaited<ReturnType<typeof signUp>>;
 let bob: Awaited<ReturnType<typeof signUp>>;
@@ -58,7 +58,7 @@ beforeEach(async () => {
   const auth = new AuthStore(":memory:");
   const { asker } = scriptedAsker((agent) =>
     agent === "exercise"
-      ? WORKOUT
+      ? { ...WORKOUT, title: `${cook}'s session` }
       : meals(2700, 150, ["200 g lentils"], { title: `${cook}'s stew` }),
   );
   server = createServer({
@@ -79,7 +79,7 @@ afterEach(() => server.close());
 
 type Page = Awaited<ReturnType<typeof openPage>>;
 
-const mealsShown = (page: Page) => page.$("#meals-card").textContent;
+const workoutShown = (page: Page) => page.$("#workout-card").textContent;
 
 /** Bob takes over the page from Alice. */
 async function switchToBob(page: Page) {
@@ -232,8 +232,8 @@ test("the next person can build a plan and save their profile while the last one
   assert.equal(page.eval("building"), true, "Bob's build is still on its way");
   bobs.release(undefined);
   await Promise.all(pending);
-  assert.match(mealsShown(page), /bob's stew/);
-  assert.doesNotMatch(mealsShown(page), /alice's stew/);
+  assert.match(workoutShown(page), /bob's session/);
+  assert.doesNotMatch(workoutShown(page), /alice's session/);
 });
 
 // ---------- A dropped connection ----------
@@ -253,7 +253,7 @@ test("a build that loses its connection says so and can be started again", async
   page.control.intercept = () => null;
   await page.fire(page.$("#build-plan"), "click");
   assert.match(page.$("#plan-status").textContent, /^Planned /);
-  assert.match(mealsShown(page), /alice's stew/);
+  assert.match(workoutShown(page), /alice's session/);
 });
 
 test("a trip plan that loses its connection says so and can be started again", async () => {
@@ -268,7 +268,7 @@ test("a trip plan that loses its connection says so and can be started again", a
   page.control.intercept = () => null;
   await page.fire(page.$("#travel-plan"), "click");
   assert.match(page.$("#travel-msg").textContent, /^Trip plan ready/);
-  assert.match(mealsShown(page), /alice's stew/);
+  assert.match(workoutShown(page), /alice's session/);
 });
 
 test("a plan whose refresh is lost is still shown", async () => {
@@ -276,7 +276,7 @@ test("a plan whose refresh is lost is still shown", async () => {
   page.control.intercept = (_method, url) => (url === "/api/state" ? dropped() : null);
   await page.fire(page.$("#build-plan"), "click");
   assert.match(page.$("#plan-status").textContent, /^Planned /);
-  assert.match(mealsShown(page), /alice's stew/);
+  assert.match(workoutShown(page), /alice's session/);
   assert.equal(page.$("#build-plan").disabled, false);
 });
 

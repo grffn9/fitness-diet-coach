@@ -11,6 +11,7 @@ import {
   weightTrend,
 } from "./nutrition.ts";
 import { dayIntake } from "./intake.ts";
+import { openSlots } from "./meal-slots.ts";
 import { atPlace, placeIdOn, planPlace } from "./places.ts";
 import { assessReadiness } from "./readiness.ts";
 import type { Store, StoreReads } from "./store.ts";
@@ -251,6 +252,21 @@ function keepMeals(
   };
 }
 
+/** A day's meals with nothing chosen yet: its targets and limits, and the slots to ask about. */
+function askMeals(profile: Profile, targets: Targets, limits: MealLimits): MealPlan {
+  return {
+    targets,
+    meals: [],
+    open: openSlots(profile),
+    hydration: "",
+    groceryList: [],
+    rationale: "",
+    warnings: [],
+    issues: [],
+    guidance: mealGuidance([], limits),
+  };
+}
+
 /**
  * A saved plan to show, with its diet warnings worked out from the profile as it is now. A day
  * before `today` keeps the warnings it had. The stored plan isn't changed: `keepMeals` needs the
@@ -277,6 +293,14 @@ export class SettingsChangedError extends Error {
   }
 }
 
+export interface PlanOptions {
+  /**
+   * Leaves the day's meals for the person to choose one by one, instead of the diet agent writing
+   * them. A day that already asks keeps the meals chosen so far.
+   */
+  ask?: boolean;
+}
+
 /** Turns the profile and the last few weeks into a day's workout and meals. */
 export class Planner {
   private readonly app: Asker;
@@ -298,10 +322,10 @@ export class Planner {
    * Builds the plan for a date, or joins the build already running for it. Joining is safe after a
    * settings change too: a build only ends with a plan made from the settings as they are then.
    */
-  plan(date: string, progress: Progress = () => {}): Promise<DayPlan> {
+  plan(date: string, progress: Progress = () => {}, options: PlanOptions = {}): Promise<DayPlan> {
     const running = this.running.get(date);
     if (running) return running;
-    const job = this.buildCurrent(date, progress).finally(() => this.running.delete(date));
+    const job = this.buildCurrent(date, progress, options).finally(() => this.running.delete(date));
     this.running.set(date, job);
     return job;
   }
@@ -331,12 +355,16 @@ export class Planner {
    * Builds and saves the plan for a date. A build takes minutes, so when the profile, trip, place
    * or gym-or-home choice changed meanwhile, its plan is thrown away and built again.
    */
-  private async buildCurrent(date: string, progress: Progress): Promise<DayPlan> {
+  private async buildCurrent(
+    date: string,
+    progress: Progress,
+    options: PlanOptions,
+  ): Promise<DayPlan> {
     // One "today" throughout, so a build that runs past midnight doesn't look like a change.
     const today = isoDate(this.now());
     for (let tries = 1; tries <= MAX_BUILDS; tries++) {
       const before = settingsKey(this.store, date, today);
-      const plan = await this.build(date, today, progress);
+      const plan = await this.build(date, today, progress, options);
       if (settingsKey(this.store, date, today) === before) {
         this.store.savePlan(plan);
         return plan;
@@ -346,7 +374,12 @@ export class Planner {
     throw new SettingsChangedError();
   }
 
-  private async build(date: string, today: string, progress: Progress): Promise<DayPlan> {
+  private async build(
+    date: string,
+    today: string,
+    progress: Progress,
+    { ask = false }: PlanOptions,
+  ): Promise<DayPlan> {
     const { homeProfile, profile, trip, place, choice } = dayProfile(this.store, date, today);
     const { checkIns, plans, medical, split, training, targets } = dayTargets(
       this.store,
@@ -392,10 +425,22 @@ export class Planner {
       !replaced.workout.rest === trainingDay
         ? keepMeals(replaced, profile, dietRules, targets, limits)
         : null;
-    const keptMeals = replaced && kept ? { meals: kept, model: replaced.models.diet } : null;
+    // A day that asks holds only what the person chose, so any rebuild keeps those meals while
+    // they follow the diet rules, wherever the day is spent.
+    const current = this.store.plan(date);
+    const chosen =
+      ask && current?.meals.open ? keepMeals(current, profile, dietRules, targets, limits) : null;
+    const keptMeals =
+      replaced && kept
+        ? { meals: kept, model: replaced.models.diet }
+        : chosen
+          ? { meals: chosen, model: "" }
+          : ask
+            ? { meals: askMeals(profile, targets, limits), model: "" }
+            : null;
 
     const planning = (away: string) =>
-      `planning ${weekday} ${date}: ${split.label}, ${sessionType}${away}${keptMeals ? ", keeping the meals" : ""}`;
+      `planning ${weekday} ${date}: ${split.label}, ${sessionType}${away}${kept || chosen ? ", keeping the meals" : ""}`;
     progress(
       planning(trip ? ", travelling" : ""),
       planning(trip ? `, travelling in ${trip.location}` : ""),
