@@ -12,6 +12,7 @@ import type {
   Profile,
   Targets,
 } from "./types.ts";
+import { type MealWords, PREGNANCY_RULES, uncookedRules } from "./pregnancy-food.ts";
 import { addDays, medicalFlags } from "./training.ts";
 import { COACH_DECIDES } from "./types.ts";
 
@@ -48,6 +49,8 @@ const KIDNEY_PROTEIN_PER_KG = 0.8;
 
 const hasKidneyDisease = (profile: Profile): boolean =>
   medicalFlags(profile).includes("kidney_disease");
+
+const isPregnant = (profile: Profile): boolean => medicalFlags(profile).includes("pregnancy");
 
 /** Grams of carbs a day on keto, and the least when keto is off for a pregnancy. */
 const KETO_CARBS_G = 25;
@@ -518,6 +521,14 @@ const STYLE_RULES: Partial<Record<DietStyle, Rule[]>> = {
   ],
 };
 
+/**
+ * Pregnancy rules on top of `dietRules` for foods that are fine once cooked, such as deli meat:
+ * those the meal's own words don't show are met. None without a pregnancy.
+ */
+export function cookingRules(profile: Profile, meal: MealWords): Rule[] {
+  return isPregnant(profile) ? uncookedRules(meal) : [];
+}
+
 /** Splits a free-text list like "shellfish, kiwi; sesame" into terms. */
 export function terms(text: string, separator = /[,;\n]+/): string[] {
   return text
@@ -689,7 +700,7 @@ function allergyMatchers(written: string): Matcher[] {
   ];
 }
 
-/** Rules for the user's constraints, diet style, allergies and dislikes. */
+/** Rules for the user's constraints, diet style, allergies, dislikes and, if it's flagged, pregnancy. */
 export function dietRules(profile: Profile): Rule[] {
   const rules: Rule[] = profile.constraints.map((c) => CONSTRAINT_RULES[c]);
   rules.push(...(STYLE_RULES[plannedDietStyle(profile)] ?? []));
@@ -698,6 +709,7 @@ export function dietRules(profile: Profile): Rule[] {
     const matchers = allergyFoods(allergy).flatMap(allergyMatchers);
     rules.push(...matchers.map((matcher) => ({ label, ...matcher })));
   }
+  if (isPregnant(profile)) rules.push(...PREGNANCY_RULES);
   for (const dislike of terms(profile.dislikes)) {
     rules.push({ label: `dislike: ${dislike}`, forbid: new RegExp(`\\b${escape(dislike)}`) });
   }
@@ -1009,7 +1021,7 @@ function isOnlyMentioned(sentence: string, start: number, end: number, rule: Rul
   );
 }
 
-/** The rules for foods to stay free of: allergies, and constraints such as dairy-free. */
+/** The rules for foods to stay free of: allergies, constraints such as dairy-free, and pregnancy. */
 export function allergenRules(profile: Profile): Rule[] {
   return dietRules({
     ...profile,
@@ -1064,16 +1076,28 @@ export function allergensInProse(
  * Checks each meal's title, ingredients and drink against the user's rules, and what a swapped-in
  * pantry meal still needs buying. The instructions and recipe are checked for allergens the
  * ingredients don't show. Returns one line per problem, such as
- * "Lunch: 'whole wheat wrap' (gluten)". Empty means nothing was found.
+ * "Lunch: 'whole wheat wrap' (gluten)". Empty means nothing was found. With `toBuy`, the meals stand
+ * for their shopping, which comes without a recipe, so how a food is cooked isn't checked.
  */
-export function checkMeals(profile: Profile, meals: Meal[]): string[] {
-  const rules = dietRules(profile);
-  const allergens = allergenRules(profile);
+export function checkMeals(
+  profile: Profile,
+  meals: Meal[],
+  options: { toBuy?: boolean } = {},
+): string[] {
+  const always = dietRules(profile);
+  const alwaysUnseen = allergenRules(profile);
   const problems: string[] = [];
   for (const meal of meals) {
     // Estimates of meals already eaten come without a drink or a recipe.
     const foods = [meal.title, ...meal.ingredients, meal.drink || ""];
     foods.push(...(meal.swap?.alsoNeeds ?? []));
+    const steps = [meal.instructions || "", ...(meal.recipe ?? [])];
+    // A meal without a title is only the things to buy for one.
+    const cooking =
+      options.toBuy || !meal.title
+        ? []
+        : cookingRules(profile, { dish: [meal.title], ingredients: foods.slice(1), steps });
+    const rules = [...always, ...cooking];
     const found = new Set<string>();
     const report = (text: string, labels: string[]) => {
       if (labels.length) problems.push(`${meal.slot}: '${text}' (${labels.join(", ")})`);
@@ -1083,8 +1107,8 @@ export function checkMeals(profile: Profile, meals: Meal[]): string[] {
       for (const label of labels) found.add(label);
       report(item, labels);
     }
-    const unseen = allergens.filter((rule) => !found.has(rule.label));
-    for (const step of [meal.instructions || "", ...(meal.recipe ?? [])]) {
+    const unseen = [...alwaysUnseen, ...cooking].filter((rule) => !found.has(rule.label));
+    for (const step of steps) {
       for (const { text, labels } of allergensInProse(unseen, step, foods)) report(text, labels);
     }
   }

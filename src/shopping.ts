@@ -294,7 +294,7 @@ function checkedAgainst(profile: Profile, list: ShoppingList, meals: Meal[]): Sh
   for (const { key, raw } of meals.flatMap(toBuy)) {
     flagsByKey.set(key, [...(flagsByKey.get(key) ?? []), ...brokenRules(rules, raw)]);
   }
-  const problems = checkMeals(profile, meals.map(forChecking));
+  const problems = checkMeals(profile, meals.map(forChecking), { toBuy: true });
   const items = list.items.map((item) => {
     const keys = flagsByKey.has(item.key) ? [item.key] : keysNow(item);
     const used = keys.some((key) => flagsByKey.has(key));
