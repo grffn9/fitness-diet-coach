@@ -459,10 +459,11 @@ export function recoveryFlags(checkIns: CheckIn[], today: string): string[] {
     .sort((a, b) => b.date.localeCompare(a.date))
     .slice(0, 7);
   const flags: string[] = [];
-  const last = recent.find(hasWorkoutFeedback);
-  const pain = last ? reportedPain(last) : "";
+  const open = sinceLastSession(recent);
+  // Oldest first, so a later "easing off" reads as an update to the pain before it.
+  const pain = [...new Set(open.map(reportedPain).filter(Boolean).reverse())].join("; ");
   if (pain) flags.push(`reported_pain: ${pain}`);
-  if (last && (last.soreness ?? 0) >= 3) flags.push("severe_soreness");
+  if (latestSoreness(open) >= 3) flags.push("severe_soreness");
   const hard = recent
     .filter((c) => c.rpe !== undefined)
     .slice(0, 3)
@@ -480,15 +481,23 @@ export function recoveryFlags(checkIns: CheckIn[], today: string): string[] {
   return flags;
 }
 
-function hasWorkoutFeedback(checkIn?: CheckIn): boolean {
-  return Boolean(
-    checkIn &&
-    (checkIn.workout ||
-      checkIn.pain?.trim() ||
-      checkIn.soreness !== undefined ||
-      checkIn.rpe !== undefined ||
-      checkIn.extraSessions?.length),
+/**
+ * The check-ins that still count for the next session, from newest-first ones: the last main session
+ * the user trained and every day since. Only training again shows that pain or a missed session is
+ * behind them, so a rest day, a skipped session or an easy extra session never hides what came
+ * before it.
+ */
+function sinceLastSession(newestFirst: CheckIn[]): CheckIn[] {
+  const last = newestFirst.findIndex(
+    ({ workout, rpe }) =>
+      workout === "done" || workout === "partial" || (!workout && rpe !== undefined),
   );
+  return last < 0 ? newestFirst : newestFirst.slice(0, last + 1);
+}
+
+/** The latest soreness answer in newest-first check-ins, 0 when there is none. */
+function latestSoreness(newestFirst: CheckIn[]): number {
+  return newestFirst.find((c) => c.soreness !== undefined)?.soreness ?? 0;
 }
 
 /**
@@ -733,15 +742,16 @@ export function workoutGuardrails(
   const clearanceHold = needsClearance(profile, flags) || flags.includes("needs_clearance");
   const deload = flags.some((f) => f.startsWith("deload"));
   const sorted = [...recent].sort((a, b) => b.date.localeCompare(a.date));
-  const latestCheckIn = sorted.find((day) => hasWorkoutFeedback(day.checkIn))?.checkIn;
-  const recentIssue = Boolean(
-    latestCheckIn &&
-    (latestCheckIn.workout === "skipped" ||
-      latestCheckIn.workout === "partial" ||
-      (latestCheckIn.rpe ?? 0) >= 9 ||
-      (latestCheckIn.soreness ?? 0) >= 3 ||
-      reportedPain(latestCheckIn)),
-  );
+  const open = sinceLastSession(sorted.flatMap((day) => day.checkIn ?? []));
+  const recentIssue =
+    latestSoreness(open) >= 3 ||
+    open.some(
+      (c) =>
+        c.workout === "skipped" ||
+        c.workout === "partial" ||
+        (c.rpe ?? 0) >= 9 ||
+        reportedPain(c) !== "",
+    );
   const holdOrReduce =
     recovery !== undefined ||
     clearanceHold ||
