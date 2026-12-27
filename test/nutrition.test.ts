@@ -206,6 +206,162 @@ test("a rest day stays at maintenance during pregnancy, and the reasons say so",
   assert.ok(other.why.includes("Rest day: −100 kcal."));
 });
 
+const NO_DEFICIT = /No calorie deficit/;
+const DAYS = [{ trainingDay: true }, { trainingDay: false }];
+
+/** Maintenance to the nearest 10 kcal, plus 100 on a training day. */
+const uncut = (p: Profile, kg: number, trainingDay: boolean) => {
+  const factor = { sedentary: 1.2, light: 1.375, moderate: 1.55, active: 1.725 }[p.activityLevel];
+  return Math.round((bmr(p, kg) * factor + (trainingDay ? 100 : 0)) / 10) * 10;
+};
+
+/** People whose calories are never cut, each with the reason the targets give. */
+const NEVER_CUT: [Record<string, unknown>, RegExp][] = [
+  [{ age: 13, weightKg: 42, heightCm: 160 }, /before age 18/],
+  [{ age: 17 }, /before age 18/],
+  [{ age: 25, weightKg: 45, heightCm: 175, targetWeightKg: 55 }, /under the usual range/],
+  [{ age: 25, weightKg: 56.6, heightCm: 175 }, /under the usual range/],
+  [{ weightKg: 42, heightCm: 170, medicalNotes: "anorexia nervosa" }, /eating disorder/],
+  [{ medicalNotes: "In recovery from bulimia" }, /eating disorder/],
+];
+
+test("nobody under 18, underweight or with an eating disorder gets a deficit", () => {
+  for (const [person, reason] of NEVER_CUT) {
+    for (const goal of ["lose_fat", "recomposition", "general_health"] as const) {
+      const p = profile({ sex: "female", goal, ...person });
+      for (const day of DAYS) {
+        const t = dailyTargets(p, [], day);
+        const label = JSON.stringify([person, goal, day]);
+        assert.equal(t.calories, uncut(p, p.weightKg, day.trainingDay), label);
+        const leftOut = goal !== "general_health" || !day.trainingDay;
+        assert.equal(t.why.filter((w) => reason.test(w)).length, leftOut ? 1 : 0, label);
+        assert.doesNotMatch(t.why.join(" "), /−/, label);
+      }
+    }
+  }
+});
+
+test("the weight trend never cuts calories for them either", () => {
+  for (const [person] of NEVER_CUT) {
+    const lose = profile({ sex: "female", goal: "lose_fat", ...person });
+    const kg = lose.weightKg;
+    const flat = dailyTargets(lose, weighIns(kg, kg, kg), { trainingDay: true });
+    assert.equal(flat.calories, uncut(lose, kg, true));
+    const gaining = weighIns(kg - 1, kg - 0.5, kg);
+    for (const goal of ["build_muscle", "strength"] as const) {
+      const p = { ...lose, goal };
+      const t = dailyTargets(p, gaining, { trainingDay: false });
+      assert.ok(t.calories >= uncut(p, kg, false), JSON.stringify([person, goal]));
+      assert.doesNotMatch([...flat.why, ...t.why].join(" "), TREND_CUT);
+    }
+    const falling = dailyTargets(lose, weighIns(kg + 2, kg + 1, kg), { trainingDay: true });
+    assert.ok(falling.why.some((w) => w.includes("+150 kcal")));
+  }
+});
+
+test("the latest weigh-in decides whether someone is underweight or at their target", () => {
+  const p = profile({ goal: "lose_fat", heightCm: 175, weightKg: 58, targetWeightKg: 57 });
+  assert.doesNotMatch(dailyTargets(p, [], { trainingDay: true }).why.join(" "), NO_DEFICIT);
+  const at = (weightKg: number) =>
+    dailyTargets(p, [{ date: "2026-11-26", weightKg }], { trainingDay: true }).why.join(" ");
+  assert.match(at(57), /at or below your target weight/);
+  assert.match(at(56), /under the usual range/);
+});
+
+test("an eating disorder is found in the notes however it's written", () => {
+  const texts = [
+    "Eating disorder in my teens",
+    "eating-disorders clinic",
+    "history of disordered eating",
+    "anorexic for two years",
+    "Annorexia",
+    "bulimic",
+    "bullimia",
+    "diabulimia",
+    "binge eating",
+    "binge-eating disorder",
+    "bingeing and purging",
+    "binge/purge",
+    "Orthorexia",
+    "pregorexia",
+    "ARFID",
+    "EDNOS",
+  ];
+  for (const text of texts) {
+    const t = dailyTargets(profile({ goal: "lose_fat", medicalNotes: text }), [], {
+      trainingDay: true,
+    });
+    assert.match(t.why.join(" "), /eating disorder/, text);
+  }
+  const therapy = { kind: "ot", condition: "anorexia", active: false };
+  for (const place of [
+    { goalNotes: "recovering from anorexia" },
+    { dietNotes: "recovering from anorexia" },
+    { injuries: "stress fracture from anorexia" },
+    { medications: "fluoxetine for bulimia" },
+    { therapies: [therapy] },
+  ]) {
+    const t = dailyTargets(profile({ goal: "lose_fat", ...place }), [], { trainingDay: true });
+    assert.match(t.why.join(" "), /eating disorder/, JSON.stringify(place));
+  }
+  for (const medicalNotes of [
+    "Anorectal surgery in 2019",
+    "Sleep disorder, eating late most nights",
+    "I binge-watch TV and binge on podcasts",
+    "Seen in the ED for a sprain",
+  ]) {
+    const t = dailyTargets(profile({ goal: "lose_fat", medicalNotes }), [], { trainingDay: true });
+    assert.doesNotMatch(t.why.join(" "), NO_DEFICIT, medicalNotes);
+  }
+});
+
+test("no deficit at or below the target weight, and the usual one above it", () => {
+  for (const goal of ["lose_fat", "recomposition", "general_health"] as const) {
+    for (const targetWeightKg of [80, 85]) {
+      const p = profile({ goal, targetWeightKg });
+      for (const day of DAYS) {
+        const t = dailyTargets(p, weighIns(80, 80, 80), day);
+        assert.equal(t.calories, uncut(p, 80, day.trainingDay));
+        const leftOut = goal !== "general_health" || !day.trainingDay;
+        assert.equal(/at or below your target weight/.test(t.why.join(" ")), leftOut);
+        assert.doesNotMatch(t.why.join(" "), /−/);
+      }
+    }
+    for (const day of DAYS) {
+      assert.deepEqual(
+        dailyTargets(profile({ goal, targetWeightKg: 79.9 }), weighIns(80, 80, 80), day),
+        dailyTargets(profile({ goal }), weighIns(80, 80, 80), day),
+      );
+    }
+  }
+});
+
+test("someone gaining toward a target weight keeps the usual plan, but never under maintenance", () => {
+  const gaining = weighIns(79, 79.5, 80);
+  for (const day of DAYS) {
+    const bulk = profile({ goal: "build_muscle" });
+    assert.deepEqual(
+      dailyTargets({ ...bulk, targetWeightKg: 90 }, gaining, day),
+      dailyTargets(bulk, gaining, day),
+    );
+  }
+  // 5% over maintenance is less than the 200 kcal a rest day and a fast gain take off.
+  const strength = profile({ goal: "strength", targetWeightKg: 90 });
+  const t = dailyTargets(strength, gaining, { trainingDay: false });
+  assert.equal(t.calories, uncut(strength, 80, false));
+  assert.match(t.why.join(" "), /at or below your target weight\. Held at maintenance/);
+  const past = dailyTargets({ ...strength, targetWeightKg: 79 }, gaining, { trainingDay: false });
+  assert.ok(past.calories < t.calories);
+});
+
+test("an adult at BMI 18.5 or an 18-year-old still gets the usual deficit", () => {
+  const p = profile({ goal: "lose_fat", age: 18, heightCm: 200, weightKg: 74 });
+  const t = dailyTargets(p, [], { trainingDay: true });
+  assert.ok(t.calories < uncut(p, 74, true));
+  assert.ok(t.why.some((w) => w.includes("-20%")));
+  assert.doesNotMatch(t.why.join(" "), NO_DEFICIT);
+});
+
 test("the constraint check catches gluten but allows gluten-free swaps", () => {
   const p = profile({ constraints: ["gluten_free"] });
   const problems = checkMeals(p, [
