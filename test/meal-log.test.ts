@@ -154,7 +154,11 @@ test("an allergen named only in the description, a portion or the notes is flagg
   assert.deepEqual(warnings("1 cup", "Unclear whether the sauce contains peanuts."), [
     "This meal: 'Unclear whether the sauce contains peanuts' (allergy: peanuts)",
   ]);
-  for (const fine of ["No peanuts", "I asked for it without peanuts", "Assumed peanut-free sauce"]) {
+  for (const fine of [
+    "No peanuts",
+    "I asked for it without peanuts",
+    "Assumed peanut-free sauce",
+  ]) {
     assert.deepEqual(warnings("1 cup", fine, fine), [], fine);
   }
 

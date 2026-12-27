@@ -881,7 +881,8 @@ const VERB =
   /^(?:toast (?:the|it|them|each|both|your|in a|until|for (?:\d|about|a)|over|under|on (?:a|both))\b|(?:wrap|dust) (?:the|it|them|each|your|in|up|with|tightly|lightly)\b|cream (?:the|it|together)\b|fish (?:out|them|it)\b)/;
 const STARTS_VERB =
   /(?:^|[,(] ?|\b(?:and|to|or|you|lightly|gently|dry|tightly|quickly) )(?:\d+[.)] )?$/;
-const TOAST_FIRST = /^toast (?!(?:with|and|or|topped|points?|soldiers?|crumbs?|slices?|spread)\b)\w/;
+const TOAST_FIRST =
+  /^toast (?!(?:with|and|or|topped|points?|soldiers?|crumbs?|slices?|spread)\b)\w/;
 
 /** Short names a recipe uses for foods of a kind, such as "the pasta" for gluten-free penne. */
 const SHORT_NAMES: [name: RegExp, kinds: RegExp][] = [
