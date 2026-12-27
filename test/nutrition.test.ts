@@ -658,6 +658,98 @@ test("a planned meal's food counts as left out only when the text clearly says s
   assert.deepEqual(reported(p, fine), []);
 });
 
+/** Which of `steps` the check reports, each tried as the only recipe step of a meal. */
+const reportedSteps = (p: Profile, ingredients: string[], steps: string[]) =>
+  steps.filter(
+    (step) => checkMeals(p, [meal("Lunch", "Bowl", ingredients, { recipe: [step] })]).length > 0,
+  );
+
+test("an allergen only the recipe or instructions name is reported", () => {
+  const p = profile({ allergies: "peanuts" });
+  const lunch = meal("Lunch", "Bowl", ["rice"], {
+    instructions: "Top with peanut sauce",
+    recipe: ["Cook the rice. Stir in 2 tbsp peanut butter, then rest."],
+  });
+  assert.deepEqual(checkMeals(p, [lunch]), [
+    "Lunch: 'Top with peanut sauce' (allergy: peanuts)",
+    "Lunch: 'Stir in 2 tbsp peanut butter' (allergy: peanuts)",
+  ]);
+  // One line is enough when the ingredients already show it.
+  assert.deepEqual(checkMeals(p, [{ ...lunch, ingredients: ["peanut butter"] }]), [
+    "Lunch: 'peanut butter' (allergy: peanuts)",
+  ]);
+  const caught = [
+    "Contains peanut sauce",
+    "May contain peanuts",
+    "Not suitable for a peanut allergy",
+    "Don't add the peanuts until the end",
+    "Remove the peanut noodles from the heat",
+    "Skip the salt and add peanut butter",
+    "Skip the bread and peanut sauce",
+    "Swap the rice for peanut noodles",
+    "No more than 1 tbsp peanut butter",
+    "No-cook peanut noodles",
+    "No cheese, peanut sauce on the side",
+    "Make sure the peanut sauce is warm",
+    "Check the chicken is cooked, then add peanut sauce",
+    "Watch for the peanut sauce to bubble",
+    "The peanut sauce can be left out",
+    "Leave out the peanuts if you prefer",
+    "Ask for extra peanut sauce",
+    "Use a peanut-free pan then peanut sauce",
+    "Peanuts removed from the shell",
+    "Without peanuts it is bland, so add peanuts",
+  ];
+  assert.deepEqual(reportedSteps(p, ["rice"], caught), caught);
+});
+
+test("prose that leaves an allergen out or warns about it isn't reported", () => {
+  const fine = [
+    "No peanuts",
+    "Ask for it without peanuts",
+    "Use a peanut-free sauce",
+    "Swap the peanut sauce for tahini",
+    "Use tahini instead of peanut butter",
+    "Check that the sauce has no nuts or peanuts",
+    "Check the label for peanuts",
+    "Ask whether the sauce contains peanuts",
+    "Tell the kitchen about your peanut allergy",
+    "Made without nuts, dairy or peanuts",
+    "Free from gluten, dairy and peanuts",
+    "Doesn't use peanuts",
+    "Cook without peanuts until crisp",
+    "Avoid sauces made with peanuts",
+    "The peanut sauce is left off",
+    "Butter the pan",
+  ];
+  assert.deepEqual(reportedSteps(profile({ allergies: "peanuts" }), ["rice"], fine), []);
+});
+
+test("a recipe may name a safe swap by its short name, but not a food it doesn't have", () => {
+  const p = profile({ allergies: "milk, tree nuts", constraints: ["gluten_free"] });
+  const swaps = ["200 g gluten-free penne", "oat milk", "vegan butter"];
+  const steps = ["Cook the pasta for 10 minutes", "Pour in the milk", "Melt the butter"];
+  assert.deepEqual(reportedSteps(p, swaps, steps), []);
+  // Sunflower butter isn't used in place of butter.
+  assert.deepEqual(reportedSteps(p, ["rice", "sunflower butter"], steps), steps);
+  const cooking = [
+    "Toast the rice in a dry pan",
+    "Wrap in foil and rest",
+    "Line a muffin tin",
+    "Roll into walnut-sized balls",
+    "Check the soy sauce is gluten-free",
+  ];
+  assert.deepEqual(reportedSteps(p, ["rice"], cooking), []);
+  const wheat = ["Serve with toast", "Dust with flour", "Serve in the wrap"];
+  assert.deepEqual(reportedSteps(p, ["rice"], wheat), wheat);
+});
+
+test("recipe steps aren't checked against dislikes, diet styles or limits like low sodium", () => {
+  const p = profile({ dietStyle: "keto", dislikes: "olives", constraints: ["low_sodium"] });
+  const steps = ["Keeps blood sugar steady", "Top with olives", "Add pickles"];
+  assert.deepEqual(reportedSteps(p, ["beef"], steps), []);
+});
+
 test("dairy_free and gluten_free catch more cheeses, breads and plurals", () => {
   const dairy = ["buttermilk", "gouda", "2 cheeses", "cheeseburger", "gruyère"];
   assert.deepEqual(reported(profile({ constraints: ["dairy_free"] }), dairy), dairy);

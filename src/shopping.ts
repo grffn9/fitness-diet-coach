@@ -275,7 +275,7 @@ const BUDGET_PERIOD_DAYS = { daily: 1, weekly: 7, monthly: 365 / 12 };
 
 const money = (n: number) => (Math.round(n * 100) / 100).toFixed(2);
 
-/** A meal without what the diet check doesn't read, so a saved list stays small. */
+/** A meal with only what's bought for it, so a saved list stays small. The day's plan checks the rest. */
 const forChecking = (meal: Meal): Meal => ({
   ...meal,
   instructions: "",
@@ -294,7 +294,7 @@ function checkedAgainst(profile: Profile, list: ShoppingList, meals: Meal[]): Sh
   for (const { key, raw } of meals.flatMap(toBuy)) {
     flagsByKey.set(key, [...(flagsByKey.get(key) ?? []), ...brokenRules(rules, raw)]);
   }
-  const problems = checkMeals(profile, meals);
+  const problems = checkMeals(profile, meals.map(forChecking));
   const items = list.items.map((item) => {
     const keys = flagsByKey.has(item.key) ? [item.key] : keysNow(item);
     const used = keys.some((key) => flagsByKey.has(key));
