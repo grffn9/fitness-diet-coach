@@ -290,6 +290,15 @@ const NEEDS_CLEARANCE = new Set([
   "seizure_or_fainting",
 ]);
 
+/** Everything the person wrote about their health, a field to a line. */
+function medicalText(profile: Profile): string {
+  const therapyText = activeTherapies(profile).flatMap((t) => [
+    t.condition,
+    t.clinicianRestrictions,
+  ]);
+  return [profile.injuries, profile.medications, profile.medicalNotes, ...therapyText].join("\n");
+}
+
 /** Flags from the profile's conditions and medical free text, deduplicated and sorted. */
 export function medicalFlags(profile: Profile): string[] {
   const flags = new Set<string>();
@@ -297,10 +306,7 @@ export function medicalFlags(profile: Profile): string[] {
     flags.add(CONDITION_FLAGS[condition] ?? condition);
   }
   const therapies = activeTherapies(profile);
-  const therapyText = therapies.flatMap((t) => [t.condition, t.clinicianRestrictions]);
-  const text = [profile.injuries, profile.medications, profile.medicalNotes, ...therapyText].join(
-    "\n",
-  );
+  const text = medicalText(profile);
   const pregnancyText = withoutDeniedPregnancy(text);
   for (const [pattern, flag] of TEXT_FLAGS) {
     if (pattern.test(flag === "pregnancy" ? pregnancyText : text)) flags.add(flag);
@@ -313,6 +319,83 @@ export function medicalFlags(profile: Profile): string[] {
 export function needsClearance(profile: Profile, flags = medicalFlags(profile)): boolean {
   return !profile.doctorCleared && flags.some((flag) => NEEDS_CLEARANCE.has(flag));
 }
+
+/** Diabetes by name or as "T2D", "T1DM" or "DM2". */
+const DIABETES = /\b(?:diabet\w*|t[12]dm?\b|dm ?[12]\b)/gi;
+
+const DIABETES_TYPE =
+  "(?:(?:(?:type[ -]?(?:[12]|one|two|ii?)|t[12]|gestational)\\b[ -]*)(?:(?:or|and|/) *)?)*";
+const RELATIVE =
+  "(?:mother|father|mom|mum|dad|parent|(?:step|half)?-?(?:brother|sister)|sibling|grand\\w+|wife|husband|spouse|partner|son|daughter|child|uncle|aunt|cousin|friend|relative)s?";
+
+/** Before "diabetes" when it isn't the person's own: prediabetes, a risk or a relative's. */
+const NOT_THEIR_DIABETES = new RegExp(
+  "\\b(?:" +
+    [
+      "(?:pre|borderline|non)[ -]?",
+      "(?:risk (?:of|for)|prevent|avoid|screen(?:ed|ing)? for) (?:(?:getting|developing) )?",
+      "family (?:(?:medical|health) )?(?:history|hx)(?: of|:)? (?:(?:(?!i |my |have )[\\w-]+ ){1,6}(?:or|and) )?",
+      `${RELATIVE}(?: (?:and|or) (?:my )?${RELATIVE})?(?:['’]s)? (?:(?:is|has|had|have|was|were|are|both|all|a) )*`,
+    ].join("|") +
+    `)${DIABETES_TYPE}$`,
+  "i",
+);
+
+/** Before "diabetes" when it is ruled out: "no history of", "not", "no heart disease or". */
+const NO_DIABETES = new RegExp(
+  "\\b(?:no|not|without|never|denies|denied|negative for|(?:do|does|did|is|was|am|are|has|have)n['’]?t) " +
+    "(?:[\\w,/ -]{0,60}\\b(?:or|nor) )?" +
+    "(?:(?:an?|any|known|prior|past|previous|current|chronic|have|had|has|been|diagnosed with|(?:history|evidence|signs?) of) )*" +
+    `${DIABETES_TYPE}$`,
+  "i",
+);
+/** "No asthma, diabetes or heart disease", where what follows shows that the list goes on. */
+const IN_NO_LIST = /\bno (?:(?!(?:have|has|with|but|take|on|i) )[\w-]+,? ){1,8}$/i;
+
+/** After "diabetes" when it isn't the person's own, or is another illness of the same name. */
+const NOT_THEIR_DIABETES_AFTER = new RegExp(
+  `^(?: insipidus|[ -]friendly|(?: ${DIABETES_TYPE})?(?: ?[:(–-] ?| )(?:no|none|negative|denie[sd]|(?:in )?(?:my )?(?:family(?: history)?|${RELATIVE}))[ )]*(?:[.,;\\n]|$)|(?: runs)? (?:in|on) (?:the|my|our) (?:family|${RELATIVE})\\b)`,
+  "i",
+);
+/** "No diabetic neuropathy" and "no diabetes medication" are said of people who have diabetes. */
+const DIABETES_CARE = /^ (?:complic|retino|neuro|nephro|keto|foot|feet|eye|ulcer|med)/i;
+
+/**
+ * Whether the person has diabetes themselves. The "diabetes" flag is wider: it also covers
+ * prediabetes and any other mention, which only add a rule or a note.
+ */
+function hasDiabetes(profile: Profile): boolean {
+  if (profile.conditions.some((c) => CONDITION_FLAGS[c] === "diabetes")) return true;
+  const text = medicalText(profile);
+  return [...text.matchAll(DIABETES)].some((mention) => {
+    const before = text.slice(Math.max(0, mention.index - 120), mention.index);
+    const after = text.slice(mention.index + mention[0].length).slice(0, 60);
+    if (NOT_THEIR_DIABETES.test(before) || NOT_THEIR_DIABETES_AFTER.test(after)) return false;
+    if (DIABETES_CARE.test(after)) return true;
+    return !NO_DIABETES.test(before) && !(IN_NO_LIST.test(before) && /^,? or\b/i.test(after));
+  });
+}
+
+/**
+ * Whether diabetes keeps the person off vigorous training until a clinician clears it. Unlike
+ * needsClearance it limits effort only: ACSM's screening guidance asks for clearance before
+ * vigorous exercise, so the split, sets and lifts stay as they are.
+ */
+export function needsClearanceForVigorous(profile: Profile): boolean {
+  return !profile.doctorCleared && hasDiabetes(profile);
+}
+
+/**
+ * The top of moderate effort. ACSM counts 60% of heart-rate reserve and up as vigorous, and on a
+ * 0-10 effort scale the CDC puts moderate at 5 or 6 and vigorous from 7.
+ */
+const MODERATE_MAX_RPE = 6;
+
+/** Work that is vigorous whatever RPE it is given. */
+const VIGOROUS =
+  /(?<!\b(?:no|not|without|avoid) )\b(?:sprint(?:s|ing)?|hiit|high[- ]intensity|tabata|vigorous|vo2[- ]?max|1rm|max(?:imal)?[- ]effort|all[- ]out)\b/i;
+/** Conditioning that may be easy or hard, so only its RPE tells. */
+const CONDITIONING = /\b(?:intervals?|conditioning|circuits?|metcon|amrap|emom)\b/i;
 
 /**
  * Picks the training split from days per week, experience, goal and medical flags. A split the
@@ -705,6 +788,8 @@ const REST_DAY_LIGHT_LOAD = { kg: 5, lb: 10 };
 export interface WorkoutGuardrails {
   restDay: boolean;
   clearanceHold: boolean;
+  /** Diabetes no clinician has cleared: no vigorous training, everything else as usual. */
+  vigorousHold: boolean;
   deload: boolean;
   holdOrReduce: boolean;
   maxRpe: number;
@@ -789,6 +874,7 @@ export function workoutGuardrails(
 ): WorkoutGuardrails {
   const restDay = !trainingDay || recovery === "recovery";
   const clearanceHold = needsClearance(profile, flags) || flags.includes("needs_clearance");
+  const vigorousHold = needsClearanceForVigorous(profile);
   const deload = flags.some((f) => f.startsWith("deload"));
   const sorted = [...recent].sort((a, b) => b.date.localeCompare(a.date));
   const open = sinceLastSession(sorted.flatMap((day) => day.checkIn ?? []));
@@ -816,7 +902,12 @@ export function workoutGuardrails(
 
   const baseMaxRpe = clearanceHold ? 6 : deload ? 7 : holdOrReduce ? 8 : 9.5;
   const dayMaxRpe = restDay ? REST_DAY.maxRpe : recovery ? 6 : Infinity;
-  const maxRpe = Math.min(baseMaxRpe, dayMaxRpe, conditionMaxRpe(flags));
+  const maxRpe = Math.min(
+    baseMaxRpe,
+    dayMaxRpe,
+    conditionMaxRpe(flags),
+    vigorousHold ? MODERATE_MAX_RPE : Infinity,
+  );
   const maxSetsPerExercise = restDay
     ? REST_DAY.maxSetsPerExercise
     : recovery || clearanceHold || deload
@@ -851,6 +942,11 @@ export function workoutGuardrails(
       `Clinician-clearance hold active: keep RPE <= ${maxRpe}, max ${maxSetsPerExercise} sets/exercise, no high-impact or heavy axial lifts.`,
     );
   }
+  if (vigorousHold) {
+    rules.push(
+      `Diabetes not yet cleared for vigorous exercise: keep RPE <= ${maxRpe}, with no sprints, HIIT, max-effort or other vigorous work, until a clinician clears it. Low and moderate training is fine. Always give intervals, circuits and conditioning an RPE in their intensity.`,
+    );
+  }
   if (deload) {
     rules.push(
       `Deload active: reduce volume (max ${maxSetsPerExercise} sets/exercise, <= ${maxTotalSets} total sets) and keep RPE <= ${maxRpe}.`,
@@ -879,6 +975,7 @@ export function workoutGuardrails(
   return {
     restDay,
     clearanceHold,
+    vigorousHold,
     deload,
     holdOrReduce,
     maxRpe,
@@ -1859,6 +1956,11 @@ export function inspectWorkout(
     ) {
       breaksLimit(`breaks clinician-clearance hold (high-impact/heavy lift): "${name}"`);
     }
+    if (guardrails.vigorousHold && VIGOROUS.test(name)) {
+      breaksLimit(
+        `breaks the limit for diabetes not cleared for vigorous exercise (no sprints, HIIT or max effort): "${name}"`,
+      );
+    }
   }
 
   // A condition, depth or surface isn't in a name, so the person is told instead of the model
@@ -1913,6 +2015,17 @@ export function inspectWorkout(
     if (ctx.recovery === "reduced" && ctx.trainingDay && main.has(ex) && rpe === null) {
       breaksLimit(`"${ex.name}" needs an RPE to check the readiness limit`);
     }
+    if (guardrails.vigorousHold && rpe === null && !VIGOROUS.test(ex.name)) {
+      if (VIGOROUS.test(ex.intensity)) {
+        breaksLimit(
+          `"${ex.name}" intensity (${ex.intensity}) exceeds the limit for diabetes not cleared for vigorous exercise (max RPE ${guardrails.maxRpe})`,
+        );
+      } else if (CONDITIONING.test(`${ex.name} ${ex.intensity}`)) {
+        breaksLimit(
+          `"${ex.name}" needs an RPE to check the limit for diabetes not cleared for vigorous exercise (max RPE ${guardrails.maxRpe})`,
+        );
+      }
+    }
     const load = parseLoad(ex.intensity);
     if (guardrails.restDay && rpe === null && load && load.value > REST_DAY_LIGHT_LOAD[load.unit]) {
       breaksLimit(`"${ex.name}" (${ex.intensity}) needs an RPE to check the rest-day limit`);
@@ -1924,11 +2037,13 @@ export function inspectWorkout(
           ? `readiness limit (max RPE ${guardrails.maxRpe})`
           : guardrails.clearanceHold
             ? "clinician-clearance hold (max RPE 6)"
-            : conditionMaxRpe(ctx.flags) === guardrails.maxRpe
-              ? `medical condition limit (max RPE ${guardrails.maxRpe})`
-              : guardrails.deload
-                ? "deload (max RPE 7)"
-                : `safety guardrail (max RPE ${guardrails.maxRpe})`;
+            : guardrails.vigorousHold
+              ? `the limit for diabetes not cleared for vigorous exercise (max RPE ${guardrails.maxRpe})`
+              : conditionMaxRpe(ctx.flags) === guardrails.maxRpe
+                ? `medical condition limit (max RPE ${guardrails.maxRpe})`
+                : guardrails.deload
+                  ? "deload (max RPE 7)"
+                  : `safety guardrail (max RPE ${guardrails.maxRpe})`;
       breaksLimit(`"${ex.name}" intensity (${ex.intensity}) exceeds ${why}`);
     }
     if (ex.sets > guardrails.maxSetsPerExercise) {

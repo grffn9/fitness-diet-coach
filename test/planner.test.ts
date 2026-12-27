@@ -11,6 +11,7 @@ import { mealPlanLines } from "../src/app.ts";
 import { formatPlan } from "../src/main.ts";
 import { dayTargets, nextScheduledPlan, planDue, Planner, targetDate } from "../src/planner.ts";
 import { planFor } from "./meal-fixtures.ts";
+import { dashboardState } from "../src/server.ts";
 import { Store } from "../src/store.ts";
 import { dailyTargets } from "../src/nutrition.ts";
 import { meals, profile, scriptedAsker, WORKOUT } from "./helpers.ts";
@@ -520,6 +521,40 @@ test("unfixed safety guardrail violations stay on the workout as cautions", asyn
   assert.equal(exerciseCalls.length, 2);
   assert.ok(plan.flags.includes("needs_clearance"));
   assert.ok(plan.workout.cautions.some((c) => c.includes("clinician-clearance hold")));
+});
+
+test("a hard session for uncleared diabetes is sent back once with the reason, and the page asks for clearance", async () => {
+  const session = (intensity: string) => ({
+    ...WORKOUT,
+    exercises: WORKOUT.exercises.map((e) => ({ ...e, intensity })),
+  });
+  const run = async (overrides: Record<string, unknown>) => {
+    const { store, targets } = setup(overrides);
+    const { asker, calls } = scriptedAsker((agent, attempt) =>
+      agent === "diet"
+        ? meals(targets.calories, targets.proteinG)
+        : session(attempt === 1 ? "RPE 9" : "RPE 6"),
+    );
+    const planner = new Planner(asker, store);
+    const plan = await planner.plan(MONDAY);
+    const { needsClearance } = dashboardState({ store, planner });
+    return { plan, needsClearance, asked: calls.filter((c) => c.agent === "exercise") };
+  };
+  const diabetes = { conditions: ["type1_diabetes"] };
+  const held = await run(diabetes);
+  assert.equal(held.asked.length, 2);
+  assert.match(
+    held.asked[1]?.messages.at(-1)?.content ?? "",
+    /diabetes not cleared for vigorous exercise \(max RPE 6\)/,
+  );
+  assert.deepEqual(held.plan.workout.cautions, []);
+  assert.equal(held.plan.flags.includes("needs_clearance"), false);
+  assert.equal(held.needsClearance, true);
+
+  const cleared = await run({ ...diabetes, doctorCleared: true });
+  assert.equal(cleared.asked.length, 1);
+  assert.equal(cleared.needsClearance, false);
+  assert.equal((await run({ medicalNotes: "prediabetes" })).needsClearance, false);
 });
 
 test("eating times and recipe steps are read from loose model answers", () => {
