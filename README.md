@@ -242,7 +242,7 @@ API: `PUT /api/place` (`{placeId, from, to}`; `to` defaults to `from`, up to 366
 
 ### Going out to eat
 
-The "Going out to eat" card (also linked from Travel mode) takes a pasted menu or a photo of one and ranks what to order and drink against your allergies, diet rules, drinking preferences and what's left of the day's calories and macros. Photos need an image-capable backend such as an API key; CLI backends are skipped for photos, and with no image-capable backend the card asks you to paste the menu text instead.
+The "Going out to eat" card (also linked from Travel mode) takes a pasted menu or a photo of one and ranks what to order and drink against your allergies, diet rules, drinking preferences and what's left of the day's calories and macros. Photos need an image-capable backend such as an API key; CLI backends are skipped for photos, and with no image-capable backend the card asks you to paste the menu text instead. Under 21, neither these picks nor the daily plans are allowed any alcohol, whatever drinking preference is set.
 
 ### Logging what you actually ate
 

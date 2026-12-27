@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { ROOT } from "../src/app.ts";
+import { mealGuidance, mealLimits } from "../src/nutrition.ts";
 import { Planner } from "../src/planner.ts";
 import { createServer } from "../src/server.ts";
 import { Store } from "../src/store.ts";
@@ -115,6 +116,29 @@ test("rebuilding a day with new warnings plans it again without them", async (t)
   assert.deepEqual(state.plans[TODAY].meals.warnings, []);
   assert.doesNotMatch(JSON.stringify(state.plans[TODAY].meals.meals), /peanut/);
   assert.deepEqual(state.plans[TOMORROW].meals.warnings, [PEANUT], "only that day is rebuilt");
+});
+
+test("a plan saved with an alcohol allowance shows none once the age is under 21", async (t) => {
+  const { store, api, saveProfile } = await dashboard(t, { drinkingLevel: "moderate" });
+  const allowed = { maxDrinks: 2, drinkingNote: "Up to 2 standard drinks today." };
+  for (const date of [YESTERDAY, TODAY]) {
+    const day = plan(date);
+    const guidance = mealGuidance(day.meals.meals, { ...mealLimits(profile()), ...allowed });
+    store.savePlan({ ...day, meals: { ...day.meals, guidance } });
+  }
+  const shown = async (date: string) =>
+    (await api("GET", `/api/day?date=${date}`)).plan.meals.guidance;
+
+  await saveProfile({ drinkingLevel: "moderate", age: 21 });
+  assert.equal((await shown(TODAY)).maxDrinks, 2);
+
+  const state = await saveProfile({ drinkingLevel: "moderate", age: 20 });
+  for (const guidance of [state.plans[TODAY].meals.guidance, await shown(TODAY)]) {
+    assert.equal(guidance.maxDrinks, 0);
+    assert.match(guidance.drinkingNote, /under 21/);
+  }
+  assert.equal((await shown(YESTERDAY)).maxDrinks, 2, "a past day keeps what it had");
+  assert.equal(store.plan(TODAY)?.meals.guidance?.maxDrinks, 2, "the saved plan isn't changed");
 });
 
 test("npm run plan prints a saved plan with the warnings that apply now", async (t) => {

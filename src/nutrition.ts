@@ -842,17 +842,23 @@ const LEVEL_DRINKS_PER_WEEK: Record<DrinkingLevel, number> = {
   regular: 14,
 };
 
+/** The US legal drinking age. Anyone younger gets no alcohol, whatever they chose. */
+export const DRINKING_AGE = 21;
+
 /**
- * Most standard alcoholic drinks today's meals may include: none for non-drinkers and during
- * pregnancy, otherwise what is left of the weekly amount after the last six days' plans, capped
- * at the usual daily guideline (2 for men, 1 otherwise).
+ * Most standard alcoholic drinks today's meals may include: none for non-drinkers, under 21 and
+ * during pregnancy, otherwise what is left of the weekly amount after the last six days' plans,
+ * capped at the daily limits in the 2020-2025 US dietary guidelines (2 for men, 1 otherwise).
  */
 export function drinkingAllowance(
-  profile: Pick<Profile, "drinkingLevel" | "drinksPerWeek" | "sex">,
+  profile: Pick<Profile, "age" | "drinkingLevel" | "drinksPerWeek" | "sex">,
   options: { pregnancy?: boolean; recentDrinks?: number } = {},
 ): { maxDrinks: number; note: string } {
   const level = profile.drinkingLevel ?? "none";
   if (level === "none") return { maxDrinks: 0, note: "No alcohol: you don't drink." };
+  if (profile.age < DRINKING_AGE) {
+    return { maxDrinks: 0, note: `No alcohol: you're under ${DRINKING_AGE}.` };
+  }
   if (options.pregnancy) return { maxDrinks: 0, note: "No alcohol during pregnancy." };
   const weekly = profile.drinksPerWeek ?? LEVEL_DRINKS_PER_WEEK[level];
   const source =

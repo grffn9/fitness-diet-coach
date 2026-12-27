@@ -234,7 +234,7 @@ export interface DiningContext {
 /** Works out remaining daily macros and alcoholic drink allowance for the dining date. */
 /**
  * Standard drinks still allowed on `date` once `usedToday` were had: what's left of the weekly
- * amount after the six days before it and today's, within the daily guideline.
+ * amount after the six days before it and today's, within the daily cap. None under 21.
  */
 export function drinksLeftToday(
   profile: Profile,

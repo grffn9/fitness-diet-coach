@@ -248,6 +248,44 @@ test("computeDiningContext subtracts eaten meals and enforces drinking allowance
   assert.equal(zeroCtx.maxDrinksToday, 0);
 });
 
+test("going out to eat allows no alcohol under 21, and keeps the allowance at 21", () => {
+  const dining = (age: number, drinks: number) => {
+    const store = new Store(":memory:");
+    const p = profile({ age, drinkingLevel: "regular" });
+    store.saveProfile(p);
+    const ctx = computeDiningContext(p, store, {
+      date: TODAY,
+      consumedSlots: [],
+      eaten: { drinks },
+      remainingMacros: null,
+    });
+    const req = { date: TODAY, venue: "", menuText: "Red wine", menuImage: null };
+    const { drinking } = JSON.parse(diningPrompt(p, req, ctx, null));
+    const wine = { drinks: [{ rank: 1, name: "Red wine", alcoholDrinks: 1 }] };
+    const { problems } = checkDiningRecommendations(
+      wine,
+      p,
+      ctx.maxDrinksToday,
+      ctx.drinkingNote,
+      "Red wine",
+    );
+    return { ctx, drinking, problems };
+  };
+  for (const age of [13, 20]) {
+    for (const had of [0, 1]) {
+      const { ctx, drinking, problems } = dining(age, had);
+      assert.equal(ctx.maxDrinksToday, 0);
+      assert.match(ctx.drinkingNote, /under 21/);
+      assert.equal(drinking.maxAlcoholicDrinksToday, 0);
+      assert.match(drinking.rule, /under 21/);
+      assert.ok(problems.some((p) => /contains alcohol.*under 21/.test(p)));
+    }
+  }
+  assert.equal(dining(21, 0).ctx.maxDrinksToday, 2);
+  assert.equal(dining(21, 1).ctx.maxDrinksToday, 1);
+  assert.deepEqual(dining(21, 0).problems, []);
+});
+
 test("the dining prompt carries the medical notes, and what kidney disease means", () => {
   const store = new Store(":memory:");
   const hardRules = (medicalNotes: string): Record<string, unknown> => {
