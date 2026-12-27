@@ -7,6 +7,7 @@ import {
   FLAG_RULES,
   medicalFlags,
   needsClearance,
+  needsClearanceForVigorous,
   nextSessionType,
   type RecentSession,
   recoveryFlags,
@@ -1015,6 +1016,203 @@ test("low bone density blocks sit-ups, V-ups and wood chops however they are wri
     ],
     ["Goblet squat", "Cable rotation", "Sit-to-stand", "Step-ups", "Push-ups", "Pallof press"],
   );
+});
+
+test("uncleared diabetes rules out vigorous training and says why", () => {
+  for (const diabetes of [
+    { conditions: ["type1_diabetes"] },
+    { conditions: ["type2_diabetes"], experience: "beginner" },
+    { medicalNotes: "Type 1 diabetes since 2010" },
+    { conditions: ["type1_diabetes", "hypertension"] },
+  ]) {
+    const why = /diabetes not cleared for vigorous exercise/;
+    for (const intensity of ["RPE 7", "RPE 9.5", "3 RIR", "to failure", "all-out", "vigorous"]) {
+      const problems = problemsFor(diabetes, { intensity });
+      assert.equal(problems.length, 1, intensity);
+      assert.match(problems[0] ?? "", why);
+    }
+    for (const name of ["Hill sprints", "Bike HIIT", "Tabata rower", "High-intensity intervals"]) {
+      const problems = problemsFor(diabetes, { name });
+      assert.equal(problems.length, 1, name);
+      assert.match(problems[0] ?? "", why);
+    }
+    // Conditioning can be easy or hard, so it needs an RPE to tell.
+    for (const intensity of ["hard / easy", "20 kg", ""]) {
+      const problems = problemsFor(diabetes, { name: "Bike intervals", intensity });
+      assert.equal(problems.length, 1, intensity);
+      assert.match(problems[0] ?? "", /needs an RPE .*diabetes not cleared/);
+    }
+    assert.match(problemsFor(diabetes, { intensity: "RPE 8" })[0] ?? "", /max RPE 6/);
+  }
+  // A warm-up is checked too.
+  const p = profile({ conditions: ["type2_diabetes"] });
+  const plan = { ...WORKOUT, exercises: [], warmup: ["3 short sprints"] };
+  const ctx = { trainingDay: true, flags: medicalFlags(p), recent: [] };
+  assert.equal(checkWorkoutSafety(p, plan, ctx).length, 1);
+});
+
+test("uncleared diabetes leaves low and moderate training as it was", () => {
+  const days = { trainingDays: [1, 2, 3, 4, 5, 6] };
+  const diabetes = { ...days, conditions: ["type2_diabetes"] };
+  const p = profile(diabetes);
+  // No clearance hold: the split, sets and lifts are those of anyone else.
+  assert.equal(needsClearance(p), false);
+  assert.equal(chooseSplit(p).id, chooseSplit(profile(days)).id);
+  const limits = workoutGuardrails(p, medicalFlags(p), []);
+  const usual = workoutGuardrails(profile(days), [], []);
+  assert.equal(limits.clearanceHold, false);
+  assert.equal(limits.holdOrReduce, false);
+  assert.equal(limits.maxSetsPerExercise, usual.maxSetsPerExercise);
+  assert.equal(limits.maxTotalSets, usual.maxTotalSets);
+  for (const exercise of [
+    { intensity: "RPE 6" },
+    { intensity: "RPE 3" },
+    { intensity: "4 RIR" },
+    { intensity: "60 kg" },
+    { intensity: "bodyweight" },
+    { name: "Barbell back squat" },
+    { name: "Bike intervals", intensity: "RPE 5-6" },
+    { name: "Easy run (no sprints)" },
+    { name: "Sprinter lunge stretch", intensity: "easy" },
+    { name: "Low-intensity cycling", intensity: "easy" },
+  ]) {
+    assert.deepEqual(problemsFor(diabetes, exercise), [], JSON.stringify(exercise));
+  }
+});
+
+test("clearance lifts the diabetes limit", () => {
+  for (const diabetes of [
+    { conditions: ["type1_diabetes"] },
+    { medicalNotes: "Type 2 diabetes" },
+  ]) {
+    const cleared = { ...diabetes, doctorCleared: true };
+    const p = profile(cleared);
+    const { maxRpe, rules } = workoutGuardrails(p, medicalFlags(p), []);
+    assert.equal(maxRpe, 9.5);
+    assert.doesNotMatch(rules.join("\n"), /diabetes/i);
+    assert.deepEqual(problemsFor(cleared, { name: "Hill sprints", intensity: "RPE 9" }), []);
+    assert.deepEqual(problemsFor(cleared, { name: "Bike intervals", intensity: "hard" }), []);
+  }
+});
+
+test("the diabetes limit is for the person's own diabetes, however it is written", () => {
+  const own = [
+    "diabetes",
+    "Diabetic, takes metformin",
+    "type 1 diabetes",
+    "Type-2 diabetes",
+    "Type II diabetes, diagnosed 2019",
+    "history of type 2 diabetes",
+    "T1D with a pump",
+    "T2DM",
+    "gestational diabetes",
+    "Prediabetes in 2018, now type 2 diabetes",
+    "diabetic neuropathy",
+    "Diabetes, no diabetic retinopathy",
+    "no diabetic complications",
+    "No allergies, type 2 diabetes",
+    "No allergies. Diabetes",
+    "Diabetes: no insulin",
+    "Diabetes not well controlled",
+    "Not on insulin, diabetic since May",
+    "Patient has diabetes",
+    "Patient diagnosed with diabetes",
+    "My daughter has asthma and I have diabetes",
+    "I'm a mother with type 1 diabetes",
+    "Family history of stroke and I have diabetes",
+    "Mother had diabetes and I have type 2 diabetes",
+    "Diabetes, father had a stroke",
+  ];
+  for (const text of own) {
+    for (const field of ["injuries", "medications", "medicalNotes"]) {
+      assert.equal(needsClearanceForVigorous(profile({ [field]: text })), true, text);
+    }
+  }
+  const notOwn = [
+    "",
+    "prediabetes",
+    "pre-diabetic",
+    "Pre diabetes",
+    "borderline diabetic",
+    "no diabetes",
+    "No known diabetes",
+    "no history of type 1 or type 2 diabetes",
+    "No heart disease or diabetes",
+    "No asthma, diabetes or heart disease",
+    "I don't have diabetes",
+    "don’t have type 2 diabetes",
+    "not diabetic",
+    "I'm not a diabetic",
+    "non-diabetic",
+    "nondiabetic",
+    "never had gestational diabetes",
+    "denies diabetes",
+    "Diabetes: no",
+    "Diabetes - none",
+    "family history of diabetes",
+    "Family history: type 2 diabetes",
+    "family history of heart disease and diabetes",
+    "Diabetes in my family",
+    "diabetes runs in the family",
+    "Diabetes (mother)",
+    "My mother has type 2 diabetes",
+    "Mum and dad both have diabetes",
+    "father's diabetes",
+    "my wife is diabetic",
+    "at risk of developing diabetes",
+    "diabetes insipidus",
+    "likes diabetic-friendly recipes",
+  ];
+  for (const medicalNotes of notOwn) {
+    const typed = { medicalNotes };
+    assert.equal(needsClearanceForVigorous(profile(typed)), false, medicalNotes);
+    assert.equal(workoutGuardrails(profile(typed), [], []).maxRpe, 9.5);
+  }
+  // A ticked condition counts whatever the notes say, and the flag itself is as wide as before.
+  const ticked = profile({ conditions: ["type2_diabetes"], medicalNotes: "no diabetes" });
+  assert.equal(needsClearanceForVigorous(ticked), true);
+  assert.deepEqual(medicalFlags(profile({ medicalNotes: "prediabetes" })), ["diabetes"]);
+});
+
+test("a long medical record is still read for diabetes quickly", () => {
+  const started = performance.now();
+  for (const text of ["no known diabetes or no, ", "family history of a or diabetes ", "no a, "]) {
+    needsClearanceForVigorous(profile({ medicalNotes: text.repeat(2000).slice(0, 20_000) }));
+  }
+  assert.ok(performance.now() - started < 1000);
+});
+
+test("the prompt states the diabetes limit its answer is checked against", () => {
+  const deload = "deload: two or more of the last three sessions at RPE 9+";
+  for (const conditions of [["type1_diabetes"], ["type2_diabetes", "hypertension"]]) {
+    for (const extra of [[], [deload], ["severe_soreness"], ["needs_clearance"]]) {
+      for (const [trainingDay, maxRpe] of [
+        [true, 6],
+        [false, 4],
+      ] as const) {
+        const p = profile({ conditions });
+        const prompt = JSON.parse(
+          exercisePrompt(p, {
+            date: "2026-11-30",
+            weekday: "Monday",
+            trainingDay,
+            sessionType: "conditioning",
+            split: splitById("full_body_conditioning", ""),
+            flags: [...medicalFlags(p), ...extra],
+            recent: [],
+          }),
+        );
+        assert.equal(prompt.guardrails.maxRpe, maxRpe);
+        const text = prompt.guardrails.rules.join("\n");
+        assert.match(text, /Diabetes not yet cleared for vigorous exercise/);
+        assert.match(text, /no sprints, HIIT, max-effort/);
+        assert.match(text, /Always give intervals, circuits and conditioning an RPE/);
+        for (const [, rpe] of text.matchAll(/RPE <= ([\d.]+)/g)) {
+          assert.equal(Number(rpe), maxRpe);
+        }
+      }
+    }
+  }
 });
 
 test("blood pressure, heart conditions and pregnancy cap effort, cleared or not", () => {
