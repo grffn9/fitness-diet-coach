@@ -1,6 +1,6 @@
 import { isCalendarDate, Reader, ValidationError } from "./profile.ts";
 import { addDays } from "./training.ts";
-import { cookingWithin, FOOD_SOURCE_INFO } from "./travel.ts";
+import { cookingWithin, FOOD_SOURCE_INFO, foodSourceGuidance } from "./travel.ts";
 import {
   MAIN_PLACE_ID,
   MAIN_PLACE_LABEL,
@@ -89,7 +89,9 @@ export function dietPlacePrompt(profile: Profile, placeId: string) {
     name: place.name,
     primaryFoodSource: place.foodSource ?? "as at the main location",
     foodSourceLabel: source?.label ?? "As at the main location",
-    guidance: source?.guidance ?? "Food comes from where it does at the main location.",
+    guidance:
+      (place.foodSource && foodSourceGuidance(place.foodSource, profile)) ??
+      "Food comes from where it does at the main location.",
     cookingLimit:
       place.cookingMinutes === undefined
         ? "as at the main location"

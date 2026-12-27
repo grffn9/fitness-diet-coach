@@ -5,6 +5,7 @@ import {
   type DayPlan,
   MAIN_PLACE_ID,
   type Meal,
+  type MealPlan,
   type Profile,
   type ShoppingItem,
   type ShoppingList,
@@ -200,6 +201,53 @@ function toBuy(meal: Meal) {
   });
 }
 
+/** What a grocery list may say it's bought in: "1 jar of peanut butter". */
+const BOUGHT_IN =
+  /^(?:jar|pack|packet|package|bag|box|bottle|carton|tub|tin|can|block|bunch|loaf)s? (?:of )?/;
+
+/** The food in a line, without its amount, so "2 tbsp peanut butter" is "peanut butter". */
+const foodIn = (text: string) =>
+  singular((parseIngredient(text)?.name ?? "").replace(BOUGHT_IN, ""));
+
+/**
+ * Checks a plan's grocery list as its meals' ingredients are checked. Returns one line per problem,
+ * such as "Grocery list: 'peanut butter' (allergy: peanut)". A food one of `meals` lists, and is
+ * reported for by the same rules already, isn't reported again.
+ */
+export function checkGroceryList(
+  profile: Profile,
+  groceryList: string[],
+  meals: Meal[] = [],
+): string[] {
+  const rules = dietRules(profile);
+  const reported = meals
+    .flatMap((meal) => [...meal.ingredients, meal.drink || "", ...(meal.swap?.alsoNeeds ?? [])])
+    .map((text) => ({ food: foodIn(text), labels: brokenRules(rules, text) }));
+  const problems = groceryList.flatMap((item) => {
+    const labels = brokenRules(rules, item);
+    if (!labels.length) return [];
+    const food = foodIn(item);
+    // "Peanut butter" is the meal's "smooth peanut butter", but "peanuts" is another food.
+    const known =
+      food !== "" &&
+      reported.some(
+        (other) =>
+          ` ${other.food}`.endsWith(` ${food}`) &&
+          labels.every((label) => other.labels.includes(label)),
+      );
+    return known ? [] : [`Grocery list: '${item}' (${labels.join(", ")})`];
+  });
+  return [...new Set(problems)];
+}
+
+/** The warnings a plan shows: its meals' problems, then its grocery list's. */
+export function planWarnings(
+  profile: Profile,
+  { meals, groceryList }: Pick<MealPlan, "meals" | "groceryList">,
+): string[] {
+  return [...checkMeals(profile, meals), ...checkGroceryList(profile, groceryList, meals)];
+}
+
 /**
  * Sums every ingredient across the plans' meals into one line per ingredient and unit. With
  * `placeOf`, each line also lists the locations whose meals use it. Lines have no flags yet.
@@ -294,7 +342,7 @@ function checkedAgainst(profile: Profile, list: ShoppingList, meals: Meal[]): Sh
   for (const { key, raw } of meals.flatMap(toBuy)) {
     flagsByKey.set(key, [...(flagsByKey.get(key) ?? []), ...brokenRules(rules, raw)]);
   }
-  const problems = checkMeals(profile, meals.map(forChecking));
+  const problems = checkMeals(profile, meals.map(forChecking), { toBuy: true });
   const items = list.items.map((item) => {
     const keys = flagsByKey.has(item.key) ? [item.key] : keysNow(item);
     const used = keys.some((key) => flagsByKey.has(key));

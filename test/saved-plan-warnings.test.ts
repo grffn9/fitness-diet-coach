@@ -108,6 +108,25 @@ test("past days keep the warnings they were saved with", async (t) => {
   assert.deepEqual(await removed.dayWarnings(YESTERDAY), [PEANUT]);
 });
 
+test("a saved grocery list follows the restrictions as they are now", async (t) => {
+  const { store, saveProfile, dayWarnings } = await dashboard(t, {});
+  for (const date of [YESTERDAY, TODAY]) {
+    const day = plan(date);
+    const groceryList = ["peanut butter", "roasted peanuts", "rice"];
+    store.savePlan({ ...day, meals: { ...day.meals, groceryList } });
+  }
+  assert.deepEqual(await dayWarnings(TODAY), []);
+  await saveProfile({ allergies: "peanut" });
+  // The breakfast already warns about the peanut butter.
+  assert.deepEqual(await dayWarnings(TODAY), [
+    PEANUT,
+    "Grocery list: 'roasted peanuts' (allergy: peanut)",
+  ]);
+  assert.deepEqual(await dayWarnings(YESTERDAY), [], "a past day keeps what it had");
+  await saveProfile({});
+  assert.deepEqual(await dayWarnings(TODAY), []);
+});
+
 test("rebuilding a day with new warnings plans it again without them", async (t) => {
   const { api, saveProfile } = await dashboard(t, {});
   await saveProfile({ allergies: "peanut" });

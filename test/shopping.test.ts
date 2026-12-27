@@ -7,10 +7,16 @@ import { test } from "node:test";
 import { ROOT } from "../src/app.ts";
 import { AuthStore } from "../src/auth.ts";
 import { Planner } from "../src/planner.ts";
-import { aggregateIngredients, buildShoppingList, parseIngredient } from "../src/shopping.ts";
+import {
+  aggregateIngredients,
+  buildShoppingList,
+  checkGroceryList,
+  parseIngredient,
+  planWarnings,
+} from "../src/shopping.ts";
 import { createServer } from "../src/server.ts";
 import { Store } from "../src/store.ts";
-import type { DayPlan, ShoppingList } from "../src/types.ts";
+import type { DayPlan, Meal, ShoppingList } from "../src/types.ts";
 import { meals, profile, scriptedAsker, WORKOUT } from "./helpers.ts";
 
 const START = "2026-12-20";
@@ -564,4 +570,48 @@ test("the page has a shopping list card and renders it without innerHTML", async
   assert.match(html, /Weekly shopping list/);
   assert.doesNotMatch(js, /innerHTML/);
   assert.match(js, /\/api\/shopping-list\/check/);
+});
+
+test("a plan's grocery list is held to the same rules as its ingredients", () => {
+  const p = profile({
+    allergies: "peanuts, milk",
+    constraints: ["gluten_free"],
+    dietStyle: "vegetarian",
+    dislikes: "olives",
+  });
+  assert.deepEqual(
+    checkGroceryList(p, ["peanut butter", "cheddar", "wheat bread", "bacon", "olives", "rice"]),
+    [
+      "Grocery list: 'peanut butter' (allergy: peanuts)",
+      "Grocery list: 'cheddar' (allergy: milk)",
+      "Grocery list: 'wheat bread' (gluten)",
+      "Grocery list: 'bacon' (not vegetarian)",
+      "Grocery list: 'olives' (dislike: olives)",
+    ],
+  );
+  const safe = ["gluten-free pasta", "almond milk", "peanut-free granola", "rice", "eggs"];
+  assert.deepEqual(checkGroceryList(p, safe), []);
+});
+
+test("a food a meal already warns about isn't warned about again for the grocery list", () => {
+  const p = profile({ allergies: "peanuts, milk", dislikes: "butter" });
+  const lunch = (ingredients: string[]) => [
+    { ...meals(2000, 150, ingredients).meals[1], drink: "300 ml whole milk" } as Meal,
+  ];
+  const listed = (groceryList: string[], ingredients: string[]) =>
+    planWarnings(p, { meals: lunch(ingredients), groceryList }).filter((w) =>
+      w.startsWith("Grocery list"),
+    );
+  const same = ["Peanut butter", "1 jar of peanut butter", "500 g peanut butter", "whole milk"];
+  assert.deepEqual(listed(same, ["2 tbsp smooth peanut butter"]), []);
+  // Another food, or one that breaks a rule the meal's food doesn't, still is.
+  assert.deepEqual(listed(["peanuts", "yogurt"], ["2 tbsp peanut butter"]), [
+    "Grocery list: 'peanuts' (allergy: peanuts)",
+    "Grocery list: 'yogurt' (allergy: milk)",
+  ]);
+  assert.deepEqual(listed(["butter"], ["2 tbsp peanut butter"]), [
+    "Grocery list: 'butter' (allergy: milk, dislike: butter)",
+  ]);
+  // A safe food in the meal says nothing about the plain one on the list.
+  assert.deepEqual(listed(["cream"], ["coconut cream"]), ["Grocery list: 'cream' (allergy: milk)"]);
 });

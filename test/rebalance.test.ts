@@ -290,6 +290,37 @@ test("a replanned meal is checked against an allergy written with extra words", 
   assert.deepEqual(proposal.warnings, ["Dinner: '1 kiwi' (allergy: severe kiwi)"]);
 });
 
+test("groceries a rebalance adds are checked, sent back, and warned about on the day", async () => {
+  const store = storeWith(planFor(TODAY), { allergies: "peanut" });
+  store.saveMealLog(logged({ replaces: { slot: "Lunch", title: "Lunch bowl" } }));
+  const { asker, calls } = estimateAsker(() => ({
+    meals: [dinnerFor(store, AFTER_LUNCH)],
+    groceryList: ["salmon", "peanut butter"],
+  }));
+  const planner = new Planner(asker, store);
+  const proposal = await proposeRebalance(planner, store, AFTER_LUNCH);
+  const warning = "Grocery list: 'peanut butter' (allergy: peanut)";
+  assert.equal(calls.length, 2, "it is sent back once");
+  assert.deepEqual(proposal.warnings, [warning]);
+  assert.deepEqual(proposal.issues, []);
+  const saved = acceptRebalance(planner, store, proposal.id, AFTER_LUNCH);
+  assert.deepEqual(saved.meals.warnings, [warning]);
+  assert.ok(saved.meals.groceryList.includes("chicken"), "the day's own list is kept");
+});
+
+test("a rebalance with a safe grocery list beats one without", async () => {
+  const store = storeWith(planFor(TODAY), { allergies: "peanut", cookingMinutes: 30 });
+  store.saveMealLog(logged({ replaces: { slot: "Lunch", title: "Lunch bowl" } }));
+  const { asker } = estimateAsker((attempt) =>
+    attempt === 1
+      ? { meals: [dinnerFor(store, AFTER_LUNCH)], groceryList: ["peanut butter"] }
+      : { meals: [dinnerFor(store, AFTER_LUNCH, { suggestedTime: "12:00", prepMinutes: 90 })] },
+  );
+  const proposal = await proposeRebalance(new Planner(asker, store), store, AFTER_LUNCH);
+  assert.deepEqual(proposal.warnings, []);
+  assert.equal(proposal.meals[0]!.prepMinutes, 90);
+});
+
 test("accepting swaps in the rebalanced meals and keeps the targets, the logged and the eaten meals", async () => {
   const plan = planFor(TODAY);
   const store = storeWith(plan);

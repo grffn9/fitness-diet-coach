@@ -32,6 +32,7 @@ import { dietPlacePrompt } from "./places.ts";
 import { dayProfile, type Planner } from "./planner.ts";
 import { calendarDateProblem, isCalendarDate, Reader, ValidationError } from "./profile.ts";
 import { fitMacros, limitsOf, MINIMUMS } from "./rebalance.ts";
+import { planWarnings } from "./shopping.ts";
 import type { Store } from "./store.ts";
 import { isoDate } from "./training.ts";
 import { dietTravelPrompt } from "./travel.ts";
@@ -270,7 +271,7 @@ function saveMeals(
       ...plan.meals,
       meals: sorted,
       ...(open ? { open } : {}),
-      warnings: checkMeals(profile, sorted),
+      warnings: planWarnings(profile, { ...plan.meals, meals: sorted }),
       issues,
       guidance: mealGuidance(sorted, planLimits(plan, profile)),
     },
@@ -535,7 +536,7 @@ export function pantryDay(
   );
   const foodPlace = place ? dietPlacePrompt(profile, place.id) : undefined;
   const foodSource = {
-    ...(trip ? { travel: dietTravelPrompt(trip) } : {}),
+    ...(trip ? { travel: dietTravelPrompt(trip, profile) } : {}),
     ...(foodPlace ? { foodPlace } : {}),
   };
   const otherPrep = others.reduce((sum, meal) => sum + meal.prepMinutes, 0);

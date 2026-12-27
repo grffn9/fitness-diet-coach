@@ -18,6 +18,7 @@ import {
   parseOwnMeal,
   parsePantryRequest,
   proposePantryMeal,
+  swapOwnMeal,
   undoSwap,
 } from "../src/swap.ts";
 import type { DayPlan, LoggedMeal, Macros, MealRef, PantryMealProposal } from "../src/types.ts";
@@ -254,6 +255,20 @@ test("a rule break left in what a pantry meal needs is a warning on the proposal
   assert.deepEqual(undone.meals.warnings, []);
 });
 
+test("swapping a meal keeps the warnings about the day's grocery list", () => {
+  const day = planFor(TODAY);
+  const groceryList = ["rice", "peanut butter"];
+  const store = storeWith(
+    { ...day, meals: { ...day.meals, groceryList } },
+    { allergies: "peanut" },
+  );
+  const planner = new Planner(estimateAsker(() => ({})).asker, store, () => NOW);
+  const own = parseOwnMeal({ date: TODAY, replaces: LUNCH, title: "Soup", calories: 400 });
+  assert.deepEqual(swapOwnMeal(planner, store, own, NOW).meals.warnings, [
+    "Grocery list: 'peanut butter' (allergy: peanut)",
+  ]);
+});
+
 test("a pantry meal with an allergen or alcohol never beats a safe one with more problems", async () => {
   const safe = pantryAnswer({ ingredients: ["2 slices bread"], recipe: [], instructions: "" });
   for (const unsafe of [
@@ -388,6 +403,7 @@ test("an extra pantry meal during pregnancy isn't held to keto", () => {
   const { hardRules } = JSON.parse(pantryPrompt(day)) as { hardRules: Record<string, unknown> };
   assert.equal(hardRules.dietStyle, "omnivore");
   assert.ok("ketoOff" in hardRules);
+  assert.match(String(hardRules.pregnancyFoodSafety), /deli and luncheon meats/);
 });
 
 test("a planned meal replaced by a logged one leaves its cooking time to an extra pantry meal", () => {

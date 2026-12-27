@@ -78,7 +78,13 @@ import {
   type PublicUser,
   type ShoppingList,
 } from "./types.ts";
-import { addDays, extraSessionKeys, isoDate, needsClearance } from "./training.ts";
+import {
+  addDays,
+  extraSessionKeys,
+  isoDate,
+  needsClearance,
+  needsClearanceForVigorous,
+} from "./training.ts";
 
 const MAX_BODY_BYTES = 256 * 1024;
 /** Room for a 4 MB photo sent as base64, for menu and meal photos. */
@@ -355,7 +361,7 @@ export function dashboardState(deps: DashboardDeps) {
     nextAutoPlan: nextScheduledPlan(profile, store, now),
     split,
     medicalFlags: flags,
-    needsClearance: needsClearance(profile, flags),
+    needsClearance: needsClearance(profile, flags) || needsClearanceForVigorous(profile),
     readiness: training.readiness,
     targets: next === today ? todayTargets : tomorrowTargets,
     targetsByDate: { [today]: todayTargets, [tomorrow]: tomorrowTargets },

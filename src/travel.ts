@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Reader, ValidationError } from "./profile.ts";
-import { addDays } from "./training.ts";
+import { addDays, medicalFlags } from "./training.ts";
 import {
   type CoachDecides,
   EQUIPMENT,
@@ -20,6 +20,8 @@ interface FoodSourceInfo {
   /** Most cooking and prep minutes a day this food source allows, or null for the profile's own. */
   maxCookingMinutes: number | null;
   guidance: string;
+  /** In place of `guidance` when pregnancy is flagged, where that suggests a food to avoid. */
+  pregnancyGuidance?: string;
 }
 
 export const FOOD_SOURCE_INFO: Record<FoodSource, FoodSourceInfo> = {
@@ -34,6 +36,8 @@ export const FOOD_SOURCE_INFO: Record<FoodSource, FoodSourceInfo> = {
     maxCookingMinutes: 5,
     guidance:
       "Meals come from restaurants, cafes and convenience stores. Mix ordered dishes with grab-and-go items (yogurt, fruit, boiled eggs, salads, onigiri, sandwiches) that need no cooking.",
+    pregnancyGuidance:
+      "Meals come from restaurants, cafes and convenience stores. Mix ordered dishes with grab-and-go items (pasteurized yogurt, fruit, hard-boiled eggs, green salads, onigiri with a cooked filling, sandwiches without deli meat or smoked fish) that need no cooking.",
   },
   convenience_store: {
     label: "Convenience stores",
@@ -46,6 +50,8 @@ export const FOOD_SOURCE_INFO: Record<FoodSource, FoodSourceInfo> = {
     maxCookingMinutes: 10,
     guidance:
       "Food is bought at a grocery store and there is no kitchen. Use no-cook items: deli meats, rotisserie chicken, canned fish or beans, bread or wraps, fruit, vegetables, yogurt, cheese.",
+    pregnancyGuidance:
+      "Food is bought at a grocery store and there is no kitchen, so nothing can be heated. Use no-cook items: hot rotisserie chicken eaten the same day, canned light tuna, canned salmon or beans, bread or wraps, washed fruit and vegetables, pasteurized yogurt, hard or other pasteurized cheese. Leave out deli meats, cold cuts and refrigerated smoked fish, which would need heating until steaming.",
   },
   kitchenette: {
     label: "Kitchenette or microwave",
@@ -68,6 +74,14 @@ export const EQUIPMENT_LABELS: Record<Profile["equipment"], string> = {
   bands: "Resistance bands",
   bodyweight: "Bodyweight only",
 };
+
+/** How to plan with a food source, without suggesting foods to avoid when pregnancy is flagged. */
+export function foodSourceGuidance(source: FoodSource, profile: Profile): string {
+  const { guidance, pregnancyGuidance } = FOOD_SOURCE_INFO[source];
+  return pregnancyGuidance && medicalFlags(profile).includes("pregnancy")
+    ? pregnancyGuidance
+    : guidance;
+}
 
 /** Checks and normalizes the start-a-trip form. The trip starts on `today`. */
 export function parseTrip(input: unknown, today: string, now = new Date()): Trip {
@@ -154,14 +168,14 @@ export function exerciseTravelPrompt(trip: Trip) {
 }
 
 /** The travel section of the diet agent's prompt. */
-export function dietTravelPrompt(trip: Trip) {
+export function dietTravelPrompt(trip: Trip, profile: Profile) {
   const source = FOOD_SOURCE_INFO[trip.primaryFoodSource];
   return {
     location: trip.location,
     dates: `${trip.startDate} to ${trip.endDate} (${trip.durationDays} days)`,
     primaryFoodSource: trip.primaryFoodSource,
     foodSourceLabel: source.label,
-    guidance: source.guidance,
+    guidance: foodSourceGuidance(trip.primaryFoodSource, profile),
     foodNotes: trip.foodNotes,
     rule: "Plan meals the user can actually get from this food source where they are. List each dish's main ingredients so the allergy and constraint rules can be checked. Every allergy, constraint, diet style and medical rule still applies.",
   };

@@ -14,7 +14,6 @@ import {
 import { drinksLeftToday } from "./dining.ts";
 import { dayIntake } from "./intake.ts";
 import {
-  checkMeals,
   MEAL_COOLDOWN_DAYS,
   mealDrinks,
   mealGuidance,
@@ -25,6 +24,7 @@ import {
 } from "./nutrition.ts";
 import { isSnack } from "./meal-slots.ts";
 import { dayProfile, type Planner } from "./planner.ts";
+import { planWarnings } from "./shopping.ts";
 import type { Store, StoreReads } from "./store.ts";
 import { addDays, isoDate, medicalFlags, parseDate } from "./training.ts";
 import type {
@@ -380,7 +380,7 @@ export function checkRebalance(
       );
     }
   }
-  return { value: result.value, problems, unsafe: result.unsafe };
+  return { ...result, problems };
 }
 
 /** Macro misses show in the preview's totals and the day's bars, so they aren't listed again. */
@@ -458,7 +458,7 @@ export async function proposeRebalance(
     note: day.note,
     meals: value.meals,
     rationale: value.rationale,
-    warnings: checkMeals(day.profile, value.meals),
+    warnings: planWarnings(day.profile, value),
     issues: problems.filter((p) => !MACRO_MISS.test(p) && !RULE_BREAK.test(p)),
   };
   PENDING.set(planner, {
@@ -514,6 +514,7 @@ export function acceptRebalance(planner: Planner, store: Store, id: string, now:
   const meals = [...plan.meals.meals.filter((_, i) => !open.has(i)), ...proposal.meals].sort(
     (a, b) => at(a) - at(b),
   );
+  const groceryList = [...new Set([...plan.meals.groceryList, ...pending.groceryList])];
   const limits = plan.meals.guidance ? limitsOf(plan.meals.guidance) : mealLimits(profile);
   const logs = store.mealLogs(proposal.date);
   const saved: DayPlan = {
@@ -521,8 +522,8 @@ export function acceptRebalance(planner: Planner, store: Store, id: string, now:
     meals: {
       ...plan.meals,
       meals,
-      groceryList: [...new Set([...plan.meals.groceryList, ...pending.groceryList])],
-      warnings: checkMeals(profile, meals),
+      groceryList,
+      warnings: planWarnings(profile, { meals, groceryList }),
       issues: proposal.issues,
       guidance: mealGuidance(meals, limits),
       rebalanced: {

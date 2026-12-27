@@ -11,6 +11,7 @@ import { mealPlanLines } from "../src/app.ts";
 import { formatPlan } from "../src/main.ts";
 import { dayTargets, nextScheduledPlan, planDue, Planner, targetDate } from "../src/planner.ts";
 import { planFor } from "./meal-fixtures.ts";
+import { dashboardState } from "../src/server.ts";
 import { Store } from "../src/store.ts";
 import { dailyTargets } from "../src/nutrition.ts";
 import { meals, profile, scriptedAsker, WORKOUT } from "./helpers.ts";
@@ -89,6 +90,23 @@ test("a pregnant keto day is asked for the usual split and not sent back for its
   assert.equal(prompt.targets.carbsG, targets.carbsG);
   assert.equal(prompt.hardRules.dietStyle, "omnivore");
   assert.match(prompt.hardRules.ketoOff, /keto is off during pregnancy/);
+});
+
+test("a plan with a food to avoid in pregnancy is sent back once, and fixed", async () => {
+  for (const food of ["80 g deli turkey", "30 g raw milk cheese", "150 g swordfish"]) {
+    const { store } = setup({ sex: "female", conditions: ["pregnancy"] });
+    const { targets } = dayTargets(store, store.profile!, MONDAY);
+    const { asker, calls } = scriptedAsker((agent, attempt) =>
+      agent === "exercise"
+        ? WORKOUT
+        : meals(targets.calories, targets.proteinG, attempt === 1 ? [food] : ["rice"]),
+    );
+    const plan = await new Planner(asker, store).plan(MONDAY);
+    const diet = calls.filter((c) => c.agent === "diet");
+    assert.equal(diet.length, 2, food);
+    assert.match(diet[1]?.messages.at(-1)?.content ?? "", new RegExp(`'${food}' \\(pregnancy`));
+    assert.deepEqual(plan.meals.warnings, []);
+  }
 });
 
 test("the exercise agent gets the body measurements with one decimal", async () => {
@@ -215,6 +233,48 @@ async function planFromWorkouts(overrides: Record<string, unknown>, a: unknown, 
   return plan.workout;
 }
 
+test("a grocery that breaks a rule is sent back, and warned about if it stays", async () => {
+  for (const fixed of [true, false]) {
+    const { store, targets } = setup({ allergies: "peanut" });
+    const answer = (groceryList: string[]) => ({
+      ...meals(targets.calories, targets.proteinG),
+      groceryList,
+    });
+    const { asker, calls } = scriptedAsker((agent, attempt) => {
+      if (agent === "exercise") return WORKOUT;
+      return answer(fixed && attempt === 2 ? ["rice"] : ["rice", "1 jar peanut butter"]);
+    });
+    const plan = await new Planner(asker, store).plan(MONDAY);
+    const diet = calls.filter((c) => c.agent === "diet");
+    assert.equal(diet.length, 2);
+    assert.match(
+      diet[1]?.messages.at(-1)?.content ?? "",
+      /Grocery list: '1 jar peanut butter' \(allergy: peanut\)/,
+    );
+    assert.equal(plan.meals.meals.length, 3, "the plan appears either way");
+    assert.deepEqual(
+      plan.meals.warnings,
+      fixed ? [] : ["Grocery list: '1 jar peanut butter' (allergy: peanut)"],
+    );
+    assert.deepEqual(plan.meals.issues, []);
+  }
+});
+
+test("safe groceries don't cost another ask", async () => {
+  const { store, targets } = setup({
+    allergies: "peanuts, milk",
+    constraints: ["gluten_free", "dairy_free"],
+  });
+  const groceryList = ["gluten-free pasta", "almond milk", "peanut-free granola", "chicken"];
+  const { asker, calls } = scriptedAsker((agent) =>
+    agent === "exercise" ? WORKOUT : { ...meals(targets.calories, targets.proteinG), groceryList },
+  );
+  const plan = await new Planner(asker, store).plan(MONDAY);
+  assert.equal(calls.filter((c) => c.agent === "diet").length, 1);
+  assert.deepEqual(plan.meals.warnings, []);
+  assert.deepEqual(plan.meals.groceryList, groceryList);
+});
+
 /** Over on cooking time and budget: two problems, but nothing unsafe. */
 const SLOW_AND_COSTLY = { prepMinutes: 40, estimatedCost: 20 };
 const TIGHT = { cookingMinutes: 60, foodBudgetAmount: 15, foodBudgetPeriod: "daily" };
@@ -229,11 +289,15 @@ test("meals that break an allergy, diet or alcohol limit never beat meals that d
   ];
   for (const [overrides, unsafe] of cases) {
     const food = unsafe[1]!;
-    // The other meals must fit every profile above, so they have no meat.
+    // The other meals and the groceries must fit every profile above, so they have no meat.
+    const groceryList = ["tofu", "rice"];
     const plain = (i: number) => (i === 1 ? {} : { ingredients: ["tofu", "rice"] });
     const answers = (t: { calories: number; proteinG: number }): [unknown, unknown] => [
-      meals(t.calories, t.proteinG, unsafe, plain),
-      meals(t.calories, t.proteinG, ["rice"], (i) => ({ ...plain(i), ...SLOW_AND_COSTLY })),
+      { ...meals(t.calories, t.proteinG, unsafe, plain), groceryList },
+      {
+        ...meals(t.calories, t.proteinG, ["rice"], (i) => ({ ...plain(i), ...SLOW_AND_COSTLY })),
+        groceryList,
+      },
     ];
     for (const order of ["first", "last"]) {
       const saved = await planFromMeals({ ...TIGHT, ...overrides }, (t) => {
@@ -244,6 +308,30 @@ test("meals that break an allergy, diet or alcohol limit never beat meals that d
       assert.deepEqual(saved.warnings, []);
       assert.equal(saved.issues?.length, 2, "what the safe answer missed is still shown");
     }
+  }
+});
+
+test("an unsafe grocery list loses to a safe answer, and beats unsafe meals", async () => {
+  const profileOf = { ...TIGHT, allergies: "peanut" };
+  type Aim = { calories: number; proteinG: number };
+  const badMeal = (t: Aim) => meals(t.calories, t.proteinG, ["peanut sauce"]);
+  const badList = (t: Aim, extra = {}) => ({
+    ...meals(t.calories, t.proteinG, ["rice"], extra),
+    groceryList: ["peanut butter"],
+  });
+  const safe = (t: Aim) => meals(t.calories, t.proteinG, ["rice"], SLOW_AND_COSTLY);
+  const groceries = ["chicken", "rice"];
+  for (const flip of [false, true]) {
+    const order = (a: unknown, b: unknown): [unknown, unknown] => (flip ? [b, a] : [a, b]);
+    const listLost = await planFromMeals(profileOf, (t) => order(badList(t), safe(t)));
+    assert.deepEqual(listLost.groceryList, groceries);
+    assert.deepEqual(listLost.warnings, []);
+
+    const mealLost = await planFromMeals(profileOf, (t) =>
+      order(badMeal(t), badList(t, SLOW_AND_COSTLY)),
+    );
+    assert.deepEqual(mealLost.meals[1]?.ingredients, ["rice"]);
+    assert.deepEqual(mealLost.warnings, ["Grocery list: 'peanut butter' (allergy: peanut)"]);
   }
 });
 
@@ -505,6 +593,40 @@ test("unfixed safety guardrail violations stay on the workout as cautions", asyn
   assert.ok(plan.workout.cautions.some((c) => c.includes("clinician-clearance hold")));
 });
 
+test("a hard session for uncleared diabetes is sent back once with the reason, and the page asks for clearance", async () => {
+  const session = (intensity: string) => ({
+    ...WORKOUT,
+    exercises: WORKOUT.exercises.map((e) => ({ ...e, intensity })),
+  });
+  const run = async (overrides: Record<string, unknown>) => {
+    const { store, targets } = setup(overrides);
+    const { asker, calls } = scriptedAsker((agent, attempt) =>
+      agent === "diet"
+        ? meals(targets.calories, targets.proteinG)
+        : session(attempt === 1 ? "RPE 9" : "RPE 6"),
+    );
+    const planner = new Planner(asker, store);
+    const plan = await planner.plan(MONDAY);
+    const { needsClearance } = dashboardState({ store, planner });
+    return { plan, needsClearance, asked: calls.filter((c) => c.agent === "exercise") };
+  };
+  const diabetes = { conditions: ["type1_diabetes"] };
+  const held = await run(diabetes);
+  assert.equal(held.asked.length, 2);
+  assert.match(
+    held.asked[1]?.messages.at(-1)?.content ?? "",
+    /diabetes not cleared for vigorous exercise \(max RPE 6\)/,
+  );
+  assert.deepEqual(held.plan.workout.cautions, []);
+  assert.equal(held.plan.flags.includes("needs_clearance"), false);
+  assert.equal(held.needsClearance, true);
+
+  const cleared = await run({ ...diabetes, doctorCleared: true });
+  assert.equal(cleared.asked.length, 1);
+  assert.equal(cleared.needsClearance, false);
+  assert.equal((await run({ medicalNotes: "prediabetes" })).needsClearance, false);
+});
+
 test("eating times and recipe steps are read from loose model answers", () => {
   assert.equal(normalizeTime("7:30"), "07:30");
   assert.equal(normalizeTime("7:30 pm"), "19:30");
@@ -577,6 +699,9 @@ test("a pregnancy typed as weeks along drops the calorie deficit and the alcohol
   assert.ok((without.meals.guidance?.maxDrinks ?? 0) > 0);
   assert.equal(typed.meals.guidance?.maxDrinks, 0);
   assert.ok(typed.flags.includes("needs_clearance"));
+  const denied = await plan("not pregnant");
+  assert.deepEqual(denied.meals.targets, without.meals.targets);
+  assert.deepEqual(denied.flags, without.flags);
 });
 
 test("a daily plan has no alcohol under 21, and keeps the allowance at 21", async () => {
