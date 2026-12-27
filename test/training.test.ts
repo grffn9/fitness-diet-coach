@@ -931,7 +931,14 @@ const LIGHTER_LIFTS = [
   ...["Romanian deadlift", "Barbell Romanian deadlifts", "Deadlift (Romanian)", "Sumo deadlift"],
   ...["Single-leg deadlift", "Stiff-legged deadlift", "Trap bar deadlift", "Dumbbell deadlifts"],
   ...["Backpack deadlift", "Kettlebell deadlift", "Deadlift pattern with dowel"],
-  ...["Deadlift stretch", "Dead bug", "Dead hang", "Back extension", "Lower-back stretch", "Barbell row"],
+  ...[
+    "Deadlift stretch",
+    "Dead bug",
+    "Dead hang",
+    "Back extension",
+    "Lower-back stretch",
+    "Barbell row",
+  ],
 ];
 
 test("an uncleared back injury blocks the plain and plural names of the heavy lifts", () => {
