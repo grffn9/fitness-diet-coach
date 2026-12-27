@@ -368,6 +368,112 @@ test("words that only look like those wordings set no flag", () => {
   }
 });
 
+test("a clearly denied pregnancy sets no flag", () => {
+  const denials = [
+    "not pregnant",
+    "Not pregnant.",
+    "I'm not currently pregnant",
+    "I’m not pregnant right now, just tired",
+    "not pregnant or breastfeeding",
+    "Not breastfeeding or pregnant",
+    "not pregnant but trying",
+    "she isn't pregnant",
+    "She isn’t pregnant",
+    "no pregnancy",
+    "No current pregnancy, no allergies",
+    "No medications or pregnancy",
+    "No pregnancy or allergies",
+    "never been pregnant",
+    "I have never been pregnant.",
+    "denies pregnancy",
+    "Denies being pregnant",
+    "pregnancy: no",
+    "Sleep: fine\r\nPregnancy: No\r\nSmoker: no",
+    "- Pregnant: no",
+    "Are you pregnant? No",
+    "Pregnant or breastfeeding: no",
+    "Pregnancy - no",
+    "Pregnancy: n/a",
+    "pregnancy test negative",
+    "Pregnancy test was negative today",
+    "negative pregnancy test",
+    "not expecting a baby",
+    "I'm not expecting",
+    "We're not expecting a baby right now",
+    "Not pregnant. Pregnancy test negative.",
+  ];
+  for (const medicalNotes of denials) {
+    assert.deepEqual(medicalFlags(profile({ medicalNotes })), [], medicalNotes);
+    const ticked = profile({ medicalNotes, conditions: ["pregnancy"] });
+    assert.deepEqual(medicalFlags(ticked), ["pregnancy"], medicalNotes);
+    const elsewhere = profile({ medicalNotes, injuries: "20 weeks pregnant" });
+    assert.deepEqual(medicalFlags(elsewhere), ["pregnancy"], medicalNotes);
+  }
+  const birth = profile({ medicalNotes: "Not pregnant, gave birth 3 weeks ago" });
+  assert.deepEqual(medicalFlags(birth), ["postpartum"]);
+});
+
+test("a pregnancy still counts beside a no about something else, or when it's unclear", () => {
+  const mentions = [
+    "pregnant, no complications",
+    "no allergies, pregnant",
+    "not diabetic but pregnant",
+    "pregnant, not cleared for exercise",
+    "I'm pregnant and not sleeping",
+    "no longer nauseous, 20 weeks pregnant",
+    "not only pregnant but anemic",
+    "not just pregnant, also anemic",
+    "not sure if I'm pregnant",
+    "might be pregnant",
+    "was not pregnant in May, now pregnant",
+    "was not pregnant in May, now I am",
+    "wasn't pregnant at my last visit",
+    "not pregnant last month, now 8 weeks",
+    "No medications. Pregnant.",
+    "not pregnant with twins, just one",
+    "no pregnancy complications",
+    "no pregnancy issues so far",
+    "no pregnancy-related pain",
+    "no pregnancy or birth complications",
+    "No pregnancy, labor or birth complications",
+    "denies pregnancy complications",
+    "Pregnancy: no complications",
+    "Pregnant: not cleared for running",
+    "First pregnancy: no",
+    "Problems in pregnancy: no",
+    "Pregnancy no. 2",
+    "Pregnancy: no 2",
+    "Diabetes: no\nPregnant",
+    "Diabetes: no pregnant",
+    "Diabetes: no pregnancy: yes",
+    "not pregnant?",
+    "not pregnant, but I might be",
+    "not pregnant, period is two weeks late",
+    "I hope I'm not pregnant",
+    "not sure, probably not pregnant",
+    "My weight when not pregnant is 60 kg",
+    "60 kg when I'm not pregnant",
+    "My sister isn't pregnant but I am",
+    "never been pregnant before",
+    "never been pregnant until now",
+    "never been pregnant, now 12 weeks",
+    "no longer pregnant",
+    "not pregnant, 20 weeks along",
+    "not pregnant, I am due in May",
+    "Pregnancy test negative in May",
+    "Pregnancy test negative, second test positive",
+    "Home test positive, pregnancy test negative",
+    "false negative pregnancy test",
+    "not expecting the baby until June",
+    "not expecting a baby until June",
+    "not expecting twins, expecting a baby",
+  ];
+  for (const medicalNotes of mentions) {
+    const flags = medicalFlags(profile({ medicalNotes }));
+    assert.ok(flags.includes("pregnancy"), medicalNotes);
+  }
+});
+
 test("the rotation advances past done sessions but repeats a skipped one", () => {
   const ppl = splitById("ppl", "");
   assert.equal(nextSessionType(ppl, []), "push");

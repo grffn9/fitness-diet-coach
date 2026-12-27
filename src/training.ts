@@ -114,6 +114,52 @@ const EXPECTING =
   `(?<!${PROGRAM}( is|'s|:)? )\\d+ (weeks?|wks?|months?) along\\b(?! (in|into|on|with|through) [^.,;\\n]{0,25}${PROGRAM})|` +
   "\\d+ (weeks?|wks?)( of)? gestation\\b|expectant m|trimester";
 
+/** How much of a sentence can say that a denial isn't one: "when I'm not pregnant", "I hope I'm ...". */
+const DOUBT_BEFORE =
+  "\\b((if|when(ever)?|while|unless|until|whether|before|than|true|wish)\\b[^.,;\\n]{0,40}|" +
+  "(as far as i know|afaik|sure|certain|think|hop(e|ing)|hopefully|doubt|probably|possibly|perhaps|maybe|might|may be|could|don['’]?t know|guess|assum(e|ing))\\b[^.;\\n]{0,40})";
+
+/** The same after a denial: "not pregnant, but I might be", "my wife isn't pregnant, I am". */
+const DOUBT_AFTER =
+  "[^.;\\n]*\\b(maybe|perhaps|possibly|probably|unsure|sure|certain|i (think|hope|guess)|as far as i know|afaik|(might|may|could) be|until|till|now \\d|(period|cycle)[^.;\\n]* late|(late|missed) (period|cycle)|due (in|on)|with (twins|triplets|multiples)|i am( now)? ?([.,;!)\\n]|$))";
+
+/** The end of a clause. A question mark or a colon is left out: "no pregnancy: yes". */
+const CLAUSE_END = " ?([.,;!()\\n]|[-–—] |$)";
+const RIGHT_NOW = "( (now|yet|currently|today|right now|at (the moment|present|this time|all)))?";
+const OTHER_TEST = "\\b(positive|false|faint|repeat|re-?test)";
+const NURSING = "(breast[ -]?feeding|nursing|lactating)";
+
+/**
+ * A pregnancy mention that is plainly a denial, such as "not pregnant", "pregnancy: no" or
+ * "pregnancy test negative". Each needs the denial right beside the mention and the clause to end
+ * there, so "no pregnancy complications", "not pregnant with twins" and anything unclear still
+ * count as a pregnancy.
+ */
+const DENIED_PREGNANCY = new RegExp(
+  [
+    // "was not pregnant" says nothing about now.
+    `(?<!${DOUBT_BEFORE}|\\b(was|were|been|not) )\\b(not|isn['’]?t|ain['’]?t|aren['’]?t) ((currently|presently|now|yet|actually|definitely|${NURSING} (or|and)) )?` +
+      `(pregnant${RIGHT_NOW}(?=${CLAUSE_END}| (and|or|nor|but|so)\\b)|expecting (a|another) (baby|child)${RIGHT_NOW}(?=${CLAUSE_END}))`,
+    `(?<!${DOUBT_BEFORE})\\bnever (been |was )?pregnant(?=${CLAUSE_END})`,
+    // "No pregnancy, birth or delivery complications" is about how one went.
+    `(?<!${DOUBT_BEFORE})\\b(no|(den(ies|ied|y)( being)?)) ((any|current|known|evidence of|chance of|possibility of) )*(\\w+ (\\w+ )?or )?` +
+      `(pregnanc(y|ies)|(?<=\\bden[^.,;\\n]*)pregnant)${RIGHT_NOW}(?! ?[,(] ?(or )?(birth|labou?r|deliver|post))(?=${CLAUSE_END}| (or|and) (${NURSING}|diabetes|surger(y|ies)|allergies|medications?)${CLAUSE_END}| and no\\b)`,
+    // An answer on a form. "First pregnancy: no" and "pregnancy no. 2" aren't one.
+    `(?<=(^|[.,;!?(\\n]|\\n ?[-*•]) ?)(are you )?((any|current|currently) )?pregnan(t|cy)(( or | ?\\/ ?)${NURSING})?( ?[:=?]| [-–—]| \\(|) ?` +
+      `(no(?!\\.? ?(#?\\d|of\\b))|none|n\\/a|not (currently|applicable|now)|negative)(?=${CLAUSE_END})`,
+    // A positive or doubtful test anywhere in the notes keeps the flag.
+    `(?<!${DOUBT_BEFORE}|${OTHER_TEST}[^]*)\\b(pregnancy tests?( results?)?( (is|was|were|are|came back)| ?:| \\()? ?neg(ative)?|neg(ative)? (pregnancy tests?|for pregnancy))` +
+      `( (today|yesterday|this (morning|week)))?(?=${CLAUSE_END})(?![^]*${OTHER_TEST})`,
+  ]
+    .map((denial) => `(${denial})(?!${DOUBT_AFTER})`)
+    .join("|"),
+  "gi",
+);
+
+/** The text without its denied pregnancies, so any mention left is one to plan around. */
+const withoutDeniedPregnancy = (text: string): string =>
+  text.replace(/[^\S\n]+/g, " ").replace(DENIED_PREGNANCY, ";");
+
 /** Birth in the last months. "Two years postpartum" and "gave birth in 2010" are left out. */
 const POSTPARTUM =
   "(?<!\\byears? )post[ -]?(partum|natal)|gave birth[^.,;\\n]{0,20}\\b(days?|weeks?|months?) ago";
@@ -255,7 +301,10 @@ export function medicalFlags(profile: Profile): string[] {
   const text = [profile.injuries, profile.medications, profile.medicalNotes, ...therapyText].join(
     "\n",
   );
-  for (const [pattern, flag] of TEXT_FLAGS) if (pattern.test(text)) flags.add(flag);
+  const pregnancyText = withoutDeniedPregnancy(text);
+  for (const [pattern, flag] of TEXT_FLAGS) {
+    if (pattern.test(flag === "pregnancy" ? pregnancyText : text)) flags.add(flag);
+  }
   if (therapies.length) flags.add("ot_pt");
   if (profile.age >= 65) flags.add("older_adult");
   return [...flags].sort();
