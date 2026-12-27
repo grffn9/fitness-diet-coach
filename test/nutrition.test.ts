@@ -6,6 +6,7 @@ import {
   checkMeals,
   dailyFoodBudget,
   dailyTargets,
+  dietRules,
   drinkingAllowance,
   mealGuidance,
   mealLimits,
@@ -53,6 +54,39 @@ test("targets follow the goal and the day", () => {
   assert.equal(rest.calories, 2110);
   assert.equal(train.proteinG, 160);
   assert.ok(train.carbsG > 0 && train.fatG > 0);
+});
+
+test("kidney disease replaces the goal's protein with a careful figure", () => {
+  const ckd = { medicalNotes: "stage 4 CKD, nephrologist limits protein to 48 g/day" };
+  for (const goal of ["lose_fat", "build_muscle", "general_health"]) {
+    for (const kidney of [ckd, { conditions: ["kidney_disease"] }]) {
+      const plain = dailyTargets(profile({ goal }), [], { trainingDay: true });
+      const t = dailyTargets(profile({ goal, ...kidney }), [], { trainingDay: true });
+      assert.equal(t.proteinG, 64, goal);
+      assert.equal(t.calories, plain.calories, goal);
+      assert.ok(Math.abs(t.proteinG * 4 + t.carbsG * 4 + t.fatG * 9 - t.calories) <= 10, goal);
+      assert.match(t.why.join(" "), /64 g instead of a goal-based target.*clinician/);
+      assert.doesNotMatch(plain.why.join(" "), /kidney/i);
+    }
+  }
+  const keto = profile({ goal: "lose_fat", dietStyle: "keto", ...ckd });
+  assert.equal(dailyTargets(keto, [], { trainingDay: true }).proteinG, 64);
+  const beans = profile({ goal: "lose_fat", medicalNotes: "eats kidney beans, had kidney stones" });
+  assert.equal(dailyTargets(beans, [], { trainingDay: true }).proteinG, 160);
+});
+
+test("with kidney disease a low-protein day passes and a very high one doesn't", () => {
+  const ckd = profile({ medicalNotes: "stage 4 CKD" });
+  const targets = { ...TARGETS, proteinG: 64 };
+  const about = (person: Profile, proteinG: number) => {
+    const meals = day([{ proteinG }, { proteinG: 0 }, { proteinG: 0 }]);
+    const problems = checkMealLimits(person, meals, targets, LIMITS);
+    return problems.filter((p) => p.includes("protein"));
+  };
+  for (const proteinG of [20, 48, 64, 96]) assert.deepEqual(about(ckd, proteinG), []);
+  assert.match(about(ckd, 400)[0] ?? "", /400 g protein, too much with kidney disease.*64 g/);
+  assert.match(about(profile(), 48)[0] ?? "", /48 g protein but the target is 64 g/);
+  assert.deepEqual(about(profile(), 400), [], "nobody else gets an upper limit");
 });
 
 test("keto training-day reason does not say carbs", () => {
@@ -526,6 +560,99 @@ test("dairy_free and gluten_free catch more cheeses, breads and plurals", () => 
   assert.deepEqual(reported(profile({ constraints: ["gluten_free"] }), gluten), gluten);
 });
 
+test("an allergy written with extra words still finds the food", () => {
+  const wordings = [
+    "kiwi allergy",
+    "allergic to kiwi",
+    "severe kiwi",
+    "kiwi (anaphylaxis)",
+    "Kiwi: anaphylaxis",
+    "Kiwi - hives",
+    "kiwi-allergic",
+    "I'm deathly allergic to kiwis.",
+    "I can’t eat raw kiwi",
+    "Food allergies: kiwi",
+    "kiwi gives me an itchy mouth",
+    "any kind of kiwi",
+    "kiwi fruit allergy",
+    "anything containing kiwi",
+    "1. kiwi",
+    "- kiwi",
+    "no known allergies except kiwi",
+    "not sure about kiwi",
+    "peanut allergy with kiwi intolerance",
+  ];
+  for (const allergies of wordings) {
+    const problems = checkMeals(profile({ allergies }), [
+      meal("Lunch", "Bowl", ["1 kiwi", "rice"]),
+    ]);
+    assert.equal(problems.length, 1, `${allergies}: ${problems.join()}`);
+    assert.match(problems[0]!, /^Lunch: '1 kiwi' \(allergy: .*\)$/, allergies);
+  }
+});
+
+test("allergies joined by or, plus, brackets or a full stop are checked separately", () => {
+  for (const allergies of [
+    "peanuts or kiwi",
+    "peanuts and/or kiwi",
+    "peanuts plus kiwi",
+    "peanuts + kiwi",
+    "peanuts (kiwi too)",
+    "Peanuts. Kiwi.",
+  ]) {
+    assert.deepEqual(
+      reported(profile({ allergies }), ["peanuts", "1 kiwi", "rice"]),
+      ["peanuts", "1 kiwi"],
+      allergies,
+    );
+  }
+});
+
+test("text that says there are no allergies adds no rule", () => {
+  for (const allergies of [
+    "no known allergies",
+    "No known food or drug allergies.",
+    "none",
+    "None that I know of",
+    "NKDA",
+    "N/A",
+    "NA",
+    "no",
+    "--",
+    "Nothing known",
+    "I don't have any allergies",
+    "I don’t have any food allergies at this time",
+    "no allergies or intolerances",
+    "not aware of any",
+    "seasonal allergies",
+  ]) {
+    assert.deepEqual(dietRules(profile({ allergies })), [], allergies);
+  }
+});
+
+test("extra words don't make an allergy cover unrelated foods", () => {
+  const cases: [allergies: string, foods: string[]][] = [
+    ["severe kiwi allergy", ["severely burnt toast", "all-purpose flour", "mild salsa"]],
+    ["allergic to bell peppers", ["black pepper", "bell-shaped pasta"]],
+    ["cream of tartar allergy", ["sour cream", "tartar sauce"]],
+    ["red meat allergy", ["red onion", "crab meat"]],
+    ["St. John's wort", ["steak", "strawberries"]],
+    ["yellow no. 5", ["yellow onion"]],
+    ["bee and cat allergy", ["beef", "beets", "catfish"]],
+    ["half-and-half", ["half an avocado"]],
+    ["dust allergy", ["cocoa-dusted almonds"]],
+    ["coconut milk allergy", ["cheddar"]],
+    ["tree nut allergy", ["peanut butter"]],
+  ];
+  for (const [allergies, foods] of cases) {
+    assert.deepEqual(reported(profile({ allergies }), foods), [], allergies);
+  }
+  for (const food of ["cream of tartar", "beef and bell peppers", "yellow no. 5"]) {
+    const allergies = "cream of tartar allergy, allergic to bell peppers, yellow no. 5";
+    assert.deepEqual(reported(profile({ allergies }), [food]), [food]);
+  }
+});
+
 test("foods that only sound like an allergen still pass", () => {
   const allowed: [Parameters<typeof profile>[0], string[]][] = [
     [
@@ -593,6 +720,175 @@ test("a swap or a free-from label excuses only the allergen it names", () => {
   ];
   for (const [allergies, food] of cases) {
     assert.deepEqual(reported(profile({ allergies }), [food]), [food], `${allergies}: ${food}`);
+  }
+});
+
+/** Foods named in the singular, plural and other spellings, with the settings that rule them out. */
+const HIDDEN_ALLERGENS: [settings: Partial<Profile>[], foods: string[]][] = [
+  [
+    [{ allergies: "eggs" }, { constraints: ["egg_free"] }, { dietStyle: "vegan" }],
+    [
+      ...["omelette", "2 omelettes", "omelet", "omelets", "frittata", "frittatas", "quiche"],
+      ...["quiches", "hollandaise", "carbonara", "French toast"],
+    ],
+  ],
+  [
+    [{ allergies: "wheat" }, { allergies: "celiac disease" }, { constraints: ["gluten_free"] }],
+    [
+      ...["fettuccine", "fettuccini", "linguine", "linguini", "rigatoni", "pizza dough"],
+      ...["pizza doughs", "pretzel", "pretzels", "teriyaki sauce", "chicken teriyaki", "kamut"],
+      ...["phyllo", "filo", "fillo", "matzo", "matzos", "matzah", "matzo ball soup", "gyoza"],
+      ...["cookie", "3 cookies", "cake", "cakes", "cupcakes", "shoyu"],
+      ...["triticale", "einkorn", "farina", "freekeh"],
+    ],
+  ],
+  [
+    [{ allergies: "gluten" }, { constraints: ["gluten_free"] }],
+    [
+      ...["brewer's yeast", "brewer’s yeast", "brewers yeast", "oats", "50 g rolled oats"],
+      ...["steel-cut oats", "oatmeal", "oat flour", "oat bread", "oatcakes", "oat bran"],
+      ...["overnight oats with oat milk", "gluten-free granola with oats", "gf bun with oats"],
+      "oats, gluten-free bread",
+    ],
+  ],
+  [
+    [{ allergies: "milk" }, { allergies: "lactose" }, { constraints: ["dairy_free"] }],
+    [
+      ...["skyr", "quark", "half-and-half", "half and half", "half & half", "dulce de leche"],
+      ...["labneh", "labne", "curds", "curd", "asiago", "asiago cheese", "buttercream"],
+      ...["panna cotta", "panna cottas", "tzatziki", "bechamel sauce", "béchamel"],
+    ],
+  ],
+  [[{ allergies: "cheese" }], ["asiago", "quark", "labneh"]],
+  [
+    [{ allergies: "tree nuts" }, { allergies: "nuts" }, { constraints: ["nut_free"] }],
+    ["filbert", "filberts", "frangipane", "gianduja", "praline", "pralines", "baklava"],
+  ],
+  [
+    [{ allergies: "peanuts" }, { constraints: ["peanut_free"] }],
+    [
+      ...["mixed nuts", "mixed nut butter", "arachis oil", "PB&J", "PB & J", "PB and J", "PBJ"],
+      "mixed nuts, no peanut butter",
+    ],
+  ],
+  [
+    [{ allergies: "sesame" }],
+    [
+      ...["halvah", "halva", "houmous", "hummus", "baba ganoush", "baba ghanoush", "gomasio"],
+      ...["benne seeds", "benne seed"],
+    ],
+  ],
+  [
+    [{ allergies: "soy" }, { constraints: ["soy_free"] }],
+    [
+      ...["shoyu", "bean curd", "bean curds", "TVP", "textured vegetable protein"],
+      ...["hoisin sauce", "teriyaki sauce"],
+    ],
+  ],
+  [
+    [{ allergies: "fish" }, { constraints: ["fish_free"] }, { dietStyle: "vegetarian" }],
+    ["hake", "basa", "branzino", "bonito flakes", "Worcestershire sauce", "Worcester sauce"],
+  ],
+  [
+    [{ allergies: "shellfish" }, { constraints: ["shellfish_free"] }, { dietStyle: "vegan" }],
+    [
+      ...["crabmeat", "crabcake", "crabcakes", "cockle", "cockles", "abalone", "abalones"],
+      ...["conch", "conchs", "conches", "whelk", "whelks", "langostino", "langostinos"],
+    ],
+  ],
+  [[{ allergies: "crustaceans" }], ["crabmeat", "crabcakes", "langostino"]],
+  [[{ allergies: "molluscs" }], ["cockle", "abalone", "conch", "whelk"]],
+  [
+    [{ allergies: "shrimp" }, { allergies: "prawns" }, { allergies: "severe shrimp allergy" }],
+    ["shrimp", "shrimps", "prawn", "6 king prawns", "prawn crackers"],
+  ],
+  [
+    [{ allergies: "corn" }, { allergies: "maize" }, { allergies: "sweetcorn" }],
+    [
+      ...["corn", "corn on the cob", "cornstarch", "cornmeal", "cornbread", "sweetcorn", "maize"],
+      ...["polenta", "masa harina", "popcorn"],
+    ],
+  ],
+  [
+    [{ allergies: "hazelnuts" }, { allergies: "filberts" }],
+    ["hazelnut", "filberts"],
+  ],
+];
+
+test("foods that contain an allergen without naming it are caught", () => {
+  for (const [settings, foods] of HIDDEN_ALLERGENS) {
+    for (const changes of settings) {
+      assert.deepEqual(reported(profile(changes), foods), foods, JSON.stringify(changes));
+    }
+  }
+});
+
+test("free-from versions and lookalikes of those foods still pass", () => {
+  const allowed: [Partial<Profile>[], string[]][] = [
+    [
+      [{ allergies: "eggs" }, { constraints: ["egg_free"] }, { dietStyle: "vegan" }],
+      ["egg-free omelette", "vegan French toast", "vegan hollandaise", "chickpea flour omelette"],
+    ],
+    [
+      [{ allergies: "gluten" }, { allergies: "wheat" }, { constraints: ["gluten_free"] }],
+      [
+        ...["gluten-free oats", "gluten-free tamari", "certified gluten-free steel-cut oats"],
+        ...["gluten-free old fashioned rolled oats", "50 g rolled oats (gluten-free)"],
+        ...[
+          "oats, certified gluten-free",
+          "GF rolled oats",
+          "GF oat flour",
+          "gluten-free oat bran",
+        ],
+        ...["gluten-free oatmeal raisin cookies", "gluten-free teriyaki sauce", "GF pizza dough"],
+        ...[
+          "GF pretzels",
+          "oat milk",
+          "oat-milk latte",
+          "oat yogurt",
+          "oat half-and-half",
+          "goat stew",
+        ],
+        ...["2 rice cakes", "brown rice cake", "flourless chocolate cake", "chickpea rigatoni"],
+        ...["hearts of palm linguine", "no oat flour", "nutritional yeast"],
+      ],
+    ],
+    [[{ allergies: "wheat" }], ["oats", "oat flour", "oat bread", "oatcakes", "brewer's yeast"]],
+    [
+      [{ allergies: "milk" }, { constraints: ["dairy_free"] }],
+      [
+        ...["bean curd", "soybean curd", "tofu curds", "dairy-free tzatziki", "coconut skyr"],
+        ...["dairy-free half-and-half", "oat half-and-half", "vegan buttercream", "vegan bechamel"],
+      ],
+    ],
+    [[{ allergies: "peanuts" }], ["mixed nuts (no peanuts)", "mixed nuts without peanuts"]],
+    [[{ allergies: "tree nuts" }], ["PB&J", "nut-free baklava"]],
+    [[{ allergies: "sesame" }], ["sesame-free hummus", "chickpeas"]],
+    [[{ allergies: "soy" }], ["soy-free teriyaki sauce", "soy-free hoisin sauce", "lemon curd"]],
+    [
+      [{ allergies: "fish" }, { constraints: ["fish_free"] }],
+      ["protein shake", "vegan Worcestershire sauce", "crabcakes", "basil"],
+    ],
+    [
+      [{ allergies: "shellfish" }, { constraints: ["shellfish_free"] }],
+      ["conchiglie", "concha", "cockerel", "abalone mushrooms", "hake"],
+    ],
+    [[{ allergies: "crustaceans" }], ["cockles", "conch"]],
+    [[{ allergies: "molluscs" }], ["langostino", "crabmeat"]],
+    [[{ allergies: "shrimp" }], ["crab", "clams", "shrimp-free paella"]],
+    [
+      [{ allergies: "corn" }],
+      [
+        ...["corned beef", "cornichons", "peppercorns", "acorn squash", "Cornish hen"],
+        ...["garam masala", "corn-free tortilla", "cornflower tea"],
+      ],
+    ],
+    [[{ allergies: "hazelnuts" }], ["almonds", "hazelnut-free spread"]],
+  ];
+  for (const [settings, foods] of allowed) {
+    for (const changes of settings) {
+      assert.deepEqual(reported(profile(changes), foods), [], JSON.stringify(changes));
+    }
   }
 });
 

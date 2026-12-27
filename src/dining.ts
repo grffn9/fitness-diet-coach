@@ -3,6 +3,8 @@ import { BackendError, type Attachment } from "model-backends";
 import {
   askChecked,
   CONSTRAINT_TEXT,
+  MEDICAL_NOTES_RULE,
+  medicalNotesFields,
   num,
   obj,
   SAFETY,
@@ -339,6 +341,7 @@ export function computeDiningContext(
 
 export const DINING_INSTRUCTIONS = `You are a registered-dietitian-level dining coach helping a user order from a restaurant or cafe menu.
 ${SAFETY}
+${MEDICAL_NOTES_RULE}
 Recommend ONLY meals and drinks that actually appear on the provided menu (never invent dishes or drinks absent from the menu).
 Every allergy, dietary constraint, diet style, medical condition, and medication interaction is a hard rule: never recommend a dish or drink that breaks one. Avoid the user's dislikes.
 Rank meals (best fit first, rank 1, 2, 3...) and drinks (rank 1, 2, 3...) tailored to the user's remaining daily macros: prioritize hitting remaining protein without exceeding remaining calories, carbs, or fat.
@@ -374,6 +377,7 @@ export function diningPrompt(
         allergies: profile.allergies,
         medicalConditions: profile.conditions,
         medications: profile.medications,
+        ...medicalNotesFields(profile),
       },
       preferences: {
         dislikes: profile.dislikes,

@@ -6,6 +6,8 @@ import {
   askChecked,
   checkMealPlan,
   CONSTRAINT_TEXT,
+  MEDICAL_NOTES_RULE,
+  medicalNotesFields,
   obj,
   SAFETY,
   str,
@@ -363,6 +365,7 @@ export function undoSwap(planner: Planner, store: Store, date: string, ref: Meal
 
 export const PANTRY_INSTRUCTIONS = `You are a registered-dietitian-level cook writing one meal from the ingredients the user already has at home.
 ${SAFETY}
+${MEDICAL_NOTES_RULE}
 Every constraint, allergy and diet style is a hard rule: never include an ingredient that breaks one, including hidden sources (soy sauce has wheat, pesto has nuts, many broths have gluten). If one of the user's own ingredients breaks a rule, leave it out and say so in notes. Avoid the dislikes.
 Build the meal mainly from meal.haveIngredients. You may also use basic staples most kitchens have: salt, pepper, cooking oil or butter, water, vinegar, and common dried herbs and spices. Put anything else it needs in alsoNeeds; keep that list short, and empty when you can.
 Aim one serving at meal.aim: calories within about 10%, protein close to it, carbs and fat roughly as given. When the ingredients can't reach the aim with sensible portions, get as close as they allow and say so in notes.
@@ -375,6 +378,7 @@ Keep "slot" and "suggestedTime" as meal.slot and meal.suggestedTime when they ar
 
 export const ANY_MEAL_INSTRUCTIONS = `You are a registered-dietitian-level cook writing one meal for the user, who asked you to choose it.
 ${SAFETY}
+${MEDICAL_NOTES_RULE}
 Every constraint, allergy and diet style is a hard rule: never include an ingredient that breaks one, including hidden sources (soy sauce has wheat, pesto has nuts, many broths have gluten). Avoid the dislikes. Lean on the favorite meals and cuisines, but never repeat a main meal listed in mealCooldown, and never one listed in meal.turnedDown.
 Aim one serving at meal.aim: calories within about 5%, protein close to it, carbs and fat within about 10%. Make it suit its slot and go with meal.otherMeals without repeating them.
 Keep the prep time within limits.maxPrepMinutes when it is given, the meal quick enough to eat within limits.eatingMinutesPerMeal when that is given, and its ingredient cost within limits.maxCost when that is given. Use no alcohol, including in cooking.
@@ -601,6 +605,7 @@ export function pantryPrompt(day: PantryDay, turnedDown = ""): string {
         allergies: profile.allergies,
         medicalConditions: profile.conditions,
         medications: profile.medications,
+        ...medicalNotesFields(profile),
       },
       limits: {
         maxPrepMinutes: day.limits.cookingMinutes,

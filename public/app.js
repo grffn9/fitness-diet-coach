@@ -7,6 +7,7 @@ const CONDITIONS = {
   heart_condition: "Heart condition",
   type1_diabetes: "Type 1 diabetes",
   type2_diabetes: "Type 2 diabetes",
+  kidney_disease: "Kidney disease",
   asthma: "Asthma",
   osteoporosis: "Osteoporosis",
   arthritis: "Arthritis",

@@ -10,7 +10,9 @@ import { aggregateIngredients } from "../src/shopping.ts";
 import { Store } from "../src/store.ts";
 import {
   acceptPantryMeal,
+  ANY_MEAL_INSTRUCTIONS,
   checkPantryMeal,
+  PANTRY_INSTRUCTIONS,
   pantryDay,
   pantryPrompt,
   parseOwnMeal,
@@ -152,6 +154,26 @@ test("a pantry meal is aimed at the meal it replaces, keeps its slot and time, a
   assert.ok(boozy.problems.some((p) => /no alcohol/i.test(p)));
 });
 
+test("both kinds of meal request carry the medical notes, and what kidney disease means", () => {
+  for (const [medicalNotes, kidney] of [
+    ["Dr. Example: keep protein to 48 g/day, CKD 4", true],
+    ["warfarin: same amount of greens every day", false],
+  ] as const) {
+    const store = storeWith(planFor(TODAY), { medicalNotes });
+    const planner = new Planner(estimateAsker(() => ({})).asker, store, () => NOW);
+    for (const kind of ["pantry", "coach"] as const) {
+      const req = parsePantryRequest({ date: TODAY, replaces: LUNCH, ingredients: HAVE });
+      const day = pantryDay(planner, store, { ...req, kind }, NOW);
+      const { hardRules } = JSON.parse(pantryPrompt(day)) as { hardRules: Record<string, unknown> };
+      assert.equal(hardRules.medicalNotes, medicalNotes, kind);
+      assert.equal("kidneyDisease" in hardRules, kidney, kind);
+    }
+  }
+  for (const text of [PANTRY_INSTRUCTIONS, ANY_MEAL_INSTRUCTIONS]) {
+    assert.match(text, /hardRules\.medicalNotes.*in any form\. Infer from it what you can/);
+  }
+});
+
 test("a pantry meal that breaks an allergy is sent back to the model", () => {
   const store = storeWith(planFor(TODAY), { allergies: "feta" });
   const planner = new Planner(estimateAsker(() => ({})).asker, store, () => NOW);
@@ -166,6 +188,14 @@ test("a pantry meal is checked against food-group allergies", () => {
   const req = parsePantryRequest({ date: TODAY, replaces: LUNCH, ingredients: HAVE });
   const checked = checkPantryMeal(pantryAnswer(), pantryDay(planner, store, req, NOW));
   assert.ok(checked.problems.some((p) => /feta/.test(p) && /allergy: dairy/.test(p)));
+});
+
+test("a pantry meal is checked against an allergy written with extra words", () => {
+  const store = storeWith(planFor(TODAY), { allergies: "allergic to peanuts or feta" });
+  const planner = new Planner(estimateAsker(() => ({})).asker, store, () => NOW);
+  const req = parsePantryRequest({ date: TODAY, replaces: LUNCH, ingredients: HAVE });
+  const checked = checkPantryMeal(pantryAnswer(), pantryDay(planner, store, req, NOW));
+  assert.ok(checked.problems.some((p) => /breaks the user's rules/.test(p) && /feta/.test(p)));
 });
 
 /** A meal with no dairy or nuts in it, so only what it also needs can break a rule. */

@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { askChecked, extractJson, normalizeTime, recipeSteps } from "../src/agents.ts";
+import {
+  askChecked,
+  DIET_INSTRUCTIONS,
+  extractJson,
+  normalizeTime,
+  recipeSteps,
+} from "../src/agents.ts";
 import { mealPlanLines } from "../src/app.ts";
 import { nextScheduledPlan, planDue, Planner, targetDate } from "../src/planner.ts";
 import { planFor } from "./meal-fixtures.ts";
@@ -39,6 +45,23 @@ test("a plan combines both agents and is saved", async () => {
   assert.equal(plan.models.diet, "Fake model");
   assert.deepEqual(store.plan(MONDAY), plan);
   assert.equal(calls.length, 2);
+});
+
+test("with kidney disease a low-protein day is taken as it is, and the diet agent sees the notes", async () => {
+  const medicalNotes = "stage 4 chronic kidney disease, nephrologist limits protein to 48 g/day";
+  const { store, targets } = setup({ goal: "lose_fat", medicalNotes });
+  assert.equal(targets.proteinG, 64);
+  const low = meals(targets.calories, targets.proteinG);
+  for (const meal of low.meals) meal.proteinG = 16;
+  const { asker, calls } = scriptedAsker((agent) => (agent === "exercise" ? WORKOUT : low));
+  const plan = await new Planner(asker, store).plan(MONDAY);
+  assert.deepEqual(plan.meals.issues, []);
+  const diet = calls.filter((c) => c.agent === "diet");
+  assert.equal(diet.length, 1, "not sent back for more protein");
+  const prompt = JSON.parse(diet[0]?.messages[0]?.content ?? "");
+  assert.equal(prompt.hardRules.medicalNotes, medicalNotes);
+  assert.match(prompt.hardRules.kidneyDisease, /never add protein/);
+  assert.match(DIET_INSTRUCTIONS, /hardRules\.medicalNotes.*in any form\. Infer from it/);
 });
 
 test("the exercise agent gets the body measurements with one decimal", async () => {
@@ -173,6 +196,7 @@ test("meals that break an allergy, diet or alcohol limit never beat meals that d
   const cases: [Record<string, unknown>, string[]][] = [
     [{ constraints: ["peanut_free"] }, ["rice", "peanut sauce"]],
     [{ allergies: "sesame" }, ["rice", "sesame oil"]],
+    [{ allergies: "peanuts or kiwi (anaphylaxis)" }, ["rice", "1 kiwi"]],
     [{ dietStyle: "pescatarian" }, ["rice", "beef strips"]],
     [{ drinkingLevel: "none" }, ["rice", "50 ml white wine"]],
   ];
@@ -505,6 +529,27 @@ test("the diet agent gets the budget, cooking and eating time, and drinking limi
   assert.equal(plan.meals.guidance?.estimatedCost, 10.5);
   assert.equal(plan.meals.guidance?.totalPrepMinutes, 45);
   assert.equal(plan.meals.guidance?.maxDrinks, 0);
+});
+
+test("a pregnancy typed as weeks along drops the calorie deficit and the alcohol", async () => {
+  const plan = async (medicalNotes: string) => {
+    const { store, targets } = setup({
+      goal: "lose_fat",
+      drinkingLevel: "regular",
+      drinksPerWeek: 7,
+      medicalNotes,
+    });
+    const { asker } = scriptedAsker((agent) =>
+      agent === "exercise" ? WORKOUT : meals(targets.calories, targets.proteinG),
+    );
+    return new Planner(asker, store).plan(MONDAY);
+  };
+  const [without, typed] = [await plan(""), await plan("20 weeks along")];
+  assert.ok(typed.meals.targets.calories > without.meals.targets.calories);
+  assert.ok(typed.meals.targets.why.includes("No weight-loss calorie deficit during pregnancy."));
+  assert.ok((without.meals.guidance?.maxDrinks ?? 0) > 0);
+  assert.equal(typed.meals.guidance?.maxDrinks, 0);
+  assert.ok(typed.flags.includes("needs_clearance"));
 });
 
 test("the diet agent is asked again when meals break the budget, time or recipe limits", async () => {

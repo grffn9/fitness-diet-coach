@@ -12,7 +12,7 @@ import type {
   Profile,
   Targets,
 } from "./types.ts";
-import { addDays } from "./training.ts";
+import { addDays, medicalFlags } from "./training.ts";
 import { COACH_DECIDES } from "./types.ts";
 
 const ACTIVITY: Record<Profile["activityLevel"], number> = {
@@ -39,6 +39,15 @@ const PROTEIN_PER_KG: Record<Profile["goal"], number> = {
   endurance: 1.4,
   general_health: 1.2,
 };
+
+/**
+ * With kidney disease the goal doesn't set protein: this general adult intake does, as a careful
+ * figure until the person's clinician gives one.
+ */
+const KIDNEY_PROTEIN_PER_KG = 0.8;
+
+const hasKidneyDisease = (profile: Profile): boolean =>
+  medicalFlags(profile).includes("kidney_disease");
 
 // Approximate gross METs within the light, moderate and vigorous bands of the Adult Compendium.
 // Subtract resting energy because the baseline target already includes it.
@@ -141,7 +150,8 @@ function neverCutReason(profile: Profile, weightKg: number): string | null {
  * During pregnancy the trend can only raise calories, since weight gain is expected, and a rest
  * day takes nothing off. The same goes for anyone under 18, underweight or with an eating disorder
  * in their notes, and for anyone at or below their target weight who isn't trying to gain. Someone
- * trying to gain is kept at maintenance or above until they pass their target weight.
+ * trying to gain is kept at maintenance or above until they pass their target weight. With kidney
+ * disease the goal doesn't set the protein.
  */
 export function dailyTargets(
   profile: Profile,
@@ -250,10 +260,17 @@ export function dailyTargets(
   const heightM = profile.heightCm / 100;
   const bmi = weight / (heightM * heightM);
   const proteinBasis = bmi > 30 ? 25 * heightM * heightM : weight;
-  const proteinG = Math.round(PROTEIN_PER_KG[profile.goal] * proteinBasis);
+  const kidneyDisease = hasKidneyDisease(profile);
+  const proteinPerKg = kidneyDisease ? KIDNEY_PROTEIN_PER_KG : PROTEIN_PER_KG[profile.goal];
+  const proteinG = Math.round(proteinPerKg * proteinBasis);
+  if (kidneyDisease) {
+    why.push(
+      `Kidney disease: protein is kept to a careful ${proteinG} g instead of a goal-based target. If your clinician gave you a number, follow that one.`,
+    );
+  }
   const target = Math.round(calories / 10) * 10;
   if (profile.dietStyle === "keto") {
-    // Carbs are capped and protein follows the goal, so fat takes the rest of the calories.
+    // Carbs are capped and protein is already set, so fat takes the rest of the calories.
     const carbsG = 25;
     const fatG = Math.round((target - proteinG * 4 - carbsG * 4) / 9);
     return { calories: target, proteinG, carbsG, fatG, why };
@@ -273,39 +290,58 @@ interface Rule {
 const MEAT =
   /\b(chicken|beef|pork|lamb|turkey|veal|duck|venison|bison|goat|bacon|ham|prosciutto|pancetta|salami|pepperoni|chorizo|sausages?|meatballs?|steak|mince|jerky|gelatin|lard)\b/;
 const FISH =
-  /\b((?!(?:shell|craw|cray|cuttle|jelly)fish)\w*fish(?!less)\w*|seafood|salmon|lox|tuna|cod|tilapia|sardines?|anchov(y|ies)|trout|mackerel|halibut|haddock|snapper|bass|herrings?|pollock|sole|flounder|grouper|mahi|perch|eel|caviar|roe|surimi|imitation crab)\b/;
+  /\b((?!(?:shell|craw|cray|cuttle|jelly)fish)\w*fish(?!less)\w*|seafood|salmon|lox|tuna|cod|tilapia|sardines?|anchov(y|ies)|trout|mackerel|halibut|haddock|snapper|bass|herrings?|pollock|sole|flounder|grouper|mahi|perch|eel|caviar|roe|surimi|imitation crab(?:meat)?|hakes?|basas?|branzinos?|bonitos?|worcester(?:shire)?(?: sauce)?)\b/;
 const CRUSTACEANS =
-  /\b(crustaceans?|shrimps?|prawns?|crabs?|lobsters?|langoustines?|scampi|crawfish|crayfish|krill)\b/;
+  /\b(crustaceans?|shrimps?|prawns?|crabs?|crab(?:meat|cakes?)|lobsters?|langoustines?|langostinos?|scampi|crawfish|crayfish|krill)\b/;
 const MOLLUSCS =
-  /\b(mollus[ck]s?|scallops?|clams?|mussels?|oysters?|cockles|squid|calamari|octopus|cuttlefish|escargots?)\b/;
+  /\b(mollus[ck]s?|scallops?|clams?|mussels?|oysters?|cockles?|squid|calamari|octopus|cuttlefish|escargots?|abalones?(?! mushrooms?)|conch(?:e?s)?|whelks?)\b/;
 const SHELLFISH = new RegExp(`\\b(shellfish|seafood)\\b|${CRUSTACEANS.source}|${MOLLUSCS.source}`);
 const CHEESE =
-  /\b(cheese\w*|parmesan|mozzarella|feta|ricotta|paneer|cheddar|brie|halloumi|gouda|provolone|gruy[eè]re|camembert|mascarpone|pecorino|manchego|burrata|havarti|emmental|queso)\b/;
+  /\b(cheese\w*|parmesan|mozzarella|feta|ricotta|paneer|cheddar|brie|halloumi|gouda|provolone|gruy[eè]re|camembert|mascarpone|pecorino|manchego|burrata|havarti|emmental|queso|asiago|quark|lab[ae]?neh?)\b/;
 // "cream cheese" and the like come before "cream", so "no cream cheese" is read as one food.
 const DAIRY = new RegExp(
-  `\\b(dairy|lactose|(?:ice |sour |whipped )?cream(?: cheese)?|cr[eè]me|milk|buttermilk|milkshakes?|butter|yogh?urts?|whey|casein|ghee|kefir|custard|gelato|eggnog|lattes?|cappuccinos?)\\b|${CHEESE.source}`,
+  `\\b(dairy|lactose|(?:ice |sour |whipped )?cream(?: cheese)?|cr[eè]me|milk|buttermilk|milkshakes?|butter|yogh?urts?|whey|casein|ghee|kefir|custard|gelato|eggnog|lattes?|cappuccinos?|skyr|half(?:[- ](?:and|&|n)[- ]|&)half|dulce de leche|(?<!(?:bean|soya?|tofu)[- ])curds?|buttercreams?|panna cottas?|t[sz]at?[sz]iki|b[eé]chamels?)\\b|${CHEESE.source}`,
 );
-const EGG = /\b(eggs?|egg whites?|mayo|mayonnaise|meringues?|aioli|eggnog)\b/;
+/** Dishes made with egg, though the name doesn't say so. */
+const EGG_DISHES = "ome?let(?:te)?s?|frittatas?|quiches?|hollandaise|carbonara|french toasts?";
+const EGG = new RegExp(
+  `\\b(eggs?|egg whites?|mayo|mayonnaise|meringues?|aioli|eggnog|${EGG_DISHES})\\b`,
+);
 const WHEAT =
-  "wheat\\w*|spelt|farro|bulgur|couscous|seitan|semolina|durum|flours?|(?:flat|short|ginger)?breads?|breadcrumbs?|sourdough|buns?|ciabatta|focaccia|baguettes?|toast|panko|pastas?|spaghetti|penne|macaroni|lasagn[ae]|noodles?|ramen|udon|orzo|tortillas?|pitas?|bagels?|croissants?|muffins?|crackers?|soy sauce|wraps?|naan|brioche|pastry|pastries|pancakes?|waffles?";
+  "wheat\\w*|spelt|farro|bulgur|couscous|seitan|semolina|durum|flours?|(?:flat|short|ginger)?breads?|breadcrumbs?|sourdough|buns?|ciabatta|focaccia|baguettes?|toast|panko|pastas?|spaghetti|penne|macaroni|lasagn[ae]|noodles?|ramen|udon|orzo|tortillas?|pitas?|bagels?|croissants?|muffins?|crackers?|soy sauce|wraps?|naan|brioche|pastry|pastries|pancakes?|waffles?|fettuccin[ei]|linguin[ei]|rigatoni|pizza doughs?|pretzels?|teriyaki(?: sauces?)?|shoyu|kamut|(?:ph|f)yllo|fil+o|mat[zs]o(?:h|th?)?s?|mat[zs]ah?s?|gyozas?|cookies?|(?:cup)?cakes?|triticale|einkorn|farina|freekeh";
+/**
+ * Oats are gluten-free only when the label says so, since they usually pick up wheat or barley.
+ * Oat milk and the like still pass.
+ */
+const OATS =
+  "oats|oatmeals?|oatcakes?|oat(?: flour)?(?![- ](?:milk|based|drinks?|half|skyr|quark|(?:ice |sour |whipped )?cream|creamers?|butter|buttermilk|cheese|yogh?urts?|lattes?|cappuccinos?)\\b)";
 
 /**
- * Matches "<name>-free" and up to three words it describes, as in "gluten-free hamburger bun".
+ * Matches a label and up to three words it describes, as in "gluten-free hamburger bun".
  * It stops at "with", "and" and the like, so what comes next is still checked.
  */
-const freeOf = (names: string) =>
-  `\\b(?:${names})[- ]free\\b(?:[- ](?!(?:with|and|or|but|for|instead|on|in|over|plus|topped|served|has|contains)\\b)[\\w-]+){0,3}`;
+const labelled = (label: string) =>
+  `\\b${label}\\b(?:[- ](?!(?:with|and|or|but|for|instead|on|in|over|plus|topped|served|has|contains)\\b)[\\w-]+){0,3}`;
+const freeOf = (names: string) => labelled(`(?:${names})[- ]free`);
 
 const PLANT_BASES = "oat|almond|soy|coconut|cashew|rice|hemp|pea|plant|non[- ]dairy";
 // Almond milk chocolate is milk chocolate with almonds, so it isn't taken for a plant milk. The
 // extra nuts here count only as milks: pistachio ice cream is made with dairy.
 const PLANT_MILK = `\\b(?:${PLANT_BASES}|hazelnut|macadamia|walnut|pistachio|flax|nut)[- ]milk\\b(?! chocolate)`;
+/** "GF cookies", and oats described at length or labelled afterwards: "oats (gluten-free)". */
+const LABELLED_GLUTEN_FREE = [
+  "\\b(?:gf|gluten[- ]free)(?:[- ](?:certified|organic|whole|grain|rolled|old|fashioned|quick|cook|cooking|steel|cut|instant|jumbo|dry|cooked|uncooked)){3,}[- ]oats\\b",
+  "\\b(?:oats|oatmeal|oat flour)(?: \\(|, )(?:certified |labell?ed )?(?:gf|gluten[- ]free)(?=[),;]|$)",
+  labelled("gf"),
+].join("|");
+
 /** Plant versions of dairy foods, and foods whose names only sound like dairy. */
 const DAIRY_SWAPS = [
   // Any dairy word after "vegan"; "coconut cheesecake" is still cheesecake.
   `\\b(?:vegan|plant[- ]based) (?:${DAIRY.source})(?: (?:${DAIRY.source}))*`,
   `${PLANT_MILK}(?: (?:lattes?|cappuccinos?|yogh?urt)\\b)?`,
   `\\b(?:${PLANT_BASES})[- ](?:buttermilk|cream cheese|(?:sour |ice |whipped )?cream|cheese|butter|yogh?urt)\\b`,
+  `\\b(?:${PLANT_BASES})[- ](?:skyr|quark|half[- ]and[- ]half|labneh)\\b`,
   "\\b(?:oat|soy) (?:lattes?|cappuccinos?)\\b",
   `\\b(?:lattes?|cappuccinos?)\\b(?=.*${PLANT_MILK})`,
   "\\b(?:peanut|almond|cashew|hazelnut|pistachio|macadamia|nut|sunflower|seed|apple|cocoa|shea|pumpkin seed) butter\\b",
@@ -317,32 +353,39 @@ const DAIRY_ALLOW = new RegExp(`${freeOf("dairy|milk|lactose")}|${DAIRY_SWAPS}`,
 const MILK_ALLERGY_ALLOW = new RegExp(`${freeOf("dairy|milk")}|${DAIRY_SWAPS}`, "g");
 // Zucchini counts only in "zucchini noodles": zucchini pasta, bread or noodle soup may be wheat.
 const GLUTEN_SWAPS =
-  "\\b(?:gf|rice|almond|coconut|corn|chickpea|lentil|buckwheat|tapioca|cassava|oat|potato|soba \\(100% buckwheat\\)) (?:flour|pasta|noodles?|tortillas?|bread|wraps?|crackers?|breadcrumbs|panko)\\b|\\b(?:zucchini noodles|(?:shirataki|konjac) noodles?)\\b|\\b(?:gf|lettuce) (?:buns?|wraps?)\\b|\\btamari\\b|\\b(?:ginger|root) (?:beer|ale)\\b";
+  "\\b(?:gf|rice|almond|coconut|corn|chickpea|lentil|buckwheat|tapioca|cassava|potato|soba \\(100% buckwheat\\)) (?:flour|pasta|noodles?|tortillas?|bread|wraps?|crackers?|breadcrumbs|panko)\\b|\\b(?:zucchini noodles|(?:shirataki|konjac) noodles?)\\b|\\b(?:gf|lettuce) (?:buns?|wraps?)\\b|\\btamari\\b|\\b(?:ginger|root) (?:beer|ale)\\b|\\brice[- ]cakes?\\b|\\bflourless (?:chocolate )?(?:cakes?|cookies?)\\b|\\b(?:rice|corn|chickpea|lentil|buckwheat|shirataki|konjac|palm) (?:fettuccin[ei]|linguin[ei]|rigatoni)\\b";
+/** Safe for a wheat allergy, though not for avoiding gluten. */
+const OAT_SWAPS =
+  "\\boat (?:flour|pasta|noodles?|tortillas?|bread|wraps?|crackers?|breadcrumbs|panko)\\b";
+const VEGAN_EGG_DISHES = `\\b(?:vegan|plant[- ]based|chickpea flour) (?:${EGG_DISHES})\\b`;
 const PLANT_ALLOW =
   /\b(vegan|plant[- ]based|meatless|vegetarian|beyond|impossible|veggie|mushroom|jackfruit|cauliflower|tofu)[- ]\w+|\b(vegetable|veggie|mushroom) (broth|stock)\b/g;
 
 const CONSTRAINT_RULES: Record<Constraint, Rule> = {
   gluten_free: {
     label: "gluten",
-    allow: new RegExp(`${freeOf("gluten")}|${GLUTEN_SWAPS}`, "g"),
-    forbid: new RegExp(`\\b(gluten|barley|rye|malt|beers?|lagers?|ales?|stouts?|${WHEAT})\\b`),
+    allow: new RegExp(`${LABELLED_GLUTEN_FREE}|${freeOf("gluten")}|${GLUTEN_SWAPS}`, "g"),
+    forbid: new RegExp(
+      `\\b(gluten|barley|rye|malt|beers?|lagers?|ales?|stouts?|brewer(?:['’]?s|s['’])? yeast|${OATS}|${WHEAT})\\b`,
+    ),
   },
   dairy_free: { label: "dairy", allow: DAIRY_ALLOW, forbid: DAIRY },
   nut_free: {
     label: "tree nuts",
     allow: new RegExp(`${freeOf("nut")}|\\bwater chestnuts?\\b|\\bchestnut mushrooms?\\b`, "g"),
     forbid:
-      /\b(almonds?|walnuts?|cashews?|pecans?|pistachios?|hazelnuts?|macadamias?|chestnuts?|nuts?|pesto|marzipan|praline|nutella)\b/,
+      /\b(almonds?|walnuts?|cashews?|pecans?|pistachios?|hazelnuts?|macadamias?|chestnuts?|nuts?|pesto|marzipan|pralines?|nutella|filberts?|frangipane|giandu[ij]a|baklavas?)\b/,
   },
   peanut_free: {
     label: "peanuts",
     allow: new RegExp(freeOf("peanut"), "g"),
-    forbid: /\b(peanuts?|satay|groundnuts?|ground nuts?|monkey nuts?)\b/,
+    forbid:
+      /\b(peanuts?|satay|groundnuts?|ground nuts?|monkey nuts?|mixed nuts?(?![ ,(]+(?:no|without) peanuts\b)|arachis|pb ?(?:&|\+|and|n)? ?js?)\b/,
   },
   egg_free: {
     label: "egg",
     allow: new RegExp(
-      `${freeOf("egg")}|\\b(?:vegan|plant[- ]based|flax|chia) (?:mayo|mayonnaise|aioli|eggs?)\\b`,
+      `${freeOf("egg")}|\\b(?:vegan|plant[- ]based|flax|chia) (?:mayo|mayonnaise|aioli|eggs?)\\b|${VEGAN_EGG_DISHES}`,
       "g",
     ),
     forbid: EGG,
@@ -350,14 +393,22 @@ const CONSTRAINT_RULES: Record<Constraint, Rule> = {
   soy_free: {
     label: "soy",
     allow: new RegExp(freeOf("soy"), "g"),
-    forbid: /\b(soy|soya|tofu|tempeh|edamame|miso|tamari|natto|soybeans?|soymilk)\b/,
+    forbid:
+      /\b(soy|soya|tofu|tempeh|edamame|miso|tamari|natto|soybeans?|soymilk|shoyu|bean curds?|tvp|textured vegetable protein|hoisin(?: sauce)?|teriyaki(?: sauces?)?)\b/,
   },
   shellfish_free: {
     label: "shellfish",
     allow: new RegExp(`${freeOf("shellfish")}|\\boyster (?:mushrooms?|crackers?)\\b`, "g"),
     forbid: SHELLFISH,
   },
-  fish_free: { label: "fish", allow: new RegExp(freeOf("fish"), "g"), forbid: FISH },
+  fish_free: {
+    label: "fish",
+    allow: new RegExp(
+      `${freeOf("fish")}|\\b(?:vegan|vegetarian|plant[- ]based) worcester(?:shire)?\\b`,
+      "g",
+    ),
+    forbid: FISH,
+  },
   pork_free: {
     label: "pork",
     allow: /\b(turkey|chicken|beef|veggie|vegan|plant[- ]based) (bacon|ham|sausages?|pepperoni)\b/g,
@@ -397,7 +448,14 @@ const STYLE_RULES: Partial<Record<DietStyle, Rule[]>> = {
   vegan: [
     { label: "not vegan", allow: PLANT_ALLOW, forbid: VEG_FORBID },
     { label: "not vegan", allow: DAIRY_ALLOW, forbid: DAIRY },
-    { label: "not vegan", allow: /\b(vegan|flax|chia) (mayo|mayonnaise|eggs?)\b/g, forbid: EGG },
+    {
+      label: "not vegan",
+      allow: new RegExp(
+        `\\b(vegan|flax|chia) (mayo|mayonnaise|eggs?)\\b|${freeOf("egg")}|${VEGAN_EGG_DISHES}`,
+        "g",
+      ),
+      forbid: EGG,
+    },
     { label: "not vegan", forbid: /\b(honey)\b/ },
   ],
   pescatarian: [{ label: "not pescatarian", allow: PLANT_ALLOW, forbid: MEAT }],
@@ -428,7 +486,76 @@ export function terms(text: string, separator = /[,;\n]+/): string[] {
     .filter((t) => t.length >= 2);
 }
 
-const ALLERGY_SEPARATOR = /[,;\n&/]+|\band\b/i;
+// A full stop counts only after a longer word, so "St. John's wort" stays whole, and so
+// does "half-and-half".
+const ALLERGY_SEPARATOR =
+  /[,;:\n&/+|•·()[\]{}!?=>–—]+|(?<=\p{L}{3})\.(?=\s|$)|\s-+\s|\b(?:(?<!\bhalf-)and|or|nor|plus)\b/iu;
+
+/**
+ * Words people write around a food in an allergy, none of them part of a food's name. Taking one
+ * out leaves a shorter food, which matches more, so a missing word here is a gap and a needless
+ * one only checks too much. Words like "protein" that would leave a shorter, different food stay.
+ */
+const NOT_ALLERGEN = [
+  // The allergy and how bad it is.
+  "all?erg\\w*|anap\\w+|intoleran\\w*|(?:low )?tolerance|tolerate|(?:hyper)?sensitiv\\w*|react\\w*",
+  "severe(?:ly)?|serious(?:ly)?|mild(?:ly)?|moderate(?:ly)?|slight(?:ly)?|extreme(?:ly)?|acute(?:ly)?",
+  "bad(?:ly)?|terribl[ey]|deathly|deadly|fatal(?:ly)?|lethal|life[- ]threatening|strong(?:ly)?",
+  "highly|very|really|quite|strict(?:ly)?|airborne|chronic|critical|major|minor|risk|severity",
+  // What it does.
+  "disease|syndrome|condition|symptoms?|issues?|problems?|trouble|shock|asthma|eczema|hives?",
+  "(?:skin )?(?:rash\\w*|reactions?)|swell\\w*|swollen|itch\\w*|tingl\\w*|throat|mouth|lips|face",
+  "nausea|vomit\\w*|diarrh\\w*|bloat\\w*|cramps?|migraines?|headaches?|breath\\w*|sick|ill",
+  "(?:upset )?stomach (?:upset|aches?|pains?|cramps?)|upset stomach|epi[- ]?pens?|epinephrine",
+  "hospital\\w*|doctor|allergist|trigger\\w*|caus(?:e[sd]?|ing)|oral|dietary|restrictions?|diet",
+  // How sure it is, and since when.
+  "known|unknown|suspect(?:ed)?|possibl[ey]|potential(?:ly)?|probabl[ey]|likely|maybe|might|may",
+  "confirmed|diagnosed|tested|positive|negative|sure|unsure|aware|think|believe|know|history",
+  "current(?:ly)?|previous(?:ly)?|since|childhood|child|kid|birth|years?|months?|old|ago|age|now",
+  "today|time|so far|always|sometimes|ever|yet|still|again|seasonal|environmental",
+  // No allergy at all.
+  "no(?!\\.? ?#?\\d)|none|nope|nothing|nil|zero|n\\.?a|nk\\w?a|not|never|without|applicable|denies",
+  // What about the food, short of naming one.
+  "(?<!\\bsea[- ])foods?|products?|items?|ingredients?|dish(?:es)?|meals?|drugs?|medications?",
+  "(?<=\\b(?:kiwi|mango|papaya|avocado|guava|lychee) )fruits?",
+  "medicines?|medical|anything|everything|something|whatever|contain\\w*|based|derived|made|traces?",
+  "types?|kinds?|forms?|sorts?|variet(?:y|ies)|raw|uncooked|cooked|fresh|contact|exposure",
+  "cross[- ](?:contamination|contact|reactiv\\w*)|eat(?:s|ing|en)?|ate|consum\\w*|touch\\w*",
+  "avoid\\w*|stay away|keep away|free (?:of|from)|please|must|should|except|excluding",
+  // The rest of the sentence.
+  "i(?:['’]?[md]|['’]?ve)?|me|my|we|our|you|your|he|she|they|them|their|it(?:['’]?s)?|his|her",
+  "(?:do|does|did|is|are|was|has|have|had|can|could|wo|would|should)n['’]?t|can['’]?t|cannot",
+  "do|does|did|be|been|being|is|are|was|were|am|ha(?:s|ve|d|ving)|can|could|will|would",
+  "gets?|got|getting|gives?|gave|giving|makes?|making|feel|just|only|also|even|too|both|either",
+  "the|this|that|these|those|which|what|some|any|every|each|all|others?|etc|such|as|like|well",
+  "especially|particularly|mainly|mostly|includ\\w*|incl|e\\.?g|i\\.e|for|by|on|in|at|to|from|with",
+  "if|when(?:ever)?|while|then|than|because|due|after|before|during|about|but|so|out|up|there",
+].join("|");
+const AROUND_FOOD = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?:${NOT_ALLERGEN})(?![\\p{L}\\p{N}]|['’]\\p{L})`,
+  "gu",
+);
+
+/**
+ * The foods in one allergy as the person wrote it: "allergic to kiwi" is "kiwi". A word that isn't
+ * known to be filler is kept as part of a food, so only text like "no known allergies" has none.
+ */
+function allergyFoods(written: string): string[] {
+  return written
+    .replace(AROUND_FOOD, "\n")
+    .split("\n")
+    .map((part) =>
+      part
+        .replace(/^\s*\d+\.\s/, "")
+        .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")
+        // "Of" stays inside a name such as "cream of tartar".
+        .replace(/^(?:(?:an?|of)(?:\s+|$))+|\s+of$/g, ""),
+    )
+    .filter((food) => food.length >= 2 && /\p{L}/u.test(food));
+}
+
+/** Allergens that begin the names of unrelated foods, such as beef, catfish and sunflower. */
+const WHOLE_WORD_ONLY = /^(?:ants?|bees?|cats?|dogs?|dust|pets?|sun)$/;
 
 type Matcher = Omit<Rule, "label">;
 
@@ -455,7 +582,10 @@ const ALLERGY_GROUPS: (Matcher & { names: RegExp })[] = [
   { ...CONSTRAINT_RULES.gluten_free, names: /\b(gluten|coeliac|celiac)\b/ },
   {
     names: /\bwheat\b/,
-    allow: new RegExp(`${freeOf("gluten|wheat")}|${GLUTEN_SWAPS}`, "g"),
+    allow: new RegExp(
+      `${LABELLED_GLUTEN_FREE}|${freeOf("gluten|wheat")}|${GLUTEN_SWAPS}|${OAT_SWAPS}`,
+      "g",
+    ),
     forbid: new RegExp(`\\b(${WHEAT})\\b`),
   },
   { names: /\b(dairy|milk|whey|casein)\b/, allow: MILK_ALLERGY_ALLOW, forbid: DAIRY },
@@ -464,7 +594,26 @@ const ALLERGY_GROUPS: (Matcher & { names: RegExp })[] = [
   {
     names: /\b(sesame|tahini)\b/,
     allow: new RegExp(freeOf("sesame"), "g"),
-    forbid: /\b(sesame|tahini|hummus|halva)\b/,
+    forbid:
+      /\b(sesame|tahini|h(?:u|ou?)mm?(?:u|ou?)s|halvah?s?|baba gh?an(?:ou|oo|u)(?:sh|j)|gomash?io|benne)\b/,
+  },
+  // Foods that go by more than one name.
+  {
+    names: /\b(shrimps?|prawns?)\b/,
+    allow: new RegExp(freeOf("shrimp|prawn"), "g"),
+    forbid: /\b(shrimps?|prawns?)\b/,
+  },
+  {
+    names: /\b(corn|maize|sweet ?corn)\b/,
+    allow: new RegExp(freeOf("corn|maize"), "g"),
+    // Any word that starts with "corn" for the grain, such as cornstarch, but not corned beef.
+    forbid:
+      /\b(corn(?!ed\b|ish\b|ichon|ers?\b|flower)\w*|maize|sweetcorn|popcorns?|polentas?|masa)\b/,
+  },
+  {
+    names: /\b(hazelnuts?|filberts?)\b/,
+    allow: new RegExp(freeOf("hazelnut|filbert"), "g"),
+    forbid: /\b(hazelnuts?|filberts?)\b/,
   },
 ];
 
@@ -481,7 +630,7 @@ function eitherNumber(food: string): string {
     : `${escape(one)}(?:e?s)?`;
 }
 
-/** What an allergy, as the person wrote it, forbids: its food groups, else the food itself. */
+/** What one food in an allergy forbids: its food groups, else the food itself. */
 function allergyMatchers(written: string): Matcher[] {
   const allergy = written.replace(/[- ]free\b/g, "");
   const groups = ALLERGY_GROUPS.filter((group) =>
@@ -493,7 +642,9 @@ function allergyMatchers(written: string): Matcher[] {
     {
       allow: new RegExp(freeOf(food), "g"),
       // As written it also matches the start of a word, so "corn" finds cornstarch.
-      forbid: new RegExp(`\\b(?:${escape(allergy)}|${food}\\b)`),
+      forbid: WHOLE_WORD_ONLY.test(allergy)
+        ? new RegExp(`\\b${food}\\b`)
+        : new RegExp(`\\b(?:${escape(allergy)}|${food}\\b)`),
     },
   ];
 }
@@ -504,7 +655,8 @@ export function dietRules(profile: Profile): Rule[] {
   rules.push(...(STYLE_RULES[profile.dietStyle] ?? []));
   for (const allergy of terms(profile.allergies, ALLERGY_SEPARATOR)) {
     const label = `allergy: ${allergy}`;
-    rules.push(...allergyMatchers(allergy).map((matcher) => ({ label, ...matcher })));
+    const matchers = allergyFoods(allergy).flatMap(allergyMatchers);
+    rules.push(...matchers.map((matcher) => ({ label, ...matcher })));
   }
   for (const dislike of terms(profile.dislikes)) {
     rules.push({ label: `dislike: ${dislike}`, forbid: new RegExp(`\\b${escape(dislike)}`) });
@@ -906,10 +1058,11 @@ export function mealGuidance(meals: Meal[], limits: MealLimits): MealGuidance {
 /**
  * Checks a day's meals against the calorie and macro targets and the user's budget, cooking and
  * eating time, drinking limit, eating times and recipes. Returns one line per problem, worded
- * for the model to fix. Empty means the plan fits.
+ * for the model to fix. Empty means the plan fits. With kidney disease, protein is never too low,
+ * only too high.
  */
 export function checkMealLimits(
-  profile: Pick<Profile, "dietStyle">,
+  profile: Profile,
   meals: Meal[],
   targets: Targets,
   limits: MealLimits,
@@ -924,7 +1077,14 @@ export function checkMealLimits(
     problems.push(`meals add up to ${calories} kcal but the target is ${targets.calories} kcal`);
   }
   const protein = total("proteinG");
-  if (protein < targets.proteinG * 0.9) {
+  if (hasKidneyDisease(profile)) {
+    // Wide enough for a clinician's higher number, and for one small meal's rounding.
+    if (protein > Math.max(targets.proteinG * 1.5, targets.proteinG + 15)) {
+      problems.push(
+        `meals have ${protein} g protein, too much with kidney disease: keep to about ${targets.proteinG} g, or to the clinician's number when the medical notes give one`,
+      );
+    }
+  } else if (protein < targets.proteinG * 0.9) {
     problems.push(`meals have ${protein} g protein but the target is ${targets.proteinG} g`);
   }
   const carbs = total("carbsG");

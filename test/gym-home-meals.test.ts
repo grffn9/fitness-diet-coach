@@ -214,7 +214,12 @@ for (const [day, date] of [
 }
 
 test("a medication or allergy the word checks can't see still plans the meals again", async () => {
-  for (const changes of [{ medications: "warfarin" }, { allergies: "sulphites" }]) {
+  for (const changes of [
+    { medications: "warfarin" },
+    { allergies: "sulphites" },
+    { medicalNotes: "reflux, nothing spicy" },
+    { injuries: "sore knee, kidney disease" },
+  ]) {
     const { dietAsked } = await replanAfter(TOMORROW, changes);
     assert.equal(dietAsked, true, JSON.stringify(changes));
   }
