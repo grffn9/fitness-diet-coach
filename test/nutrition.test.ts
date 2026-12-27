@@ -976,6 +976,31 @@ test("the drinking allowance follows the preference, the week so far and pregnan
   assert.match(drinkingAllowance(occasional, { recentDrinks: 2 }).note, /already planned/);
 });
 
+test("nobody under 21 gets a drinking allowance, whatever they chose", () => {
+  for (const drinkingLevel of ["none", "occasional", "moderate", "regular"]) {
+    for (const drinksPerWeek of [null, 14]) {
+      for (const age of [13, 20]) {
+        const young = profile({ age, drinkingLevel, drinksPerWeek });
+        const { maxDrinks, note } = drinkingAllowance(young);
+        assert.equal(maxDrinks, 0, `${drinkingLevel} at ${age}`);
+        assert.match(note, drinkingLevel === "none" ? /you don't drink/ : /you're under 21/);
+        assert.equal(mealLimits(young).maxDrinks, 0);
+        assert.equal(mealLimits(young).drinkingNote, note);
+      }
+      const at = (age: number) =>
+        drinkingAllowance(profile({ age, drinkingLevel, drinksPerWeek }), { recentDrinks: 1 });
+      assert.deepEqual(at(21), at(30), `${drinkingLevel} at 21`);
+    }
+  }
+  for (const [sex, cap] of [
+    ["male", 2],
+    ["female", 1],
+  ] as const) {
+    const adult = profile({ age: 21, sex, drinkingLevel: "moderate" });
+    assert.equal(drinkingAllowance(adult).maxDrinks, cap, sex);
+  }
+});
+
 test("alcohol is found in drinks and ingredients but not in alcohol-free swaps", () => {
   for (const text of ["1 glass red wine", "beer-battered cod", "2 tbsp mirin", "Gin and tonic"]) {
     assert.ok(mentionsAlcohol(text), text);

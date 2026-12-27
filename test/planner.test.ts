@@ -552,6 +552,37 @@ test("a pregnancy typed as weeks along drops the calorie deficit and the alcohol
   assert.ok(typed.flags.includes("needs_clearance"));
 });
 
+test("a daily plan has no alcohol under 21, and keeps the allowance at 21", async () => {
+  const plan = async (age: number) => {
+    const { store, targets } = setup({ age, drinkingLevel: "regular" });
+    // Wine with dinner at first, then water once the agent is told what's wrong.
+    const { asker, calls } = scriptedAsker((agent, attempt) =>
+      agent === "exercise"
+        ? WORKOUT
+        : meals(targets.calories, targets.proteinG, ["rice"], (i) =>
+            i === 2 && attempt === 1 ? { drink: "1 glass red wine", alcoholDrinks: 1 } : {},
+          ),
+    );
+    const { guidance } = (await new Planner(asker, store).plan(MONDAY)).meals;
+    const diet = calls.filter((c) => c.agent === "diet");
+    const { drinking } = JSON.parse(diet[0]?.messages[0]?.content ?? "").limits;
+    return { guidance, drinking, asked: diet.length };
+  };
+  for (const age of [13, 20]) {
+    const { guidance, drinking, asked } = await plan(age);
+    assert.equal(drinking.maxAlcoholicDrinksToday, 0);
+    assert.match(drinking.rule, /under 21/);
+    assert.equal(asked, 2, "the wine is sent back");
+    assert.equal(guidance?.drinks, 0);
+    assert.equal(guidance?.maxDrinks, 0);
+    assert.match(guidance?.drinkingNote ?? "", /under 21/);
+  }
+  const adult = await plan(21);
+  assert.equal(adult.drinking.maxAlcoholicDrinksToday, 2);
+  assert.equal(adult.asked, 1);
+  assert.equal(adult.guidance?.drinks, 1);
+});
+
 test("the diet agent is asked again when meals break the budget, time or recipe limits", async () => {
   const { store, targets } = setup({
     foodBudgetAmount: 10,

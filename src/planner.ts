@@ -5,6 +5,8 @@ import {
   checkMealLimits,
   checkMeals,
   dailyTargets,
+  DRINKING_AGE,
+  drinkingAllowance,
   MEAL_COOLDOWN_DAYS,
   mealGuidance,
   mealLimits,
@@ -271,8 +273,9 @@ function askMeals(profile: Profile, targets: Targets, limits: MealLimits): MealP
 }
 
 /**
- * A saved plan to show, with its diet warnings worked out from the profile as it is now. A day
- * before `today` keeps the warnings it had. The stored plan isn't changed: `keepMeals` needs the
+ * A saved plan to show, with its diet warnings worked out from the profile as it is now, and no
+ * alcohol allowance for someone under 21, even if it was planned with one. A day before `today`
+ * keeps what it had. The stored plan isn't changed: `keepMeals` needs the
  * warnings its meals were planned with, to tell which problems are new.
  */
 export function withCurrentWarnings(
@@ -281,7 +284,12 @@ export function withCurrentWarnings(
   today: string,
 ): DayPlan | null {
   if (!plan || plan.date < today) return plan;
-  return { ...plan, meals: { ...plan.meals, warnings: checkMeals(profile, plan.meals.meals) } };
+  const meals = { ...plan.meals, warnings: checkMeals(profile, plan.meals.meals) };
+  if (meals.guidance && profile.age < DRINKING_AGE) {
+    const { maxDrinks, note } = drinkingAllowance(profile);
+    meals.guidance = { ...meals.guidance, maxDrinks, drinkingNote: note };
+  }
+  return { ...plan, meals };
 }
 
 /** Raised when a day's settings changed during every try at its plan, so none was saved. */
