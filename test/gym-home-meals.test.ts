@@ -230,6 +230,20 @@ test("a dislike saved since plans the meals again only when a meal has it", asyn
   assert.equal((await replanAfter(TOMORROW, { dislikes: "olives" })).dietAsked, false);
 });
 
+test("a dislike saved since that only the grocery list has warns, and keeps the meals", async () => {
+  const store = new Store(":memory:");
+  store.saveProfile(both(), TODAY);
+  choose(store, TODAY, "gym");
+  const { plan: old } = await build(store, TODAY, "Cable row");
+  store.savePlan({ ...old, meals: { ...old.meals, groceryList: ["rice", "olives"] } });
+  store.saveProfile(both({ dislikes: "olives" }), TODAY);
+  choose(store, TODAY, "home");
+  const { plan, dietAsked } = await build(store, TODAY, "Dumbbell row");
+  assert.equal(dietAsked, false);
+  assert.deepEqual(plan.meals.meals, old.meals.meals);
+  assert.deepEqual(plan.meals.warnings, ["Grocery list: 'olives' (dislike: olives)"]);
+});
+
 test("problems the plan already had don't plan the meals again", async () => {
   // Both tries go over the cooking limit and use a disliked food, so the plan is saved with both.
   const { old, plan, dietAsked } = await replanAfter(

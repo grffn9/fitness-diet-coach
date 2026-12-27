@@ -16,6 +16,7 @@ import {
 } from "./nutrition.ts";
 import { activeTherapies, THERAPY_NAMES } from "./profile.ts";
 import { dietPlacePrompt } from "./places.ts";
+import { checkGroceryList, planWarnings } from "./shopping.ts";
 import { dietTravelPrompt, exerciseTravelPrompt } from "./travel.ts";
 import {
   availableEquipment,
@@ -90,6 +91,8 @@ export const WEEKDAYS = [
 export type Check<T> = ({ value: T } | { value: null }) & {
   problems: string[];
   unsafe?: boolean;
+  /** True when only something beside the answer itself, such as a grocery list, breaks a rule. */
+  unsafeList?: boolean;
 };
 
 /** Runs a prompt and returns the full answer text and the model that wrote it. */
@@ -125,8 +128,8 @@ export function extractJson(text: string): unknown {
 /**
  * Asks for JSON and checks it. On a parse failure or problems, asks again with the problems
  * listed, up to `attempts` times. Returns the first answer without problems, else the best valid
- * one with the problems it has: a safe answer beats an unsafe one, then fewer problems wins, and
- * on a tie the earlier answer is kept.
+ * one with the problems it has: a safe answer beats one whose list isn't safe, which beats an
+ * unsafe one, then fewer problems wins, and on a tie the earlier answer is kept.
  */
 export async function askChecked<T>(
   app: Asker,
@@ -138,7 +141,7 @@ export async function askChecked<T>(
 ): Promise<{ value: T; problems: string[]; model: string }> {
   const messages: ChatMessage[] = [{ role: "user", content: prompt }];
   let best: { value: T; problems: string[]; model: string } | null = null;
-  let bestUnsafe = false;
+  let bestRisk = 0;
   let lastProblems: string[] = [];
   for (let attempt = 1; attempt <= attempts; attempt++) {
     const { text, model } = await collectText(app, messages, options, progress);
@@ -149,13 +152,14 @@ export async function askChecked<T>(
       result = { value: null, problems: [error instanceof Error ? error.message : String(error)] };
     }
     if (result.value !== null) {
-      const { value, problems, unsafe = false } = result;
+      const { value, problems, unsafe, unsafeList } = result;
       if (!problems.length) return { value, problems, model };
+      const risk = unsafe ? 2 : unsafeList ? 1 : 0;
       const better =
-        !best || (unsafe === bestUnsafe ? problems.length < best.problems.length : bestUnsafe);
+        !best || (risk === bestRisk ? problems.length < best.problems.length : risk < bestRisk);
       if (better) {
         best = { value, problems, model };
-        bestUnsafe = unsafe;
+        bestRisk = risk;
       }
     }
     lastProblems = result.problems;
@@ -227,7 +231,7 @@ Give a step-by-step recipe for every meal that takes more than 5 minutes to make
 recentDays[].ate lists meals the user logged instead of the planned ones (or as extras), with what the day really added up to. Learn from it: when the user keeps swapping a meal or eating out at the same time of day, plan something closer to what they actually eat, within every rule. Plan today to the targets as given: don't cut it below them to make up for a day over target, because the targets already follow the weight trend.
 When the prompt has a travel section, plan meals the user can actually get from its primary food source where they are (for example ordered restaurant dishes or convenience-store items when there is no kitchen), list each dish's main ingredients, and still obey every allergy, constraint and diet rule.
 When the prompt has a foodPlace section, the user is at that location today: plan with its food source and kitchen, and still obey every allergy, constraint and diet rule.
-Name ingredients plainly with amounts, such as "150 g chicken breast" or "1 cup cooked brown rice". Use the qualified name for a safe swap, such as "gluten-free pasta" or "oat milk".
+Name ingredients plainly with amounts, such as "150 g chicken breast" or "1 cup cooked brown rice". Use the qualified name for a safe swap, such as "gluten-free pasta" or "oat milk", in groceryList too.
 Reply with one JSON object only, no prose, in this shape:
 {"meals": [{"slot": string, "suggestedTime": "HH:MM", "title": string, "ingredients": [string], "instructions": string, "recipe": [string], "prepMinutes": number, "eatingMinutes": number, "estimatedCost": number, "drink": string, "alcoholDrinks": number, "calories": number, "proteinG": number, "carbsG": number, "fatG": number}],
  "hydration": string, "groceryList": [string], "rationale": string}
@@ -852,6 +856,12 @@ export function checkMealPlan(
   problems.push(
     ...checkMeals(profile, meals).map((p) => `breaks the user's rules: ${p}. Replace it.`),
   );
+  const groceryList = strings(o.groceryList);
+  problems.push(
+    ...checkGroceryList(profile, groceryList).map(
+      (p) => `breaks the user's rules: ${p}. Take it off groceryList, or name the safe kind.`,
+    ),
+  );
   problems.push(...checkMealLimits(profile, meals, targets, limits));
   if (cooldown) problems.push(...checkMealCooldown(meals, cooldown.history, cooldown.date));
   return {
@@ -859,13 +869,14 @@ export function checkMealPlan(
       targets,
       meals,
       hydration: str(o.hydration),
-      groceryList: strings(o.groceryList),
+      groceryList,
       rationale: str(o.rationale),
       guidance: mealGuidance(meals, limits),
     },
     problems,
     unsafe:
       !meals.length || breaksDietRule(profile, meals) || checkDrinks(meals, limits).length > 0,
+    unsafeList: checkGroceryList({ ...profile, dislikes: "" }, groceryList).length > 0,
   };
 }
 
@@ -898,5 +909,5 @@ export async function runDietAgent(
     ...checkMealLimits(profile, value.meals, ctx.targets, limits),
     ...checkMealCooldown(value.meals, ctx.history ?? [], ctx.date),
   ].filter((p) => !/^meals (add up to \d+ kcal|have \d+ g )/.test(p));
-  return { meals: { ...value, warnings: checkMeals(profile, value.meals), issues }, model };
+  return { meals: { ...value, warnings: planWarnings(profile, value), issues }, model };
 }
