@@ -18,6 +18,8 @@ import {
 import { ImageBackendUnavailableError, isInvalidImageError, isTextOnlyRejection } from "./app.ts";
 import {
   addsAlcohol,
+  allergenRules,
+  allergensInProse,
   brokenRules,
   dietRules,
   drinkingAllowance,
@@ -556,6 +558,16 @@ function inspectItemRules(
       problems.push(`breaks the user's rules: '${text}' (${label}). Replace or fix it.`);
       if (label.startsWith("dislike:")) softWarnings.add(`${text} (${label})`);
       else hardReasons.add(label);
+    }
+  }
+
+  // The reason can name an allergen that the dish's own words leave out.
+  const unseen = allergenRules(profile).filter((rule) => !hardReasons.has(rule.label));
+  const said = [...dish, ...item.modifications];
+  for (const { text, labels } of allergensInProse(unseen, item.why, said, true)) {
+    for (const label of labels) {
+      problems.push(`breaks the user's rules: '${text}' (${label}). Replace or fix it.`);
+      hardReasons.add(label);
     }
   }
 
