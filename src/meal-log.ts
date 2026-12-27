@@ -15,7 +15,7 @@ import {
 } from "./agents.ts";
 import { errorMessage, isImageUnavailableError, parseImage } from "./dining.ts";
 import { isInvalidImageError } from "./app.ts";
-import { checkMeals } from "./nutrition.ts";
+import { checkMeals, plannedDietStyle } from "./nutrition.ts";
 import { calendarDateProblem, isCalendarDate, Reader, ValidationError } from "./profile.ts";
 import type { Store } from "./store.ts";
 import type {
@@ -140,7 +140,7 @@ export function mealEstimatePrompt(profile: Profile, req: MealEstimateRequest): 
       ...(req.description ? { userDescription: req.description } : {}),
       // So the model names foods the user must avoid plainly enough for the app to flag them.
       userRules: {
-        dietStyle: profile.dietStyle,
+        dietStyle: plannedDietStyle(profile),
         constraints: profile.constraints.map((c) => CONSTRAINT_TEXT[c] ?? c),
         allergies: profile.allergies,
       },

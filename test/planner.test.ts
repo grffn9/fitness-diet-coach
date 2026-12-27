@@ -8,7 +8,8 @@ import {
   recipeSteps,
 } from "../src/agents.ts";
 import { mealPlanLines } from "../src/app.ts";
-import { nextScheduledPlan, planDue, Planner, targetDate } from "../src/planner.ts";
+import { formatPlan } from "../src/main.ts";
+import { dayTargets, nextScheduledPlan, planDue, Planner, targetDate } from "../src/planner.ts";
 import { planFor } from "./meal-fixtures.ts";
 import { Store } from "../src/store.ts";
 import { dailyTargets } from "../src/nutrition.ts";
@@ -62,6 +63,32 @@ test("with kidney disease a low-protein day is taken as it is, and the diet agen
   assert.equal(prompt.hardRules.medicalNotes, medicalNotes);
   assert.match(prompt.hardRules.kidneyDisease, /never add protein/);
   assert.match(DIET_INSTRUCTIONS, /hardRules\.medicalNotes.*in any form\. Infer from it/);
+});
+
+test("a pregnant keto day is asked for the usual split and not sent back for its carbs", async () => {
+  const { store } = setup({
+    sex: "female",
+    goal: "lose_fat",
+    dietStyle: "keto",
+    conditions: ["pregnancy"],
+    dietNotes: "strict keto",
+  });
+  const { targets } = dayTargets(store, store.profile!, MONDAY);
+  assert.ok(targets.carbsG >= 175);
+  const { asker, calls } = scriptedAsker((agent) =>
+    agent === "exercise" ? WORKOUT : meals(targets.calories, targets.proteinG),
+  );
+  const plan = await new Planner(asker, store).plan(MONDAY);
+  assert.deepEqual(plan.meals.issues, []);
+  assert.deepEqual(plan.meals.warnings, [], "rice isn't a broken rule");
+  assert.deepEqual(plan.meals.targets, targets);
+  assert.match(formatPlan(plan), /^! Keto is off during pregnancy/m);
+  const diet = calls.filter((c) => c.agent === "diet");
+  assert.equal(diet.length, 1, "not sent back");
+  const prompt = JSON.parse(diet[0]?.messages[0]?.content ?? "");
+  assert.equal(prompt.targets.carbsG, targets.carbsG);
+  assert.equal(prompt.hardRules.dietStyle, "omnivore");
+  assert.match(prompt.hardRules.ketoOff, /keto is off during pregnancy/);
 });
 
 test("the exercise agent gets the body measurements with one decimal", async () => {

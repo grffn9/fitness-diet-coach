@@ -108,6 +108,7 @@ export function formatPlan(plan: DayPlan): string {
     ]),
     `## Meals · target ${m.targets.calories} kcal, ${m.targets.proteinG} g protein, ` +
       `${m.targets.carbsG} g carbs, ${m.targets.fatG} g fat`,
+    ...(m.targets.caution ? [`! ${m.targets.caution}`] : []),
     ...mealPlanLines(m),
     m.rationale,
     "",

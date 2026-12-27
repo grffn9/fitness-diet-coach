@@ -2069,6 +2069,7 @@ function renderMeals(plan) {
       macroBar("Carbs", sum("carbsG"), m.targets.carbsG, "g"),
       macroBar("Fat", sum("fatG"), m.targets.fatG, "g"),
     ),
+    m.targets.caution ? h("p", { class: "banner warn" }, m.targets.caution) : null,
     hasLogs
       ? h(
           "p",

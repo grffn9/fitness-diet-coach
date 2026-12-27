@@ -459,6 +459,8 @@ export interface Targets {
   carbsG: number;
   fatG: number;
   why: string[];
+  /** The line of `why` to show beside the targets: something to check with a clinician. */
+  caution?: string;
 }
 
 export interface MealPlan {

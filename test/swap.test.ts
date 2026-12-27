@@ -378,6 +378,18 @@ test("an extra pantry meal on keto gets no more carbs than the day has left", ()
   assertMacrosFit(day.aim);
 });
 
+test("an extra pantry meal during pregnancy isn't held to keto", () => {
+  const day = extraDay(2800, [{ calories: 300, proteinG: 20, carbsG: 78, fatG: 10 }], 180, {
+    dietStyle: "keto",
+    conditions: ["pregnancy"],
+  });
+  assert.ok(day.aim.carbsG >= 15, "a usual snack's carbs");
+  assertMacrosFit(day.aim);
+  const { hardRules } = JSON.parse(pantryPrompt(day)) as { hardRules: Record<string, unknown> };
+  assert.equal(hardRules.dietStyle, "omnivore");
+  assert.ok("ketoOff" in hardRules);
+});
+
 test("a planned meal replaced by a logged one leaves its cooking time to an extra pantry meal", () => {
   const store = storeWith(
     planFor(TODAY, () => ({ prepMinutes: 20 })),

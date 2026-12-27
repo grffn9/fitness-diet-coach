@@ -49,6 +49,21 @@ const KIDNEY_PROTEIN_PER_KG = 0.8;
 const hasKidneyDisease = (profile: Profile): boolean =>
   medicalFlags(profile).includes("kidney_disease");
 
+/** Grams of carbs a day on keto, and the least when keto is off for a pregnancy. */
+const KETO_CARBS_G = 25;
+const PREGNANCY_CARBS_G = 175;
+
+/**
+ * The diet style meals are planned and checked by: the one on the profile, except that keto is off
+ * during pregnancy. Targets, prompts and meal checks all go by this, so they agree.
+ */
+export function plannedDietStyle(profile: Profile): DietStyle {
+  const { dietStyle } = profile;
+  return dietStyle === "keto" && medicalFlags(profile).includes("pregnancy")
+    ? "omnivore"
+    : dietStyle;
+}
+
 // Approximate gross METs within the light, moderate and vigorous bands of the Adult Compendium.
 // Subtract resting energy because the baseline target already includes it.
 const WORKOUT_METS: Record<ExternalWorkout["intensity"], number> = {
@@ -151,7 +166,8 @@ function neverCutReason(profile: Profile, weightKg: number): string | null {
  * day takes nothing off. The same goes for anyone under 18, underweight or with an eating disorder
  * in their notes, and for anyone at or below their target weight who isn't trying to gain. Someone
  * trying to gain is kept at maintenance or above until they pass their target weight. With kidney
- * disease the goal doesn't set the protein.
+ * disease the goal doesn't set the protein. Keto during pregnancy gets the usual split instead,
+ * with at least PREGNANCY_CARBS_G of carbs.
  */
 export function dailyTargets(
   profile: Profile,
@@ -166,6 +182,7 @@ export function dailyTargets(
   const trend = weightTrend(profile, checkIns);
   const weight = trend.latestKg;
   const why: string[] = [];
+  const keto = plannedDietStyle(profile) === "keto";
   const tdee = bmr(profile, weight) * ACTIVITY[profile.activityLevel];
   let adjust = GOAL_ADJUST[profile.goal];
   const atTargetReason =
@@ -220,8 +237,8 @@ export function dailyTargets(
   if (options.trainingDay) {
     calories += 100;
     why.push(
-      profile.dietStyle === "keto"
-        ? "Training day: +100 kcal, added as fat (keto carbs stay at 25 g)."
+      keto
+        ? `Training day: +100 kcal, added as fat (keto carbs stay at ${KETO_CARBS_G} g).`
         : "Training day: +100 kcal, mostly carbs.",
     );
   } else if (options.deferredRecovery && estimate > 0) {
@@ -262,21 +279,44 @@ export function dailyTargets(
   const proteinBasis = bmi > 30 ? 25 * heightM * heightM : weight;
   const kidneyDisease = hasKidneyDisease(profile);
   const proteinPerKg = kidneyDisease ? KIDNEY_PROTEIN_PER_KG : PROTEIN_PER_KG[profile.goal];
-  const proteinG = Math.round(proteinPerKg * proteinBasis);
+  let proteinG = Math.round(proteinPerKg * proteinBasis);
   if (kidneyDisease) {
     why.push(
       `Kidney disease: protein is kept to a careful ${proteinG} g instead of a goal-based target. If your clinician gave you a number, follow that one.`,
     );
   }
   const target = Math.round(calories / 10) * 10;
-  if (profile.dietStyle === "keto") {
+  if (keto) {
     // Carbs are capped and protein is already set, so fat takes the rest of the calories.
-    const carbsG = 25;
+    const carbsG = KETO_CARBS_G;
     const fatG = Math.round((target - proteinG * 4 - carbsG * 4) / 9);
-    return { calories: target, proteinG, carbsG, fatG, why };
+    if (!medicalFlags(profile).includes("diabetes")) {
+      return { calories: target, proteinG, carbsG, fatG, why };
+    }
+    const caution = `Keto with diabetes: check with your clinician first, before eating as little as ${carbsG} g of carbs a day, especially if you take insulin or other diabetes medicine.`;
+    return { calories: target, proteinG, carbsG, fatG, why: [...why, caution], caution };
   }
-  const fatG = Math.round((calories * 0.28) / 9);
-  const carbsG = Math.max(0, Math.round((calories - proteinG * 4 - fatG * 9) / 4));
+  let fatG = Math.round((calories * 0.28) / 9);
+  let carbsG = Math.max(0, Math.round((calories - proteinG * 4 - fatG * 9) / 4));
+  if (profile.dietStyle === "keto") {
+    // Keto is off for a pregnancy.
+    let trimmed = "";
+    if (carbsG < PREGNANCY_CARBS_G) {
+      carbsG = PREGNANCY_CARBS_G;
+      const rest = target - carbsG * 4;
+      // Fat makes room first, down to a fifth of the calories, then protein, down to the general
+      // health amount. Kidney disease already sets protein under that, so there it stays put.
+      const leastProtein = Math.round(PROTEIN_PER_KG.general_health * proteinBasis);
+      const room = Math.max(leastProtein, Math.floor((rest - target * 0.2) / 4));
+      if (room < proteinG) {
+        proteinG = room;
+        trimmed = ` Protein is ${proteinG} g to leave room for them.`;
+      }
+      fatG = Math.max(0, Math.round((rest - proteinG * 4) / 9));
+    }
+    const caution = `Keto is off during pregnancy: carbs are ${carbsG} g, and never under ${PREGNANCY_CARBS_G} g, instead of ${KETO_CARBS_G} g.${trimmed} Check with your clinician before eating low-carb.`;
+    return { calories: target, proteinG, carbsG, fatG, why: [...why, caution], caution };
+  }
   return { calories: target, proteinG, carbsG, fatG, why };
 }
 
@@ -652,7 +692,7 @@ function allergyMatchers(written: string): Matcher[] {
 /** Rules for the user's constraints, diet style, allergies and dislikes. */
 export function dietRules(profile: Profile): Rule[] {
   const rules: Rule[] = profile.constraints.map((c) => CONSTRAINT_RULES[c]);
-  rules.push(...(STYLE_RULES[profile.dietStyle] ?? []));
+  rules.push(...(STYLE_RULES[plannedDietStyle(profile)] ?? []));
   for (const allergy of terms(profile.allergies, ALLERGY_SEPARATOR)) {
     const label = `allergy: ${allergy}`;
     const matchers = allergyFoods(allergy).flatMap(allergyMatchers);
@@ -1088,7 +1128,7 @@ export function checkMealLimits(
     problems.push(`meals have ${protein} g protein but the target is ${targets.proteinG} g`);
   }
   const carbs = total("carbsG");
-  const keto = profile.dietStyle === "keto";
+  const keto = plannedDietStyle(profile) === "keto";
   if (carbs > targets.carbsG * 1.2 + (keto ? 10 : 0) || (!keto && carbs < targets.carbsG * 0.8)) {
     problems.push(`meals have ${carbs} g carbs but the target is ${targets.carbsG} g`);
   }
