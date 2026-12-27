@@ -231,39 +231,58 @@ interface Rule {
 const MEAT =
   /\b(chicken|beef|pork|lamb|turkey|veal|duck|venison|bison|goat|bacon|ham|prosciutto|pancetta|salami|pepperoni|chorizo|sausages?|meatballs?|steak|mince|jerky|gelatin|lard)\b/;
 const FISH =
-  /\b((?!(?:shell|craw|cray|cuttle|jelly)fish)\w*fish(?!less)\w*|seafood|salmon|lox|tuna|cod|tilapia|sardines?|anchov(y|ies)|trout|mackerel|halibut|haddock|snapper|bass|herrings?|pollock|sole|flounder|grouper|mahi|perch|eel|caviar|roe|surimi|imitation crab)\b/;
+  /\b((?!(?:shell|craw|cray|cuttle|jelly)fish)\w*fish(?!less)\w*|seafood|salmon|lox|tuna|cod|tilapia|sardines?|anchov(y|ies)|trout|mackerel|halibut|haddock|snapper|bass|herrings?|pollock|sole|flounder|grouper|mahi|perch|eel|caviar|roe|surimi|imitation crab(?:meat)?|hakes?|basas?|branzinos?|bonitos?|worcester(?:shire)?(?: sauce)?)\b/;
 const CRUSTACEANS =
-  /\b(crustaceans?|shrimps?|prawns?|crabs?|lobsters?|langoustines?|scampi|crawfish|crayfish|krill)\b/;
+  /\b(crustaceans?|shrimps?|prawns?|crabs?|crab(?:meat|cakes?)|lobsters?|langoustines?|langostinos?|scampi|crawfish|crayfish|krill)\b/;
 const MOLLUSCS =
-  /\b(mollus[ck]s?|scallops?|clams?|mussels?|oysters?|cockles|squid|calamari|octopus|cuttlefish|escargots?)\b/;
+  /\b(mollus[ck]s?|scallops?|clams?|mussels?|oysters?|cockles?|squid|calamari|octopus|cuttlefish|escargots?|abalones?(?! mushrooms?)|conch(?:e?s)?|whelks?)\b/;
 const SHELLFISH = new RegExp(`\\b(shellfish|seafood)\\b|${CRUSTACEANS.source}|${MOLLUSCS.source}`);
 const CHEESE =
-  /\b(cheese\w*|parmesan|mozzarella|feta|ricotta|paneer|cheddar|brie|halloumi|gouda|provolone|gruy[eè]re|camembert|mascarpone|pecorino|manchego|burrata|havarti|emmental|queso)\b/;
+  /\b(cheese\w*|parmesan|mozzarella|feta|ricotta|paneer|cheddar|brie|halloumi|gouda|provolone|gruy[eè]re|camembert|mascarpone|pecorino|manchego|burrata|havarti|emmental|queso|asiago|quark|lab[ae]?neh?)\b/;
 // "cream cheese" and the like come before "cream", so "no cream cheese" is read as one food.
 const DAIRY = new RegExp(
-  `\\b(dairy|lactose|(?:ice |sour |whipped )?cream(?: cheese)?|cr[eè]me|milk|buttermilk|milkshakes?|butter|yogh?urts?|whey|casein|ghee|kefir|custard|gelato|eggnog|lattes?|cappuccinos?)\\b|${CHEESE.source}`,
+  `\\b(dairy|lactose|(?:ice |sour |whipped )?cream(?: cheese)?|cr[eè]me|milk|buttermilk|milkshakes?|butter|yogh?urts?|whey|casein|ghee|kefir|custard|gelato|eggnog|lattes?|cappuccinos?|skyr|half(?:[- ](?:and|&|n)[- ]|&)half|dulce de leche|(?<!(?:bean|soya?|tofu)[- ])curds?|buttercreams?|panna cottas?|t[sz]at?[sz]iki|b[eé]chamels?)\\b|${CHEESE.source}`,
 );
-const EGG = /\b(eggs?|egg whites?|mayo|mayonnaise|meringues?|aioli|eggnog)\b/;
+/** Dishes made with egg, though the name doesn't say so. */
+const EGG_DISHES = "ome?let(?:te)?s?|frittatas?|quiches?|hollandaise|carbonara|french toasts?";
+const EGG = new RegExp(
+  `\\b(eggs?|egg whites?|mayo|mayonnaise|meringues?|aioli|eggnog|${EGG_DISHES})\\b`,
+);
 const WHEAT =
-  "wheat\\w*|spelt|farro|bulgur|couscous|seitan|semolina|durum|flours?|(?:flat|short|ginger)?breads?|breadcrumbs?|sourdough|buns?|ciabatta|focaccia|baguettes?|toast|panko|pastas?|spaghetti|penne|macaroni|lasagn[ae]|noodles?|ramen|udon|orzo|tortillas?|pitas?|bagels?|croissants?|muffins?|crackers?|soy sauce|wraps?|naan|brioche|pastry|pastries|pancakes?|waffles?";
+  "wheat\\w*|spelt|farro|bulgur|couscous|seitan|semolina|durum|flours?|(?:flat|short|ginger)?breads?|breadcrumbs?|sourdough|buns?|ciabatta|focaccia|baguettes?|toast|panko|pastas?|spaghetti|penne|macaroni|lasagn[ae]|noodles?|ramen|udon|orzo|tortillas?|pitas?|bagels?|croissants?|muffins?|crackers?|soy sauce|wraps?|naan|brioche|pastry|pastries|pancakes?|waffles?|fettuccin[ei]|linguin[ei]|rigatoni|pizza doughs?|pretzels?|teriyaki(?: sauces?)?|shoyu|kamut|(?:ph|f)yllo|fil+o|mat[zs]o(?:h|th?)?s?|mat[zs]ah?s?|gyozas?|cookies?|(?:cup)?cakes?|triticale|einkorn|farina|freekeh";
+/**
+ * Oats are gluten-free only when the label says so, since they usually pick up wheat or barley.
+ * Oat milk and the like still pass.
+ */
+const OATS =
+  "oats|oatmeals?|oatcakes?|oat(?: flour)?(?![- ](?:milk|based|drinks?|half|skyr|quark|(?:ice |sour |whipped )?cream|creamers?|butter|buttermilk|cheese|yogh?urts?|lattes?|cappuccinos?)\\b)";
 
 /**
- * Matches "<name>-free" and up to three words it describes, as in "gluten-free hamburger bun".
+ * Matches a label and up to three words it describes, as in "gluten-free hamburger bun".
  * It stops at "with", "and" and the like, so what comes next is still checked.
  */
-const freeOf = (names: string) =>
-  `\\b(?:${names})[- ]free\\b(?:[- ](?!(?:with|and|or|but|for|instead|on|in|over|plus|topped|served|has|contains)\\b)[\\w-]+){0,3}`;
+const labelled = (label: string) =>
+  `\\b${label}\\b(?:[- ](?!(?:with|and|or|but|for|instead|on|in|over|plus|topped|served|has|contains)\\b)[\\w-]+){0,3}`;
+const freeOf = (names: string) => labelled(`(?:${names})[- ]free`);
 
 const PLANT_BASES = "oat|almond|soy|coconut|cashew|rice|hemp|pea|plant|non[- ]dairy";
 // Almond milk chocolate is milk chocolate with almonds, so it isn't taken for a plant milk. The
 // extra nuts here count only as milks: pistachio ice cream is made with dairy.
 const PLANT_MILK = `\\b(?:${PLANT_BASES}|hazelnut|macadamia|walnut|pistachio|flax|nut)[- ]milk\\b(?! chocolate)`;
+/** "GF cookies", and oats described at length or labelled afterwards: "oats (gluten-free)". */
+const LABELLED_GLUTEN_FREE = [
+  "\\b(?:gf|gluten[- ]free)(?:[- ](?:certified|organic|whole|grain|rolled|old|fashioned|quick|cook|cooking|steel|cut|instant|jumbo|dry|cooked|uncooked)){3,}[- ]oats\\b",
+  "\\b(?:oats|oatmeal|oat flour)(?: \\(|, )(?:certified |labell?ed )?(?:gf|gluten[- ]free)(?=[),;]|$)",
+  labelled("gf"),
+].join("|");
+
 /** Plant versions of dairy foods, and foods whose names only sound like dairy. */
 const DAIRY_SWAPS = [
   // Any dairy word after "vegan"; "coconut cheesecake" is still cheesecake.
   `\\b(?:vegan|plant[- ]based) (?:${DAIRY.source})(?: (?:${DAIRY.source}))*`,
   `${PLANT_MILK}(?: (?:lattes?|cappuccinos?|yogh?urt)\\b)?`,
   `\\b(?:${PLANT_BASES})[- ](?:buttermilk|cream cheese|(?:sour |ice |whipped )?cream|cheese|butter|yogh?urt)\\b`,
+  `\\b(?:${PLANT_BASES})[- ](?:skyr|quark|half[- ]and[- ]half|labneh)\\b`,
   "\\b(?:oat|soy) (?:lattes?|cappuccinos?)\\b",
   `\\b(?:lattes?|cappuccinos?)\\b(?=.*${PLANT_MILK})`,
   "\\b(?:peanut|almond|cashew|hazelnut|pistachio|macadamia|nut|sunflower|seed|apple|cocoa|shea|pumpkin seed) butter\\b",
@@ -275,32 +294,39 @@ const DAIRY_ALLOW = new RegExp(`${freeOf("dairy|milk|lactose")}|${DAIRY_SWAPS}`,
 const MILK_ALLERGY_ALLOW = new RegExp(`${freeOf("dairy|milk")}|${DAIRY_SWAPS}`, "g");
 // Zucchini counts only in "zucchini noodles": zucchini pasta, bread or noodle soup may be wheat.
 const GLUTEN_SWAPS =
-  "\\b(?:gf|rice|almond|coconut|corn|chickpea|lentil|buckwheat|tapioca|cassava|oat|potato|soba \\(100% buckwheat\\)) (?:flour|pasta|noodles?|tortillas?|bread|wraps?|crackers?|breadcrumbs|panko)\\b|\\b(?:zucchini noodles|(?:shirataki|konjac) noodles?)\\b|\\b(?:gf|lettuce) (?:buns?|wraps?)\\b|\\btamari\\b|\\b(?:ginger|root) (?:beer|ale)\\b";
+  "\\b(?:gf|rice|almond|coconut|corn|chickpea|lentil|buckwheat|tapioca|cassava|potato|soba \\(100% buckwheat\\)) (?:flour|pasta|noodles?|tortillas?|bread|wraps?|crackers?|breadcrumbs|panko)\\b|\\b(?:zucchini noodles|(?:shirataki|konjac) noodles?)\\b|\\b(?:gf|lettuce) (?:buns?|wraps?)\\b|\\btamari\\b|\\b(?:ginger|root) (?:beer|ale)\\b|\\brice[- ]cakes?\\b|\\bflourless (?:chocolate )?(?:cakes?|cookies?)\\b|\\b(?:rice|corn|chickpea|lentil|buckwheat|shirataki|konjac|palm) (?:fettuccin[ei]|linguin[ei]|rigatoni)\\b";
+/** Safe for a wheat allergy, though not for avoiding gluten. */
+const OAT_SWAPS =
+  "\\boat (?:flour|pasta|noodles?|tortillas?|bread|wraps?|crackers?|breadcrumbs|panko)\\b";
+const VEGAN_EGG_DISHES = `\\b(?:vegan|plant[- ]based|chickpea flour) (?:${EGG_DISHES})\\b`;
 const PLANT_ALLOW =
   /\b(vegan|plant[- ]based|meatless|vegetarian|beyond|impossible|veggie|mushroom|jackfruit|cauliflower|tofu)[- ]\w+|\b(vegetable|veggie|mushroom) (broth|stock)\b/g;
 
 const CONSTRAINT_RULES: Record<Constraint, Rule> = {
   gluten_free: {
     label: "gluten",
-    allow: new RegExp(`${freeOf("gluten")}|${GLUTEN_SWAPS}`, "g"),
-    forbid: new RegExp(`\\b(gluten|barley|rye|malt|beers?|lagers?|ales?|stouts?|${WHEAT})\\b`),
+    allow: new RegExp(`${LABELLED_GLUTEN_FREE}|${freeOf("gluten")}|${GLUTEN_SWAPS}`, "g"),
+    forbid: new RegExp(
+      `\\b(gluten|barley|rye|malt|beers?|lagers?|ales?|stouts?|brewer(?:['’]?s|s['’])? yeast|${OATS}|${WHEAT})\\b`,
+    ),
   },
   dairy_free: { label: "dairy", allow: DAIRY_ALLOW, forbid: DAIRY },
   nut_free: {
     label: "tree nuts",
     allow: new RegExp(`${freeOf("nut")}|\\bwater chestnuts?\\b|\\bchestnut mushrooms?\\b`, "g"),
     forbid:
-      /\b(almonds?|walnuts?|cashews?|pecans?|pistachios?|hazelnuts?|macadamias?|chestnuts?|nuts?|pesto|marzipan|praline|nutella)\b/,
+      /\b(almonds?|walnuts?|cashews?|pecans?|pistachios?|hazelnuts?|macadamias?|chestnuts?|nuts?|pesto|marzipan|pralines?|nutella|filberts?|frangipane|giandu[ij]a|baklavas?)\b/,
   },
   peanut_free: {
     label: "peanuts",
     allow: new RegExp(freeOf("peanut"), "g"),
-    forbid: /\b(peanuts?|satay|groundnuts?|ground nuts?|monkey nuts?)\b/,
+    forbid:
+      /\b(peanuts?|satay|groundnuts?|ground nuts?|monkey nuts?|mixed nuts?(?![ ,(]+(?:no|without) peanuts\b)|arachis|pb ?(?:&|\+|and|n)? ?js?)\b/,
   },
   egg_free: {
     label: "egg",
     allow: new RegExp(
-      `${freeOf("egg")}|\\b(?:vegan|plant[- ]based|flax|chia) (?:mayo|mayonnaise|aioli|eggs?)\\b`,
+      `${freeOf("egg")}|\\b(?:vegan|plant[- ]based|flax|chia) (?:mayo|mayonnaise|aioli|eggs?)\\b|${VEGAN_EGG_DISHES}`,
       "g",
     ),
     forbid: EGG,
@@ -308,14 +334,22 @@ const CONSTRAINT_RULES: Record<Constraint, Rule> = {
   soy_free: {
     label: "soy",
     allow: new RegExp(freeOf("soy"), "g"),
-    forbid: /\b(soy|soya|tofu|tempeh|edamame|miso|tamari|natto|soybeans?|soymilk)\b/,
+    forbid:
+      /\b(soy|soya|tofu|tempeh|edamame|miso|tamari|natto|soybeans?|soymilk|shoyu|bean curds?|tvp|textured vegetable protein|hoisin(?: sauce)?|teriyaki(?: sauces?)?)\b/,
   },
   shellfish_free: {
     label: "shellfish",
     allow: new RegExp(`${freeOf("shellfish")}|\\boyster (?:mushrooms?|crackers?)\\b`, "g"),
     forbid: SHELLFISH,
   },
-  fish_free: { label: "fish", allow: new RegExp(freeOf("fish"), "g"), forbid: FISH },
+  fish_free: {
+    label: "fish",
+    allow: new RegExp(
+      `${freeOf("fish")}|\\b(?:vegan|vegetarian|plant[- ]based) worcester(?:shire)?\\b`,
+      "g",
+    ),
+    forbid: FISH,
+  },
   pork_free: {
     label: "pork",
     allow: /\b(turkey|chicken|beef|veggie|vegan|plant[- ]based) (bacon|ham|sausages?|pepperoni)\b/g,
@@ -355,7 +389,14 @@ const STYLE_RULES: Partial<Record<DietStyle, Rule[]>> = {
   vegan: [
     { label: "not vegan", allow: PLANT_ALLOW, forbid: VEG_FORBID },
     { label: "not vegan", allow: DAIRY_ALLOW, forbid: DAIRY },
-    { label: "not vegan", allow: /\b(vegan|flax|chia) (mayo|mayonnaise|eggs?)\b/g, forbid: EGG },
+    {
+      label: "not vegan",
+      allow: new RegExp(
+        `\\b(vegan|flax|chia) (mayo|mayonnaise|eggs?)\\b|${freeOf("egg")}|${VEGAN_EGG_DISHES}`,
+        "g",
+      ),
+      forbid: EGG,
+    },
     { label: "not vegan", forbid: /\b(honey)\b/ },
   ],
   pescatarian: [{ label: "not pescatarian", allow: PLANT_ALLOW, forbid: MEAT }],
@@ -482,7 +523,10 @@ const ALLERGY_GROUPS: (Matcher & { names: RegExp })[] = [
   { ...CONSTRAINT_RULES.gluten_free, names: /\b(gluten|coeliac|celiac)\b/ },
   {
     names: /\bwheat\b/,
-    allow: new RegExp(`${freeOf("gluten|wheat")}|${GLUTEN_SWAPS}`, "g"),
+    allow: new RegExp(
+      `${LABELLED_GLUTEN_FREE}|${freeOf("gluten|wheat")}|${GLUTEN_SWAPS}|${OAT_SWAPS}`,
+      "g",
+    ),
     forbid: new RegExp(`\\b(${WHEAT})\\b`),
   },
   { names: /\b(dairy|milk|whey|casein)\b/, allow: MILK_ALLERGY_ALLOW, forbid: DAIRY },
@@ -491,7 +535,26 @@ const ALLERGY_GROUPS: (Matcher & { names: RegExp })[] = [
   {
     names: /\b(sesame|tahini)\b/,
     allow: new RegExp(freeOf("sesame"), "g"),
-    forbid: /\b(sesame|tahini|hummus|halva)\b/,
+    forbid:
+      /\b(sesame|tahini|h(?:u|ou?)mm?(?:u|ou?)s|halvah?s?|baba gh?an(?:ou|oo|u)(?:sh|j)|gomash?io|benne)\b/,
+  },
+  // Foods that go by more than one name.
+  {
+    names: /\b(shrimps?|prawns?)\b/,
+    allow: new RegExp(freeOf("shrimp|prawn"), "g"),
+    forbid: /\b(shrimps?|prawns?)\b/,
+  },
+  {
+    names: /\b(corn|maize|sweet ?corn)\b/,
+    allow: new RegExp(freeOf("corn|maize"), "g"),
+    // Any word that starts with "corn" for the grain, such as cornstarch, but not corned beef.
+    forbid:
+      /\b(corn(?!ed\b|ish\b|ichon|ers?\b|flower)\w*|maize|sweetcorn|popcorns?|polentas?|masa)\b/,
+  },
+  {
+    names: /\b(hazelnuts?|filberts?)\b/,
+    allow: new RegExp(freeOf("hazelnut|filbert"), "g"),
+    forbid: /\b(hazelnuts?|filberts?)\b/,
   },
 ];
 

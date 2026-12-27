@@ -602,7 +602,8 @@ export interface DietContext {
 }
 
 export const CONSTRAINT_TEXT: Record<string, string> = {
-  gluten_free: "gluten-free (no wheat, barley, rye, regular soy sauce, regular pasta or bread)",
+  gluten_free:
+    "gluten-free (no wheat, barley, rye, regular oats, regular soy sauce, regular pasta or bread)",
   dairy_free: "dairy-free",
   nut_free: "no tree nuts",
   peanut_free: "no peanuts",
