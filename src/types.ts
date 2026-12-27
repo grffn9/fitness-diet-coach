@@ -208,6 +208,7 @@ export const CONDITIONS = [
   "heart_condition",
   "type1_diabetes",
   "type2_diabetes",
+  "kidney_disease",
   "asthma",
   "osteoporosis",
   "arthritis",

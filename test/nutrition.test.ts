@@ -55,6 +55,39 @@ test("targets follow the goal and the day", () => {
   assert.ok(train.carbsG > 0 && train.fatG > 0);
 });
 
+test("kidney disease replaces the goal's protein with a careful figure", () => {
+  const ckd = { medicalNotes: "stage 4 CKD, nephrologist limits protein to 48 g/day" };
+  for (const goal of ["lose_fat", "build_muscle", "general_health"]) {
+    for (const kidney of [ckd, { conditions: ["kidney_disease"] }]) {
+      const plain = dailyTargets(profile({ goal }), [], { trainingDay: true });
+      const t = dailyTargets(profile({ goal, ...kidney }), [], { trainingDay: true });
+      assert.equal(t.proteinG, 64, goal);
+      assert.equal(t.calories, plain.calories, goal);
+      assert.ok(Math.abs(t.proteinG * 4 + t.carbsG * 4 + t.fatG * 9 - t.calories) <= 10, goal);
+      assert.match(t.why.join(" "), /64 g instead of a goal-based target.*clinician/);
+      assert.doesNotMatch(plain.why.join(" "), /kidney/i);
+    }
+  }
+  const keto = profile({ goal: "lose_fat", dietStyle: "keto", ...ckd });
+  assert.equal(dailyTargets(keto, [], { trainingDay: true }).proteinG, 64);
+  const beans = profile({ goal: "lose_fat", medicalNotes: "eats kidney beans, had kidney stones" });
+  assert.equal(dailyTargets(beans, [], { trainingDay: true }).proteinG, 160);
+});
+
+test("with kidney disease a low-protein day passes and a very high one doesn't", () => {
+  const ckd = profile({ medicalNotes: "stage 4 CKD" });
+  const targets = { ...TARGETS, proteinG: 64 };
+  const about = (person: Profile, proteinG: number) => {
+    const meals = day([{ proteinG }, { proteinG: 0 }, { proteinG: 0 }]);
+    const problems = checkMealLimits(person, meals, targets, LIMITS);
+    return problems.filter((p) => p.includes("protein"));
+  };
+  for (const proteinG of [20, 48, 64, 96]) assert.deepEqual(about(ckd, proteinG), []);
+  assert.match(about(ckd, 400)[0] ?? "", /400 g protein, too much with kidney disease.*64 g/);
+  assert.match(about(profile(), 48)[0] ?? "", /48 g protein but the target is 64 g/);
+  assert.deepEqual(about(profile(), 400), [], "nobody else gets an upper limit");
+});
+
 test("keto training-day reason does not say carbs", () => {
   const ketoProfile = profile({ goal: "lose_fat", activityLevel: "moderate", dietStyle: "keto" });
   const keto = dailyTargets(ketoProfile, [], { trainingDay: true });

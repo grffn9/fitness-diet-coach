@@ -27,11 +27,13 @@ const PERSON = profile({
   constraints: ["gluten_free"],
   conditions: ["heart_condition"],
   injuries: "No lunges",
+  medicalNotes: "stage 4 CKD, nephrologist limits protein to 48 g/day",
   doctorCleared: false,
   planMode: "morning",
   planTime: "06:30",
 });
-const PRIVATE = /peanut|mushroom|gluten|lunge|heart|clinician|clearance|injury|allerg|lisbon/i;
+const PRIVATE =
+  /peanut|mushroom|gluten|lunge|heart|clinician|clearance|injury|allerg|lisbon|kidney|ckd|nephro|48 g/i;
 
 const bench = { ...WORKOUT.exercises[0]!, sets: 3, intensity: "RPE 5" };
 const SAFE_WORKOUT = { ...WORKOUT, exercises: [bench] };
@@ -101,6 +103,9 @@ test("a first answer that breaks an allergy and a restriction is retried without
     calls.filter((c) => c.agent === agent)[1]?.messages.at(-1)?.content ?? "";
   assert.match(told("exercise"), /lunge/i);
   assert.match(told("diet"), /peanut/);
+  // The diet agent is given the medical notes; the log below is not.
+  const diet = JSON.stringify(calls.find((c) => c.agent === "diet")?.messages);
+  assert.match(diet, /nephrologist limits protein to 48 g/);
 
   const count = (agent: string) => told(agent).match(/^- /gm)!.length;
   const lines = logs.join("\n");

@@ -22,6 +22,7 @@ import {
   inspectWorkout,
   extraSessionKeys,
   FLAG_RULES,
+  medicalFlags,
   needsClearance,
   sessionLength,
   sessionsPerDay,
@@ -192,6 +193,9 @@ export const obj = (v: unknown): Record<string, unknown> =>
 
 export const SAFETY = `You are not a doctor. Never diagnose or change medications. Treat every listed medical rule as a hard limit, and when something in the medical notes is unclear, choose the safer option and say so in cautions.`;
 
+/** How the agents that choose food read what the person wrote about their health. */
+export const MEDICAL_NOTES_RULE = `hardRules.medicalNotes is whatever the user typed or pasted about their health, in any form. Infer from it what you can about what they should and shouldn't eat and drink, and treat it as a hard rule: a limit or number from their clinician wins over the targets and aims in this prompt. Where it is unclear or says nothing about food, go on with what it does tell you. When hardRules.kidneyDisease is present, it wins over anything here about reaching a protein number.`;
+
 export const EXERCISE_INSTRUCTIONS = `You are an expert strength and conditioning coach writing one day's training session.
 ${SAFETY}
 Use the split and session type you are given; do not switch splits. Never repeat the previous session's exact exercise list; vary exercises or variations. Fit the entire session (warm-up, exercises, cool-down) within the available workout time and only use equipment available at the user's training location.
@@ -212,6 +216,7 @@ Reply with one JSON object only, no prose, in this shape:
 
 export const DIET_INSTRUCTIONS = `You are a registered-dietitian-level meal planner writing one day of meals.
 ${SAFETY}
+${MEDICAL_NOTES_RULE}
 Every constraint, allergy and diet style is a hard rule: never include an ingredient that breaks one, including hidden sources (soy sauce has wheat, pesto has nuts, many broths have gluten). Avoid the dislikes.
 Hit the calorie and protein targets within about 5%, and carbs and fat within about 10%. Lean on the favorite meals and cuisines, but never repeat an identical main meal (anything but a snack) from the last 3 days.
 The limits are hard rules too: keep the day's total prep time inside cookingMinutesPerDay (batch-cook or use no-cook meals when time is short), make each meal quick enough to eat within eatingMinutesPerMeal (when either is null the user left it to you, so choose what suits an ordinary day), and keep the day's ingredient cost inside foodBudgetPerDay when one is given, choosing cheaper staples (oats, rice, beans, lentils, eggs, frozen vegetables, seasonal produce) when the budget is tight.
@@ -612,6 +617,19 @@ export const CONSTRAINT_TEXT: Record<string, string> = {
   kosher: "kosher (no pork or shellfish, never meat with dairy)",
 };
 
+/** The medical notes as the person wrote them, and what kidney disease means for protein. */
+export function medicalNotesFields(profile: Profile) {
+  return {
+    medicalNotes: profile.medicalNotes,
+    ...(medicalFlags(profile).includes("kidney_disease")
+      ? {
+          kidneyDisease:
+            "The user has kidney disease. The protein number here is a careful ceiling, not a goal: never add protein to reach it. When their clinician set a number, follow that instead.",
+        }
+      : {}),
+  };
+}
+
 export function dietPrompt(profile: Profile, ctx: DietContext): string {
   return JSON.stringify(dietPromptFields(profile, ctx), null, 2);
 }
@@ -638,6 +656,7 @@ export function dietPromptFields(profile: Profile, ctx: DietContext) {
       allergies: profile.allergies,
       medicalConditions: profile.conditions,
       medications: profile.medications,
+      ...medicalNotesFields(profile),
     },
     limits: {
       foodBudgetPerDay: limits.dailyBudget,

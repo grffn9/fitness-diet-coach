@@ -12,7 +12,7 @@ import type {
   Profile,
   Targets,
 } from "./types.ts";
-import { addDays } from "./training.ts";
+import { addDays, medicalFlags } from "./training.ts";
 import { COACH_DECIDES } from "./types.ts";
 
 const ACTIVITY: Record<Profile["activityLevel"], number> = {
@@ -39,6 +39,15 @@ const PROTEIN_PER_KG: Record<Profile["goal"], number> = {
   endurance: 1.4,
   general_health: 1.2,
 };
+
+/**
+ * With kidney disease the goal doesn't set protein: this general adult intake does, as a careful
+ * figure until the person's clinician gives one.
+ */
+const KIDNEY_PROTEIN_PER_KG = 0.8;
+
+const hasKidneyDisease = (profile: Profile): boolean =>
+  medicalFlags(profile).includes("kidney_disease");
 
 // Approximate gross METs within the light, moderate and vigorous bands of the Adult Compendium.
 // Subtract resting energy because the baseline target already includes it.
@@ -103,7 +112,7 @@ export function weightTrend(profile: Profile, checkIns: CheckIn[]): WeightTrend 
  * Daily calorie and macro targets from the profile, adjusted by the recent weight trend:
  * a stalled cut or bulk moves 150 kcal, and losing or gaining too fast moves it back.
  * During pregnancy the trend can only raise calories, since weight gain is expected, and a rest
- * day takes nothing off.
+ * day takes nothing off. With kidney disease the goal doesn't set the protein.
  */
 export function dailyTargets(
   profile: Profile,
@@ -192,10 +201,17 @@ export function dailyTargets(
   const heightM = profile.heightCm / 100;
   const bmi = weight / (heightM * heightM);
   const proteinBasis = bmi > 30 ? 25 * heightM * heightM : weight;
-  const proteinG = Math.round(PROTEIN_PER_KG[profile.goal] * proteinBasis);
+  const kidneyDisease = hasKidneyDisease(profile);
+  const proteinPerKg = kidneyDisease ? KIDNEY_PROTEIN_PER_KG : PROTEIN_PER_KG[profile.goal];
+  const proteinG = Math.round(proteinPerKg * proteinBasis);
+  if (kidneyDisease) {
+    why.push(
+      `Kidney disease: protein is kept to a careful ${proteinG} g instead of a goal-based target. If your clinician gave you a number, follow that one.`,
+    );
+  }
   const target = Math.round(calories / 10) * 10;
   if (profile.dietStyle === "keto") {
-    // Carbs are capped and protein follows the goal, so fat takes the rest of the calories.
+    // Carbs are capped and protein is already set, so fat takes the rest of the calories.
     const carbsG = 25;
     const fatG = Math.round((target - proteinG * 4 - carbsG * 4) / 9);
     return { calories: target, proteinG, carbsG, fatG, why };
@@ -848,10 +864,11 @@ export function mealGuidance(meals: Meal[], limits: MealLimits): MealGuidance {
 /**
  * Checks a day's meals against the calorie and macro targets and the user's budget, cooking and
  * eating time, drinking limit, eating times and recipes. Returns one line per problem, worded
- * for the model to fix. Empty means the plan fits.
+ * for the model to fix. Empty means the plan fits. With kidney disease, protein is never too low,
+ * only too high.
  */
 export function checkMealLimits(
-  profile: Pick<Profile, "dietStyle">,
+  profile: Profile,
   meals: Meal[],
   targets: Targets,
   limits: MealLimits,
@@ -866,7 +883,14 @@ export function checkMealLimits(
     problems.push(`meals add up to ${calories} kcal but the target is ${targets.calories} kcal`);
   }
   const protein = total("proteinG");
-  if (protein < targets.proteinG * 0.9) {
+  if (hasKidneyDisease(profile)) {
+    // Wide enough for a clinician's higher number, and for one small meal's rounding.
+    if (protein > Math.max(targets.proteinG * 1.5, targets.proteinG + 15)) {
+      problems.push(
+        `meals have ${protein} g protein, too much with kidney disease: keep to about ${targets.proteinG} g, or to the clinician's number when the medical notes give one`,
+      );
+    }
+  } else if (protein < targets.proteinG * 0.9) {
     problems.push(`meals have ${protein} g protein but the target is ${targets.proteinG} g`);
   }
   const carbs = total("carbsG");

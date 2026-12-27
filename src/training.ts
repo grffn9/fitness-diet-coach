@@ -53,6 +53,26 @@ const HIGH_BP =
 const HEART_TERMS =
   "cardiac|cardio(my|meg|log|vascular (disease|condition|problem|event))|(myo|peri|endo|tachy|brady)card|arrhythmi|angina|atrial|a[ -]?fib\\b|pacemaker|defibrillator|coronary|aort";
 
+/** What says a kidney word isn't the person's: "no kidney disease", "no heart or kidney disease". */
+const NO_KIDNEY =
+  "\\b(no|denies|negative for|family) (?!(kidney|renal) function|kidneys? left)([\\w, ]{0,60}\\bor )?((known|prior|past|previous|current|chronic|significant|history of|evidence of|signs? of) )*";
+
+/** Before "kidney": a pie, a stone, or a normal result that isn't "below normal". */
+const NOT_KIDNEY_BEFORE =
+  "steak and |stones? in ((my|the|a|one|both|left|right) )+|(?<!\\b(below|not|than|of) )\\b(normal|healthy) ";
+
+/** After "kidney": a food, a stone or an infection, or a normal result. */
+const NOT_KIDNEY_AFTER =
+  "[ -]?(beans?|pie|pudding|stones?|calcul|colic|infection)|( (function|panel|labs?|tests?|profile|ultrasound))?( (is|are|was|were|came back|results?|looks?)|:)* (within )?(normal|fine|healthy|good|ok(ay)?)\\b";
+
+/** Kidney disease in the person's or a clinician's words, or an eGFR under 60. */
+const KIDNEY_TERMS = [
+  `(?<!${NO_KIDNEY})\\b(ckd|esrd|eskd|(ad)?pkd|glomerul|ura?emi[ac]|nephr(?!o?lith|ologist))`,
+  `(?<!${NO_KIDNEY}|${NOT_KIDNEY_BEFORE})\\b(kidneys?|renal)\\b(?!${NOT_KIDNEY_AFTER})`,
+  "\\bnephrologist|\\b(ha?emo)?dialy[sz]",
+  "\\begfr\\b( (is|was|of|at|about|around|now))*[ :=~]*(<[ =]*60\\b|<?[ =]*[1-5]?\\d\\b(?![.,]?\\d))",
+].join("|");
+
 /**
  * Free-text words that mean a condition the coach should plan around. Each matches the start of a
  * word and leaves out only known unrelated words, because a missed condition is worse than a false
@@ -76,6 +96,7 @@ const TEXT_FLAGS: [RegExp, string][] = [
   [new RegExp(`\\b(hypertensi|${HIGH_BP})`, "i"), "hypertension"],
   [new RegExp(`\\b(heart(?!-?burn|break|broken)|${HEART_TERMS})`, "i"), "heart_condition"],
   [/\b(pre)?diabet/i, "diabetes"],
+  [new RegExp(KIDNEY_TERMS, "i"), "kidney_disease"],
   [/\b(osteopor|osteopen)/i, "osteoporosis"],
   [/\b(osteo)?arthrit/i, "arthritis"],
   [/\b(asthma)/i, "asthma"],
@@ -110,6 +131,8 @@ export const FLAG_RULES: Record<string, string> = {
     "Heart condition: moderate intensity only, RPE 6 or below, long warm-up and cool-down, stop on chest pain, dizziness or unusual breathlessness.",
   diabetes:
     "Diabetes: note glucose checks before and after training, have fast carbs on hand, avoid long fasted sessions.",
+  kidney_disease:
+    "Kidney disease: follow any effort or fluid limit in the medical notes, progress gradually, and never suggest more protein, creatine or other supplements.",
   osteoporosis:
     "Low bone density: no loaded spinal flexion or twisting (sit-ups, toe touches), favor balance and progressive weight-bearing work.",
   asthma:

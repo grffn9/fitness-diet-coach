@@ -72,6 +72,16 @@ test("words that only start like a condition set no flag", () => {
     "In a clinical trial for eczema",
     "BP is normal",
     "No high bpm intervals",
+    "Rice and kidney beans most days, steak and kidney pie on Sundays",
+    "Kidney stones in 2019, a kidney-stone diet sheet",
+    "Passed a stone in my left kidney; nephrolithiasis",
+    "Kidney infection last winter",
+    "Kidney function normal. Renal panel: within normal limits. Kidneys are fine",
+    "Normal kidney function, eGFR 95, eGFR >60",
+    "No known kidney disease, no history of CKD",
+    "No liver, lung or kidney disease; no neuropathy or nephropathy",
+    "Family history of kidney disease",
+    "Adrenal labs in May",
   ];
   for (const medicalNotes of unrelated) {
     const p = profile({ medicalNotes });
@@ -145,6 +155,52 @@ test("real mentions still set their flag, however they are written", () => {
       assert.deepEqual(medicalFlags(profile({ injuries })), [flag], injuries);
     }
   }
+});
+
+test("kidney disease sets a flag however it is written, and doesn't hold training", () => {
+  const phrases = [
+    "stage 4 chronic kidney disease, nephrologist limits protein to 48 g/day",
+    "CKD",
+    "CKD3b",
+    "ESRD",
+    "chronic renal insufficiency",
+    "kidney failure",
+    "kidneys only work at 30%",
+    "reduced kidney function",
+    "kidney function is not good",
+    "below normal kidney function",
+    "no kidney function left",
+    "liver and kidney problems",
+    "polycystic kidneys",
+    "kidney transplant in 2020",
+    "kidney stones and stage 3 kidney disease",
+    "diabetic nephropathy",
+    "lupus nephritis",
+    "glomerulonephritis",
+    "sees a nephrologist",
+    "on dialysis three times a week",
+    "haemodialysis",
+    "eGFR 28",
+    "eGFR: 45 mL/min",
+    "eGFR <60",
+    "No alcohol. CKD stage 3",
+  ];
+  for (const phrase of phrases) {
+    for (const field of ["injuries", "medications", "medicalNotes"]) {
+      const p = profile({ [field]: phrase });
+      assert.ok(medicalFlags(p).includes("kidney_disease"), `${phrase} in ${field}`);
+      assert.equal(needsClearance(p), false, phrase);
+    }
+  }
+  assert.deepEqual(medicalFlags(profile({ conditions: ["kidney_disease"] })), ["kidney_disease"]);
+});
+
+test("a long medical record is still read for kidney disease quickly", () => {
+  const filler = "no known history of or no salt or ".repeat(550);
+  const started = performance.now();
+  const flags = medicalFlags(profile({ medicalNotes: `${filler}; kidney failure` }));
+  assert.ok(flags.includes("kidney_disease"));
+  assert.ok(performance.now() - started < 1000);
 });
 
 test("a heart condition typed in any medical field holds training until a clinician clears it", () => {

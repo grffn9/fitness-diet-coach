@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { runDietAgent, runExerciseAgent, WEEKDAYS } from "./agents.ts";
+import { medicalNotesFields, runDietAgent, runExerciseAgent, WEEKDAYS } from "./agents.ts";
 import type { Asker, Progress } from "./agents.ts";
 import {
   checkMealLimits,
@@ -205,6 +205,7 @@ function settingsKey(store: Store, date: string, today: string): string {
  */
 function dietRulesKey(profile: Profile, pregnancy: boolean): string {
   const { dietStyle, constraints, allergies, conditions, medications, mealsPerDay } = profile;
+  const { medicalNotes, kidneyDisease } = medicalNotesFields(profile);
   const rules = [
     dietStyle,
     [...constraints].sort(),
@@ -213,6 +214,8 @@ function dietRulesKey(profile: Profile, pregnancy: boolean): string {
     medications,
     pregnancy,
     mealsPerDay,
+    // Only when there are any, so plans saved before the agent read the notes keep their meals.
+    ...(medicalNotes || kidneyDisease ? [medicalNotes, Boolean(kidneyDisease)] : []),
   ];
   return createHash("sha256").update(JSON.stringify(rules)).digest("hex").slice(0, 16);
 }

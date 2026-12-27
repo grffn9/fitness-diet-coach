@@ -28,6 +28,8 @@ import { AuthStore } from "../src/auth.ts";
 import {
   checkDiningRecommendations,
   computeDiningContext,
+  DINING_INSTRUCTIONS,
+  diningPrompt,
   parseDiningRequest,
   recommendDining,
   TripRequiredError,
@@ -244,6 +246,32 @@ test("computeDiningContext subtracts eaten meals and enforces drinking allowance
     remainingMacros: null,
   });
   assert.equal(zeroCtx.maxDrinksToday, 0);
+});
+
+test("the dining prompt carries the medical notes, and what kidney disease means", () => {
+  const store = new Store(":memory:");
+  const hardRules = (medicalNotes: string) => {
+    const p = profile({ medicalNotes });
+    store.saveProfile(p);
+    const req = { date: TODAY, venue: "", menuText: "Grilled salmon", menuImage: null };
+    const ctx = computeDiningContext(p, store, {
+      date: TODAY,
+      consumedSlots: [],
+      eaten: {},
+      remainingMacros: null,
+    });
+    const prompt = JSON.parse(diningPrompt(p, req, ctx, null)) as {
+      dailyTargets: { proteinG: number };
+      hardRules: Record<string, unknown>;
+    };
+    return { ...prompt.hardRules, proteinG: prompt.dailyTargets.proteinG };
+  };
+  const ckd = hardRules("CKD 4, protein max 48 g/day");
+  assert.equal(ckd.proteinG, 64);
+  assert.equal(ckd.medicalNotes, "CKD 4, protein max 48 g/day");
+  assert.ok("kidneyDisease" in ckd);
+  assert.ok(!("kidneyDisease" in hardRules("reflux: nothing spicy")));
+  assert.match(DINING_INSTRUCTIONS, /hardRules\.medicalNotes.*in any form\. Infer from it/);
 });
 
 test("menu picks are checked against food-group allergies", () => {
