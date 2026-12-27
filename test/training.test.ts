@@ -893,6 +893,123 @@ test("ticking lower back pain gives the same rule and checks as typing it", () =
   assert.deepEqual(problemsFor(ticked, { name: "Goblet squat" }), []);
 });
 
+/** Checks each name is a problem under the profile, as a main lift and in a warm-up or cool-down. */
+function assertChecked(
+  overrides: Record<string, unknown>,
+  reason: RegExp,
+  broken: string[],
+  fine: string[],
+): void {
+  for (const name of broken) {
+    for (const typed of [name, name.toUpperCase(), `3 x 5 ${name} (light)`]) {
+      const problems = problemsFor(overrides, { name: typed });
+      assert.equal(problems.length, 1, typed);
+      assert.match(problems[0] ?? "", reason);
+    }
+  }
+  for (const name of fine) assert.deepEqual(problemsFor(overrides, { name }), [], name);
+  const p = profile(overrides);
+  const plan = { ...WORKOUT, exercises: [], warmup: broken.slice(0, 1), cooldown: fine };
+  const ctx = { trainingDay: true, flags: medicalFlags(p), recent: [] };
+  assert.equal(checkWorkoutSafety(p, plan, ctx).length, 1);
+}
+
+/** Each name with a space, a hyphen and (for "situps") nothing between its words. */
+const spellings = (first: string, rest: string[]) =>
+  rest.flatMap((word) => [`${first} ${word}`, `${first}-${word}`, `${first}${word}`]);
+
+const HEAVY_AXIAL = [
+  ...["Deadlift", "Deadlifts", "Dead lift", "Dead-lifts", "Heavy deadlifts", "Deadlift (barbell)"],
+  ...["Barbell deadlift", "Barbell deadlifts", "BB deadlift", "Conventional deadlifts"],
+  ...["Back squat", "Back squats", "Back-squats", "Barbell back squat", "Barbell back squats"],
+  ...["Barbell squat", "Barbell squats", "Barbell-squat", "Paused barbell squats"],
+];
+
+const LIGHTER_LIFTS = [
+  ...["Goblet squat", "Goblet squats", "Cable rotation", "Split squat", "Barbell split squat"],
+  ...["Bodyweight squat", "Box squat", "Front squat (barbell)", "Hip thrust", "Squat"],
+  ...["Romanian deadlift", "Barbell Romanian deadlifts", "Deadlift (Romanian)", "Sumo deadlift"],
+  ...["Single-leg deadlift", "Stiff-legged deadlift", "Trap bar deadlift", "Dumbbell deadlifts"],
+  ...["Backpack deadlift", "Kettlebell deadlift", "Deadlift pattern with dowel", "Deadlift stretch"],
+  ...["Dead bug", "Dead hang", "Back extension", "Lower-back stretch", "Barbell row"],
+];
+
+test("an uncleared back injury blocks the plain and plural names of the heavy lifts", () => {
+  const back = { injuries: "herniated disc", doctorCleared: false };
+  const names = [...HEAVY_AXIAL, "Good morning", "Good mornings", "Good-mornings"];
+  assertChecked(back, /lower_back restriction/, names, LIGHTER_LIFTS);
+  assert.deepEqual(problemsFor(back, { name: "Squat (barbell)" }).length, 1);
+  for (const name of names) {
+    assert.deepEqual(problemsFor({ ...back, doctorCleared: true }, { name }), [], name);
+    assert.deepEqual(problemsFor({}, { name }), [], name);
+  }
+});
+
+test("a clearance hold blocks the plain and plural names of the heavy lifts", () => {
+  for (const condition of ["heart_condition", "pregnancy"]) {
+    const held = { conditions: [condition], doctorCleared: false };
+    assertChecked(held, /clinician-clearance hold/, HEAVY_AXIAL, LIGHTER_LIFTS);
+    for (const name of HEAVY_AXIAL) {
+      assert.deepEqual(problemsFor({ ...held, doctorCleared: true }, { name }), [], name);
+    }
+  }
+});
+
+test("pregnancy blocks kickboxing, as its rule against contact and falls says", () => {
+  const kickboxing = ["Kickboxing", "Kick-boxing", "Kick boxing", "Cardio kickboxing"];
+  for (const doctorCleared of [true, false]) {
+    const pregnant = { conditions: ["pregnancy"], doctorCleared };
+    assertChecked(pregnant, /pregnancy restriction/, kickboxing, ["Box squat", "Donkey kicks"]);
+  }
+  assert.deepEqual(problemsFor({}, { name: "Kickboxing" }), []);
+});
+
+test("a knee or ankle injury blocks jumping under its other names", () => {
+  const broken = [
+    ...["Skater hop", "Skater hops", "Skater-hops", "Single-leg hopping", "Bounding"],
+    ...["Lateral bound", "Lateral bounds", "Skipping", "Rope skipping", "A-skip", "Power skips"],
+    ...["Skip rope", "Skip-rope"],
+    ...spellings("Depth", ["drop", "drops"]),
+    ...spellings("Double", ["under", "unders"]),
+  ];
+  const fine = [
+    ...["Goblet squat", "Split squat", "Step-ups", "Skater squat", "Hip-hop dance", "Hip hop"],
+    ...["Reclined bound angle pose", "Easy bike, skip if sore", "Marching, no hopping"],
+    ...["Easy bike, skipping the last minute if tired", "Drop set leg curl", "Double leg press"],
+    ...["Underhand row", "Standing knee stretch"],
+  ];
+  assertChecked({ injuries: "torn meniscus" }, /knee restriction/, broken, fine);
+  assertChecked({ injuries: "ankle sprain" }, /ankle restriction/, broken, fine);
+  assert.equal(problemsFor({ injuries: "torn meniscus" }, { name: "Skip" }).length, 1);
+  assert.deepEqual(problemsFor({}, { name: "Skater hops" }), []);
+});
+
+test("a shoulder injury blocks a behind-neck press without the word 'the'", () => {
+  assertChecked(
+    { injuries: "rotator cuff tear" },
+    /shoulder restriction/,
+    [
+      ...["Behind neck press", "Behind neck presses", "Behind-neck press", "Press behind neck"],
+      ...["Behind the neck press", "Behind-the-neck presses"],
+    ],
+    ["Landmine press", "Neck stretch", "Hands behind neck stretch", "Rear delt fly"],
+  );
+});
+
+test("low bone density blocks sit-ups, V-ups and wood chops however they are written", () => {
+  assertChecked(
+    { conditions: ["osteoporosis"] },
+    /osteoporosis restriction/,
+    [
+      ...spellings("Sit", ["up", "ups"]),
+      ...spellings("V", ["up", "ups"]),
+      ...spellings("Wood", ["chop", "chops", "chopper", "choppers"]),
+      "Cable woodchops",
+    ],
+    ["Goblet squat", "Cable rotation", "Sit-to-stand", "Step-ups", "Push-ups", "Pallof press"],
+  );
+});
+
 test("blood pressure, heart conditions and pregnancy cap effort, cleared or not", () => {
   const caps = { hypertension: 7, heart_condition: 6, pregnancy: 6 };
   for (const [condition, cap] of Object.entries(caps)) {
