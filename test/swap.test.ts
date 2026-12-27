@@ -388,6 +388,7 @@ test("an extra pantry meal during pregnancy isn't held to keto", () => {
   const { hardRules } = JSON.parse(pantryPrompt(day)) as { hardRules: Record<string, unknown> };
   assert.equal(hardRules.dietStyle, "omnivore");
   assert.ok("ketoOff" in hardRules);
+  assert.match(String(hardRules.pregnancyFoodSafety), /deli and luncheon meats/);
 });
 
 test("a planned meal replaced by a logged one leaves its cooking time to an extra pantry meal", () => {

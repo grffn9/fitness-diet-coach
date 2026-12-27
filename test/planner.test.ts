@@ -91,6 +91,23 @@ test("a pregnant keto day is asked for the usual split and not sent back for its
   assert.match(prompt.hardRules.ketoOff, /keto is off during pregnancy/);
 });
 
+test("a plan with a food to avoid in pregnancy is sent back once, and fixed", async () => {
+  for (const food of ["80 g deli turkey", "30 g raw milk cheese", "150 g swordfish"]) {
+    const { store } = setup({ sex: "female", conditions: ["pregnancy"] });
+    const { targets } = dayTargets(store, store.profile!, MONDAY);
+    const { asker, calls } = scriptedAsker((agent, attempt) =>
+      agent === "exercise"
+        ? WORKOUT
+        : meals(targets.calories, targets.proteinG, attempt === 1 ? [food] : ["rice"]),
+    );
+    const plan = await new Planner(asker, store).plan(MONDAY);
+    const diet = calls.filter((c) => c.agent === "diet");
+    assert.equal(diet.length, 2, food);
+    assert.match(diet[1]?.messages.at(-1)?.content ?? "", new RegExp(`'${food}' \\(pregnancy`));
+    assert.deepEqual(plan.meals.warnings, []);
+  }
+});
+
 test("the exercise agent gets the body measurements with one decimal", async () => {
   // As stored for someone who typed 150 lb, a 140 lb target and 70.1 in.
   const { store, targets } = setup({ weightKg: 68.04, targetWeightKg: 63.5, heightCm: 178.05 });

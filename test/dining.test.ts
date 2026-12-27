@@ -312,6 +312,33 @@ test("the dining prompt carries the medical notes, and what kidney disease means
   assert.match(DINING_INSTRUCTIONS, /hardRules\.medicalNotes.*in any form\. Infer from it/);
 });
 
+test("dining in pregnancy sends back foods to avoid, and only then", () => {
+  const dish = (overrides: Record<string, unknown>) => ({
+    ...goodDiningResponse().meals[0],
+    name: "Turkey club",
+    description: "",
+    ingredients: ["deli turkey", "bread"],
+    modifications: [],
+    why: "Good protein.",
+    ...overrides,
+  });
+  const check = (conditions: string[], overrides: Record<string, unknown> = {}) =>
+    checkDiningRecommendations(
+      { meals: [dish(overrides)], drinks: [] },
+      profile({ sex: "female", conditions }),
+      0,
+      "",
+    ).problems;
+  assert.match(check(["pregnancy"]).join(), /deli meat.*check with your clinician/);
+  assert.deepEqual(check([]), []);
+  const heated = { modifications: ["ask for the turkey heated until steaming"] };
+  assert.deepEqual(check(["pregnancy"], heated), []);
+  const why = "Safer than the ham sandwich or the swordfish.";
+  assert.deepEqual(check(["pregnancy"], { ingredients: ["grilled chicken"], why }), []);
+  const ceviche = { name: "Ceviche", ingredients: ["sea bass", "lime"] };
+  assert.match(check(["pregnancy"], ceviche).join(), /raw fish/);
+});
+
 test("the dining prompt drops keto during pregnancy and keeps it otherwise", () => {
   const store = new Store(":memory:");
   const prompt = (conditions: string[]) => {
@@ -328,10 +355,12 @@ test("the dining prompt drops keto during pregnancy and keeps it otherwise", () 
   assert.ok(pregnant.dailyTargets.carbsG >= 175);
   assert.equal(pregnant.hardRules.dietStyle, "omnivore");
   assert.ok("ketoOff" in pregnant.hardRules);
+  assert.match(String(pregnant.hardRules.pregnancyFoodSafety), /raw or undercooked fish/);
   const other = prompt([]);
   assert.equal(other.dailyTargets.carbsG, 25);
   assert.equal(other.hardRules.dietStyle, "keto");
   assert.ok(!("ketoOff" in other.hardRules));
+  assert.ok(!("pregnancyFoodSafety" in other.hardRules));
 });
 
 test("menu picks are checked against food-group allergies", () => {
