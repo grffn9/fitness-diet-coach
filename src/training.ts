@@ -53,6 +53,66 @@ const HIGH_BP =
 const HEART_TERMS =
   "cardiac|cardio(my|meg|log|vascular (disease|condition|problem|event))|(myo|peri|endo|tachy|brady)card|arrhythmi|angina|atrial|a[ -]?fib\\b|pacemaker|defibrillator|coronary|aort";
 
+/** A month's name in full or short, but not a place such as Novi. */
+const MONTH =
+  "(?:Jan(uary)?|Feb(ruary)?|Mar(ch)?|Apr(il)?|May|June?|July?|Aug(ust)?|Sept?(ember)?|Oct(ober)?|Nov(ember)?|Dec(ember)?)\\b";
+
+/** When something happened, which makes "MI" after a place a heart attack: "in Novi, MI last year". */
+const WHEN = "(?:last|this|in \\d|(?:19|20)\\d\\d\\b|\\d+ (?:day|week|month|year))";
+
+/** What comes before "MI" when it means Michigan: "Detroit, MI", "in MI" or "in Novi, MI". */
+const MICHIGAN = [
+  "(?:Detroit|Ann Arbor|Grand Rapids|Lansing|Flint|Kalamazoo|Dearborn|Troy|Traverse City),? ",
+  "(?<!result(?:s|ed|ing)? )[Ii]n ",
+  "(?:[Mm]ov(?:ed?|ing)|[Tt]rip|[Tt]ravel(?:ed|ing)?) to ",
+  `(?:[Ii]n|[Nn]ear) (?!${MONTH})[A-Z][a-z]+(?: (?!Hospital)[A-Z][a-z]+)?,? (?!MI ${WHEN})`,
+];
+
+/** A heart attack as "MI", in capitals because "mi" is also miles, and not Michigan. */
+const HEART_ATTACK = new RegExp(
+  `\\b(?:N?STEMI|${MICHIGAN.map((place) => `(?<!\\b${place})`).join("")}MI(?! \\d{5}\\b))\\b`,
+);
+
+/** Heart wordings beside HEART_TERMS. Stents outside the heart's vessels are left out. */
+const HEART_EVENTS =
+  "chest (pain|hurts)|pain in (my |the )?chest|chest (tightness|pressure|discomfort)[^.;\\n]{0,30}\\b(exert|exercis|effort|climb|stairs|walk|run)|" +
+  "(?<!\\b(ureter(al|ic)|urinary|kidney|renal|biliary|bile duct|pancreatic|prostatic) )stent(s|ed|ing)?\\b(?! in (my |the )?(ureter|kidney|bile duct|pancreas|prostate))|" +
+  "(an|acute|post)[ -]mi\\b|chf\\b";
+
+const BABY = "(baby|babies|child|twins|triplets)\\b";
+
+/** Someone else who is expecting, as in "my wife is expecting a baby". */
+const NOT_THEM = "(?<!\\b(wife|partner|girlfriend|sister|daughter|friend)( is|'s|’s)? )";
+
+/** What "weeks along" can count besides a pregnancy, as in "8 weeks along in my program". */
+const PROGRAM =
+  "\\b(training|program|programme|plan|block|course|challenge|diet|prep|rehab|recovery|physio|therapy|treatment)\\b";
+
+/** A pregnancy that isn't called one: "expecting a baby", "I'm expecting" or "20 weeks along". */
+const EXPECTING =
+  `${NOT_THEM}expecting ((?!to )\\w+ ){0,3}${BABY}(?! (support|to (?!arrive|be born)))|expecting in ${MONTH}|i( a|['’]?)m expecting\\s*([.,;!)]|$)|` +
+  `(?<!${PROGRAM}( is|'s|:)? )\\d+ (weeks?|wks?|months?) along\\b(?! (in|into|on|with|through) [^.,;\\n]{0,25}${PROGRAM})|` +
+  "\\d+ (weeks?|wks?)( of)? gestation\\b|expectant m|trimester";
+
+/** Birth in the last months. "Two years postpartum" and "gave birth in 2010" are left out. */
+const POSTPARTUM =
+  "(?<!\\byears? )post[ -]?(partum|natal)|gave birth[^.,;\\n]{0,20}\\b(days?|weeks?|months?) ago";
+
+/** Words around "stroke" that make it a swimming, rowing, racket or engine stroke, or heat stroke. */
+const NOT_STROKE_BEFORE =
+  "heat|sun|breast|back|(?<!left[ -]|right[ -])side|butterfly|freestyle|crawl|swim|swimming|rowing|paddle|golf|tennis|power";
+const NOT_STROKE_AFTER =
+  "rate|volume|technique|length|count|play|drill|mechanics|coach|engine|gained|per|a minute|in (rowing|swimming)|of (luck|genius)";
+const STROKE =
+  `(?<!\\b(${NOT_STROKE_BEFORE})[ -])(post)?strokes?\\b(?![ -](${NOT_STROKE_AFTER})\\b)|aneur[iy]s|cerebrovascular|` +
+  "transient isch|brain bleed|(brain|cerebral|intracranial|subarachnoid) ha?emorrh";
+
+/** Fits and losses of consciousness. "Faint" alone is left out: "a faint scar". */
+const SEIZURE_OR_FAINTING =
+  "seizures?\\b|epilep|convuls|faint(ed|ing|s)\\b|(feel(s|ing)?|felt) faint\\b|faint (when|if|after|during|easily|at the sight)\\b|" +
+  "(pre-?)?syncop(e|al)\\b|vasovagal|pass(es|ed|ing)? out\\b(?! (of|flyers|leaflets))|black(s|ed|ing)? out\\b|" +
+  "(loss of|los(t|es|ing)) consciousness";
+
 /**
  * Free-text words that mean a condition the coach should plan around. Each matches the start of a
  * word and leaves out only known unrelated words, because a missed condition is worse than a false
@@ -72,14 +132,23 @@ const TEXT_FLAGS: [RegExp, string][] = [
   [/\b(wrist|elbow|tend[io]n(itis|osis|opath)|epicondyl)/i, "elbow_wrist"],
   [/\b(ankle|achilles|plantar)/i, "ankle"],
   [/\b(surgery|post-?op|operation(?!al))/i, "recent_surgery"],
+  [/\b(c[ -]?sections?\b|ca?esar[ei]an)/i, "recent_surgery"],
   [/\b(pregnan)/i, "pregnancy"],
+  [new RegExp(`\\b(${EXPECTING})`, "im"), "pregnancy"],
+  [new RegExp(`\\b(${POSTPARTUM})`, "i"), "postpartum"],
   [new RegExp(`\\b(hypertensi|${HIGH_BP})`, "i"), "hypertension"],
   [new RegExp(`\\b(heart(?!-?burn|break|broken)|${HEART_TERMS})`, "i"), "heart_condition"],
+  [HEART_ATTACK, "heart_condition"],
+  [new RegExp(`\\b(${HEART_EVENTS})`, "i"), "heart_condition"],
+  [new RegExp(`\\b(${STROKE})`, "i"), "stroke_or_aneurysm"],
+  // Capitals only: Tia is a name.
+  [/\b(TIAs?\b|CVA\b(?! tender))/, "stroke_or_aneurysm"],
+  [new RegExp(`\\b(${SEIZURE_OR_FAINTING})`, "i"), "seizure_or_fainting"],
   [/\b(pre)?diabet/i, "diabetes"],
   [/\b(osteopor|osteopen)/i, "osteoporosis"],
   [/\b(osteo)?arthrit/i, "arthritis"],
   [/\b(asthma)/i, "asthma"],
-  [/\b(concussion)/i, "concussion"],
+  [/\b(concussion|tbi\b|brain injur|head (injur|trauma))/i, "concussion"],
 ];
 
 /** Conditions ticked on the profile whose flag has another name, shared with the free-text flags. */
@@ -104,10 +173,16 @@ export const FLAG_RULES: Record<string, string> = {
     "Recent surgery: keep everything light and pain-free, avoid the operated area unless a clinician has prescribed rehab.",
   pregnancy:
     "Pregnancy: moderate intensity only (can hold a conversation, RPE 6 or below), no lying flat on the back after the first trimester, no contact or fall risk, no breath holding.",
+  postpartum:
+    "Postpartum: start light and pain-free, rebuild the core and pelvic floor first, no jumping, heavy axial loading or breath holding until a clinician clears it, stop on bleeding, pain, leaking or pelvic heaviness.",
   hypertension:
     "High blood pressure: no maximal lifts or breath holding (Valsalva), keep RPE at 7 or below, longer rests, include aerobic work.",
   heart_condition:
     "Heart condition: moderate intensity only, RPE 6 or below, long warm-up and cool-down, stop on chest pain, dizziness or unusual breathlessness.",
+  stroke_or_aneurysm:
+    "Stroke or aneurysm history: no maximal lifts or breath holding (Valsalva), long warm-up and cool-down, supported positions if balance or one side is weak, stop on sudden headache, weakness, numbness, or vision or speech changes.",
+  seizure_or_fainting:
+    "Seizures or fainting: no exercise where a sudden blackout would cause injury (climbing, swimming alone, treadmill sprints, unspotted weights over the head or face), avoid overheating and rapid position changes, stop on any warning sign.",
   diabetes:
     "Diabetes: note glucose checks before and after training, have fast carbs on hand, avoid long fasted sessions.",
   osteoporosis:
@@ -136,7 +211,15 @@ const conditionMaxRpe = (flags: string[]): number =>
   Math.min(...flags.map((flag) => FLAG_MAX_RPE[flag] ?? Infinity));
 
 /** Flags that call for a clinician's go-ahead before hard training. */
-const NEEDS_CLEARANCE = new Set(["heart_condition", "pregnancy", "recent_surgery", "concussion"]);
+const NEEDS_CLEARANCE = new Set([
+  "heart_condition",
+  "pregnancy",
+  "postpartum",
+  "recent_surgery",
+  "concussion",
+  "stroke_or_aneurysm",
+  "seizure_or_fainting",
+]);
 
 /** Flags from the profile's conditions and medical free text, deduplicated and sorted. */
 export function medicalFlags(profile: Profile): string[] {

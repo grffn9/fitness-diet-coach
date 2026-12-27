@@ -166,6 +166,152 @@ test("a heart condition typed in any medical field holds training until a clinic
   }
 });
 
+test("more wordings of a serious condition set their flag and hold training", () => {
+  const mentions: Record<string, string[]> = {
+    heart_condition: [
+      "chest pain on exertion",
+      "Chest pains when climbing stairs",
+      "pain in my chest",
+      "chest tightness when I walk uphill",
+      "stent",
+      "two stents placed in 2020",
+      "MI last year",
+      "MI 2019",
+      "had an MI",
+      "had an mi",
+      "recovering from MI",
+      "Admitted in March, MI confirmed",
+      "coronary spasm resulting in MI",
+      "treated in Novi, MI last year",
+      "Discharged from Mercy Hospital, MI",
+      "NSTEMI",
+      "CHF",
+      "chf, stage 2",
+    ],
+    pregnancy: [
+      "expecting a baby",
+      "We are expecting our second child in May",
+      "My wife and I are expecting a baby",
+      "I'm expecting",
+      "I’m expecting, due in June",
+      "Expecting twins",
+      "20 weeks along",
+      "I am 20 weeks along with a girl",
+      "Stopped marathon training, 20 weeks along",
+      "20 weeks along, on a gluten-free diet",
+      "20 weeks along and need a training plan",
+      "expecting a baby to arrive in May",
+      "expecting in March",
+      "24 weeks gestation",
+      "second trimester",
+    ],
+    recent_surgery: [
+      "c-section 3 weeks ago",
+      "C section in May",
+      "caesarean",
+      "Cesarean delivery last month",
+    ],
+    concussion: ["TBI", "tbi in 2022", "traumatic brain injury", "head injury last month"],
+    postpartum: [
+      "postpartum 3 weeks",
+      "3 weeks post-partum",
+      "postnatal, 2 months",
+      "gave birth 3 weeks ago",
+    ],
+    stroke_or_aneurysm: [
+      "stroke",
+      "Had a stroke in 2021",
+      "two strokes",
+      "mini-stroke",
+      "poststroke weakness",
+      "left side stroke",
+      "stroke permanently weakened my arm",
+      "TIA in 2023",
+      "CVA with left-sided weakness",
+      "brain aneurysm",
+      "aneurysms found on a scan",
+      "subarachnoid haemorrhage",
+    ],
+    seizure_or_fainting: [
+      "seizures",
+      "seizure last month",
+      "epilepsy",
+      "epileptic",
+      "fainting",
+      "fainted twice this year",
+      "I faint when I stand up",
+      "feeling faint after meals",
+      "vasovagal syncope",
+      "passed out in the shower",
+      "loss of consciousness",
+    ],
+  };
+  for (const [flag, phrases] of Object.entries(mentions)) {
+    assert.ok(FLAG_RULES[flag], flag);
+    for (const phrase of phrases) {
+      for (const field of ["injuries", "medications", "medicalNotes"]) {
+        const p = profile({ [field]: phrase });
+        assert.deepEqual(medicalFlags(p), [flag], `${phrase} in ${field}`);
+        assert.equal(needsClearance(p), true, phrase);
+        assert.equal(workoutGuardrails(p, medicalFlags(p), []).maxRpe, 6, phrase);
+        assert.equal(needsClearance(profile({ [field]: phrase, doctorCleared: true })), false);
+      }
+    }
+  }
+});
+
+test("words that only look like those wordings set no flag", () => {
+  const unrelated = [
+    "Lives in Detroit, MI",
+    "Clinic at 5 Elm St, Novi, MI 48375",
+    "Ann Arbor MI",
+    "My doctor is in MI",
+    "Moved to MI in 2020",
+    "Physio is in Novi, MI",
+    "Physio is in Traverse City, MI.",
+    "Ran 5 mi last week",
+    "Consistent sleep, persistent cough, non-existent appetite",
+    "ureteral stent removed",
+    "stent in my ureter",
+    "Chest press and chest flyes",
+    "Tight chest muscles",
+    "Expecting good results",
+    "Expecting a delivery on Friday",
+    "Expecting to see my child at the gym",
+    "Expecting my child to sleep through soon",
+    "My wife is expecting a baby",
+    "Set realistic expectations",
+    "20 weeks of training",
+    "Ran a 20 week training plan",
+    "8 weeks along in my program",
+    "Marathon training is 8 weeks along",
+    "20 weeks alongside a coach",
+    "2 years postpartum",
+    "Gave birth in 2010",
+    "Gave birth in 2015, sore throat 3 weeks ago",
+    "postpone sessions",
+    "Vitamin C deficiency",
+    "Heat stroke in 2018",
+    "heatstroke",
+    "Swims breast stroke and breaststroke",
+    "Rowing stroke rate of 24",
+    "Improving my stroke in rowing",
+    "24 strokes per minute",
+    "Butterfly stroke twice a week",
+    "Tia is my coach",
+    "A faint scar on my arm",
+    "Syncopated drumming",
+    "Passed out flyers at the gym",
+    "My calf seized up",
+    "Headaches from a head cold",
+  ];
+  for (const medicalNotes of unrelated) {
+    const p = profile({ medicalNotes });
+    assert.deepEqual(medicalFlags(p), [], medicalNotes);
+    assert.equal(needsClearance(p), false, medicalNotes);
+  }
+});
+
 test("the rotation advances past done sessions but repeats a skipped one", () => {
   const ppl = splitById("ppl", "");
   assert.equal(nextSessionType(ppl, []), "push");
