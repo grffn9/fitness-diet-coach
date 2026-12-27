@@ -535,7 +535,7 @@ export function pantryDay(
   );
   const foodPlace = place ? dietPlacePrompt(profile, place.id) : undefined;
   const foodSource = {
-    ...(trip ? { travel: dietTravelPrompt(trip) } : {}),
+    ...(trip ? { travel: dietTravelPrompt(trip, profile) } : {}),
     ...(foodPlace ? { foodPlace } : {}),
   };
   const otherPrep = others.reduce((sum, meal) => sum + meal.prepMinutes, 0);

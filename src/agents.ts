@@ -16,6 +16,7 @@ import {
 } from "./nutrition.ts";
 import { activeTherapies, THERAPY_NAMES } from "./profile.ts";
 import { dietPlacePrompt } from "./places.ts";
+import { PREGNANCY_FOOD_TEXT } from "./pregnancy-food.ts";
 import { dietTravelPrompt, exerciseTravelPrompt } from "./travel.ts";
 import {
   availableEquipment,
@@ -621,7 +622,7 @@ export const CONSTRAINT_TEXT: Record<string, string> = {
 
 /**
  * The medical notes as the person wrote them, what kidney disease means for protein, and that keto
- * is off during pregnancy.
+ * and some foods are off during pregnancy.
  */
 export function medicalNotesFields(profile: Profile) {
   return {
@@ -637,6 +638,9 @@ export function medicalNotesFields(profile: Profile) {
           ketoOff:
             "The user chose keto, but keto is off during pregnancy. Plan ordinary meals that reach the carb target, even where their own preferences ask for keto or low carb.",
         }
+      : {}),
+    ...(medicalFlags(profile).includes("pregnancy")
+      ? { pregnancyFoodSafety: PREGNANCY_FOOD_TEXT }
       : {}),
   };
 }
@@ -695,7 +699,7 @@ export function dietPromptFields(profile: Profile, ctx: DietContext) {
       dislikes: profile.dislikes,
       notes: profile.dietNotes,
     },
-    ...(ctx.trip ? { travel: dietTravelPrompt(ctx.trip) } : {}),
+    ...(ctx.trip ? { travel: dietTravelPrompt(ctx.trip, profile) } : {}),
     ...(foodPlace ? { foodPlace } : {}),
     goal: profile.goal,
     weightTrendKgPerWeek: ctx.weightKgPerWeek,

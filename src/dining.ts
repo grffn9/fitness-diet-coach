@@ -21,6 +21,7 @@ import {
   allergenRules,
   allergensInProse,
   brokenRules,
+  cookingRules,
   dietRules,
   drinkingAllowance,
   mentionsAlcohol,
@@ -394,7 +395,7 @@ export function diningPrompt(
         rule: ctx.drinkingNote,
         notes: profile.drinkingNotes,
       },
-      ...(trip ? { travel: dietTravelPrompt(trip) } : {}),
+      ...(trip ? { travel: dietTravelPrompt(trip, profile) } : {}),
       menu: {
         hasImage: Boolean(req.menuImage),
         ...(req.menuImage ? { imageName: req.menuImage.name } : {}),
@@ -547,7 +548,12 @@ function inspectItemRules(
   drinkingNote: string,
   groundMenuText?: string,
 ): { hardReasons: string[]; softWarnings: string[]; problems: string[] } {
-  const rules = dietRules(profile);
+  const cooking = cookingRules(profile, {
+    dish: [item.name, item.description],
+    ingredients: item.ingredients,
+    steps: item.modifications,
+  });
+  const rules = [...dietRules(profile), ...cooking];
   const hardReasons = new Set<string>();
   const softWarnings = new Set<string>();
   const problems: string[] = [];
@@ -562,7 +568,9 @@ function inspectItemRules(
   }
 
   // The reason can name an allergen that the dish's own words leave out.
-  const unseen = allergenRules(profile).filter((rule) => !hardReasons.has(rule.label));
+  const unseen = [...allergenRules(profile), ...cooking].filter(
+    (rule) => !hardReasons.has(rule.label),
+  );
   const said = [...dish, ...item.modifications];
   for (const { text, labels } of allergensInProse(unseen, item.why, said, true)) {
     for (const label of labels) {
