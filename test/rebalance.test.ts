@@ -280,6 +280,16 @@ test("a replanned meal that breaks an allergy never beats a safe one with more p
   assert.equal(proposal.issues.length, 2, "what the safe meal missed is still shown");
 });
 
+test("a replanned meal is checked against an allergy written with extra words", async () => {
+  const store = storeWith(planFor(TODAY), { allergies: "peanuts or severe kiwi" });
+  store.saveMealLog(logged({ replaces: { slot: "Lunch", title: "Lunch bowl" } }));
+  const unsafe = dinnerFor(store, AFTER_LUNCH, { ingredients: ["1 kiwi", "chicken"] });
+  const { asker, calls } = estimateAsker(() => ({ meals: [unsafe] }));
+  const proposal = await proposeRebalance(new Planner(asker, store), store, AFTER_LUNCH);
+  assert.equal(calls.length, 2, "it is sent back once");
+  assert.deepEqual(proposal.warnings, ["Dinner: '1 kiwi' (allergy: severe kiwi)"]);
+});
+
 test("accepting swaps in the rebalanced meals and keeps the targets, the logged and the eaten meals", async () => {
   const plan = planFor(TODAY);
   const store = storeWith(plan);

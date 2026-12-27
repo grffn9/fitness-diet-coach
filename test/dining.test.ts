@@ -260,6 +260,9 @@ test("menu picks are checked against food-group allergies", () => {
   assert.deepEqual(flagged.meals[1]?.warnings, []);
   assert.deepEqual(flagged.drinks[0]?.warnings, ["allergy: dairy"]);
   assert.deepEqual(check("tree nuts").warnings, []);
+  const worded = check("kiwi allergy or allergic to salmon");
+  assert.deepEqual(worded.meals[0]?.warnings, ["allergy: allergic to salmon"]);
+  assert.deepEqual(worded.meals[1]?.warnings, []);
 });
 
 /** The warnings on a plain chicken dish with this description and these changes. */

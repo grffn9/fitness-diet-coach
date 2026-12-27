@@ -168,6 +168,14 @@ test("a pantry meal is checked against food-group allergies", () => {
   assert.ok(checked.problems.some((p) => /feta/.test(p) && /allergy: dairy/.test(p)));
 });
 
+test("a pantry meal is checked against an allergy written with extra words", () => {
+  const store = storeWith(planFor(TODAY), { allergies: "allergic to peanuts or feta" });
+  const planner = new Planner(estimateAsker(() => ({})).asker, store, () => NOW);
+  const req = parsePantryRequest({ date: TODAY, replaces: LUNCH, ingredients: HAVE });
+  const checked = checkPantryMeal(pantryAnswer(), pantryDay(planner, store, req, NOW));
+  assert.ok(checked.problems.some((p) => /breaks the user's rules/.test(p) && /feta/.test(p)));
+});
+
 /** A meal with no dairy or nuts in it, so only what it also needs can break a rule. */
 const PLAIN = {
   title: "Chicken and spinach rice",
