@@ -26,6 +26,7 @@ import {
   mealGuidance,
   mealLimits,
   minutesOfDay,
+  plannedDietStyle,
 } from "./nutrition.ts";
 import { dietPlacePrompt } from "./places.ts";
 import { dayProfile, type Planner } from "./planner.ts";
@@ -516,7 +517,7 @@ export function pantryDay(
     : null;
   const slot = req.slot === null ? null : findSlot(plan, req.slot);
   const intake = dayIntake(req.date, plan, store.mealLogs(req.date));
-  const keto = profile.dietStyle === "keto";
+  const keto = plannedDietStyle(profile) === "keto";
   // A slot whose time has passed is one the person skipped, so nothing is set aside for it.
   const nowMinutes = req.date === isoDate(now) ? now.getHours() * 60 + now.getMinutes() : 0;
   const toChoose = (plan.meals.open ?? []).filter(
@@ -600,7 +601,7 @@ export function pantryPrompt(day: PantryDay, turnedDown = ""): string {
           })),
       },
       hardRules: {
-        dietStyle: profile.dietStyle,
+        dietStyle: plannedDietStyle(profile),
         constraints: profile.constraints.map((c) => CONSTRAINT_TEXT[c] ?? c),
         allergies: profile.allergies,
         medicalConditions: profile.conditions,

@@ -12,6 +12,7 @@ import {
   mealGuidance,
   mealLimits,
   minutesOfDay,
+  plannedDietStyle,
 } from "./nutrition.ts";
 import { activeTherapies, THERAPY_NAMES } from "./profile.ts";
 import { dietPlacePrompt } from "./places.ts";
@@ -618,7 +619,10 @@ export const CONSTRAINT_TEXT: Record<string, string> = {
   kosher: "kosher (no pork or shellfish, never meat with dairy)",
 };
 
-/** The medical notes as the person wrote them, and what kidney disease means for protein. */
+/**
+ * The medical notes as the person wrote them, what kidney disease means for protein, and that keto
+ * is off during pregnancy.
+ */
 export function medicalNotesFields(profile: Profile) {
   return {
     medicalNotes: profile.medicalNotes,
@@ -626,6 +630,12 @@ export function medicalNotesFields(profile: Profile) {
       ? {
           kidneyDisease:
             "The user has kidney disease. The protein number here is a careful ceiling, not a goal: never add protein to reach it. When their clinician set a number, follow that instead.",
+        }
+      : {}),
+    ...(profile.dietStyle !== plannedDietStyle(profile)
+      ? {
+          ketoOff:
+            "The user chose keto, but keto is off during pregnancy. Plan ordinary meals that reach the carb target, even where their own preferences ask for keto or low carb.",
         }
       : {}),
   };
@@ -652,7 +662,7 @@ export function dietPromptFields(profile: Profile, ctx: DietContext) {
       fatG: ctx.targets.fatG,
     },
     hardRules: {
-      dietStyle: profile.dietStyle,
+      dietStyle: plannedDietStyle(profile),
       constraints: profile.constraints.map((c) => CONSTRAINT_TEXT[c] ?? c),
       allergies: profile.allergies,
       medicalConditions: profile.conditions,

@@ -20,6 +20,7 @@ import {
   mealGuidance,
   mealLimits,
   minutesOfDay,
+  plannedDietStyle,
   weightTrend,
 } from "./nutrition.ts";
 import { isSnack } from "./meal-slots.ts";
@@ -139,7 +140,7 @@ export function rebalanceDay(store: Store, now: Date): RebalanceDay {
     left[key] = Math.round(targets[key] - used[key]);
   }
   const toCome = open.map((i) => plan.meals.meals[i]!);
-  const { aim, floored } = aimFor(left, targets, toCome, profile.dietStyle === "keto");
+  const { aim, floored } = aimFor(left, targets, toCome, plannedDietStyle(profile) === "keto");
   const names = toCome.map((meal) => meal.slot.toLowerCase()).join(" and ");
   const note = floored
     ? `${

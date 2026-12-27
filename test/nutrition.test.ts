@@ -11,6 +11,7 @@ import {
   mealGuidance,
   mealLimits,
   mentionsAlcohol,
+  plannedDietStyle,
   weightTrend,
 } from "../src/nutrition.ts";
 import type { CheckIn, Meal, MealLimits, Profile, Targets } from "../src/types.ts";
@@ -151,6 +152,110 @@ test("keto macros add up to the calories across goals and body sizes", () => {
       }
     }
   }
+});
+
+test("keto during pregnancy gets the usual split, at least 175 g of carbs and a reason", () => {
+  const goals = ["lose_fat", "build_muscle", "recomposition", "endurance", "general_health"];
+  // From a very low calorie target to a high one.
+  const bodies = [
+    { age: 45, heightCm: 145, weightKg: 45, activityLevel: "sedentary" },
+    { age: 40, heightCm: 150, weightKg: 58, activityLevel: "sedentary" },
+    { age: 32, heightCm: 165, weightKg: 70, activityLevel: "light" },
+    { age: 30, heightCm: 160, weightKg: 120, activityLevel: "sedentary" },
+    { age: 25, heightCm: 180, weightKg: 80, activityLevel: "active" },
+  ];
+  for (const goal of goals) {
+    for (const body of bodies) {
+      for (const conditions of [["pregnancy"], ["pregnancy", "kidney_disease"]]) {
+        for (const trainingDay of [true, false]) {
+          const label = `${goal}, ${body.weightKg} kg, ${conditions}, training ${trainingDay}`;
+          const p = profile({ ...body, sex: "female", goal, conditions, dietStyle: "keto" });
+          const usual = { ...p, dietStyle: "omnivore" as const };
+          const options = { trainingDay, pregnancy: true };
+          const t = dailyTargets(p, [], options);
+          const split = dailyTargets(usual, [], options);
+          assert.equal(t.calories, split.calories, label);
+          assert.ok(t.carbsG >= 175, `${label}: ${t.carbsG} g carbs`);
+          const total = 4 * t.proteinG + 4 * t.carbsG + 9 * t.fatG;
+          assert.ok(Math.abs(total - t.calories) <= 10, `${label}: ${total} vs ${t.calories}`);
+          assert.ok(t.fatG * 9 >= t.calories * 0.19, `${label}: ${t.fatG} g fat`);
+          if (split.carbsG >= 175) {
+            const macros = [t.proteinG, t.carbsG, t.fatG];
+            assert.deepEqual(macros, [split.proteinG, split.carbsG, split.fatG], label);
+          }
+          assert.ok(t.proteinG <= split.proteinG, label);
+          if (conditions.includes("kidney_disease"))
+            assert.equal(t.proteinG, split.proteinG, label);
+          assert.match(t.caution ?? "", /Keto is off during pregnancy: .*clinician/, label);
+          assert.ok(t.why.includes(t.caution ?? ""), label);
+          assert.doesNotMatch(t.why.join(" "), /keto carbs stay/, label);
+          assert.equal(split.caution, undefined, label);
+        }
+      }
+    }
+  }
+});
+
+test("a low calorie target in pregnancy trims protein no lower than the general amount", () => {
+  const p = profile({
+    sex: "female",
+    age: 45,
+    heightCm: 145,
+    weightKg: 45,
+    activityLevel: "sedentary",
+    goal: "lose_fat",
+    dietStyle: "keto",
+    conditions: ["pregnancy"],
+  });
+  // 1200 kcal: 700 from carbs, 240 (a fifth) kept for fat, which leaves 65 g of protein, not 90.
+  const t = dailyTargets(p, [], { trainingDay: false, pregnancy: true });
+  assert.deepEqual([t.calories, t.proteinG, t.carbsG, t.fatG], [1200, 65, 175, 27]);
+  assert.match(t.caution ?? "", /Protein is 65 g to leave room/);
+});
+
+test("keto meals in pregnancy are checked against the new carbs and may have rice", () => {
+  const ingredients = ["2 cups cooked rice"];
+  const rice = (carbsG: number) =>
+    day([{ carbsG }, { carbsG: 0 }, { carbsG: 0 }]).map((m) => ({ ...m, ingredients }));
+  const targets = { ...TARGETS, carbsG: 175 };
+  const carbs = (person: Profile, grams: number) =>
+    checkMealLimits(person, rice(grams), targets, LIMITS).filter((p) => p.includes("carbs"));
+  for (const pregnancy of [{ conditions: ["pregnancy"] }, { medicalNotes: "20 weeks pregnant" }]) {
+    const p = profile({ sex: "female", dietStyle: "keto", ...pregnancy });
+    assert.equal(plannedDietStyle(p), "omnivore");
+    assert.deepEqual(carbs(p, 175), []);
+    assert.deepEqual(carbs(p, 25), ["meals have 25 g carbs but the target is 175 g"]);
+    assert.deepEqual(checkMeals(p, rice(175)), []);
+  }
+  const keto = profile({ dietStyle: "keto" });
+  assert.equal(plannedDietStyle(keto), "keto");
+  assert.match(checkMeals(keto, rice(25)).join(), /not keto/);
+  const vegan = profile({ sex: "female", dietStyle: "vegan", conditions: ["pregnancy"] });
+  assert.equal(plannedDietStyle(vegan), "vegan", "only keto is set aside");
+});
+
+test("keto with diabetes keeps its numbers and says to check with a clinician first", () => {
+  const plain = dailyTargets(profile({ dietStyle: "keto" }), [], { trainingDay: true });
+  assert.equal(plain.carbsG, 25);
+  assert.equal(plain.caution, undefined);
+  assert.doesNotMatch(plain.why.join(" "), /clinician|diabetes/i);
+  for (const diabetes of [
+    { conditions: ["type1_diabetes"] },
+    { conditions: ["type2_diabetes"] },
+    { medicalNotes: "diabetic, takes metformin" },
+  ]) {
+    const t = dailyTargets(profile({ dietStyle: "keto", ...diabetes }), [], { trainingDay: true });
+    const { caution, why, ...macros } = t;
+    assert.match(caution ?? "", /Keto with diabetes: check with your clinician first/);
+    assert.deepEqual(why, [...plain.why, caution]);
+    assert.deepEqual({ ...macros, why: plain.why }, plain);
+    const omnivore = dailyTargets(profile(diabetes), [], { trainingDay: true });
+    assert.equal(omnivore.caution, undefined, "only keto gets the note");
+  }
+  const both = profile({ dietStyle: "keto", conditions: ["pregnancy", "type2_diabetes"] });
+  const t = dailyTargets(both, [], { trainingDay: true, pregnancy: true });
+  assert.ok(t.carbsG >= 175);
+  assert.match(t.caution ?? "", /Keto is off during pregnancy.*clinician/);
 });
 
 test("other diet styles keep fat at 28% of calories, with carbs as the rest", () => {

@@ -22,6 +22,7 @@ import {
   dietRules,
   drinkingAllowance,
   mentionsAlcohol,
+  plannedDietStyle,
 } from "./nutrition.ts";
 import { dayIntake } from "./intake.ts";
 import { dayTargets, drinksBetween } from "./planner.ts";
@@ -372,7 +373,7 @@ export function diningPrompt(
       remainingDailyMacros: ctx.remainingMacros,
       dailyTargets: ctx.targets,
       hardRules: {
-        dietStyle: profile.dietStyle,
+        dietStyle: plannedDietStyle(profile),
         constraints: profile.constraints.map((c) => CONSTRAINT_TEXT[c] ?? c),
         allergies: profile.allergies,
         medicalConditions: profile.conditions,
