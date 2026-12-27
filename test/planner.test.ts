@@ -196,6 +196,7 @@ test("meals that break an allergy, diet or alcohol limit never beat meals that d
   const cases: [Record<string, unknown>, string[]][] = [
     [{ constraints: ["peanut_free"] }, ["rice", "peanut sauce"]],
     [{ allergies: "sesame" }, ["rice", "sesame oil"]],
+    [{ allergies: "peanuts or kiwi (anaphylaxis)" }, ["rice", "1 kiwi"]],
     [{ dietStyle: "pescatarian" }, ["rice", "beef strips"]],
     [{ drinkingLevel: "none" }, ["rice", "50 ml white wine"]],
   ];
