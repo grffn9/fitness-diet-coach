@@ -577,6 +577,9 @@ test("a pregnancy typed as weeks along drops the calorie deficit and the alcohol
   assert.ok((without.meals.guidance?.maxDrinks ?? 0) > 0);
   assert.equal(typed.meals.guidance?.maxDrinks, 0);
   assert.ok(typed.flags.includes("needs_clearance"));
+  const denied = await plan("not pregnant");
+  assert.deepEqual(denied.meals.targets, without.meals.targets);
+  assert.deepEqual(denied.flags, without.flags);
 });
 
 test("a daily plan has no alcohol under 21, and keeps the allowance at 21", async () => {
