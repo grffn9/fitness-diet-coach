@@ -531,6 +531,27 @@ test("the diet agent gets the budget, cooking and eating time, and drinking limi
   assert.equal(plan.meals.guidance?.maxDrinks, 0);
 });
 
+test("a pregnancy typed as weeks along drops the calorie deficit and the alcohol", async () => {
+  const plan = async (medicalNotes: string) => {
+    const { store, targets } = setup({
+      goal: "lose_fat",
+      drinkingLevel: "regular",
+      drinksPerWeek: 7,
+      medicalNotes,
+    });
+    const { asker } = scriptedAsker((agent) =>
+      agent === "exercise" ? WORKOUT : meals(targets.calories, targets.proteinG),
+    );
+    return new Planner(asker, store).plan(MONDAY);
+  };
+  const [without, typed] = [await plan(""), await plan("20 weeks along")];
+  assert.ok(typed.meals.targets.calories > without.meals.targets.calories);
+  assert.ok(typed.meals.targets.why.includes("No weight-loss calorie deficit during pregnancy."));
+  assert.ok((without.meals.guidance?.maxDrinks ?? 0) > 0);
+  assert.equal(typed.meals.guidance?.maxDrinks, 0);
+  assert.ok(typed.flags.includes("needs_clearance"));
+});
+
 test("the diet agent is asked again when meals break the budget, time or recipe limits", async () => {
   const { store, targets } = setup({
     foodBudgetAmount: 10,
