@@ -333,6 +333,20 @@ test("a failed edit stays open with the reason", async () => {
   assert.equal(ui.field("title").value, "Latte", "the form stays open to try again");
 });
 
+test("a caution on the day's targets shows above the meals, outside the folded reasons", () => {
+  const caution = "Keto with diabetes: check with your clinician first.";
+  const ui = harness(() => ({ body: {} }));
+  const banners = () => all(ui.card(), (n) => n.className === "banner warn").map((n) => text(n));
+  const plan = planFor(TODAY);
+  ui.setState(stateWith(plan));
+  ui.render();
+  assert.deepEqual(banners(), []);
+  plan.meals.targets = { ...plan.meals.targets, why: [caution], caution };
+  ui.setState(stateWith(plan));
+  ui.render();
+  assert.deepEqual(banners(), [caution]);
+});
+
 /** A saved Going out to eat record with one recommended dish and one beer. */
 function diningRecord() {
   const item = (fields: Record<string, unknown>) => ({

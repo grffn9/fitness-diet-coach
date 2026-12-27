@@ -258,26 +258,6 @@ test("Exercise links to the day's meals and Diet links to the day's workout", as
   assert.deepEqual(ui.visible(), ["exercise"]);
 });
 
-test("a caution on the day's targets shows on the meals card, outside the folded reasons", () => {
-  const ui = harness();
-  const caution = "Keto with diabetes: check with your clinician first.";
-  const meals = {
-    targets: { ...PLAN.meals.targets, why: [caution], caution },
-    meals: [],
-    warnings: [],
-    groceryList: [],
-  };
-  withPlan(ui, { ...PLAN, meals, models: {} });
-  ui.run("renderMeals()");
-  const banners = () =>
-    all(ui.$("#meals-card"), (n) => n.className === "banner warn").map((n) => text(n));
-  assert.deepEqual(banners(), [caution]);
-  const plain = { ...meals, targets: { ...PLAN.meals.targets, why: [] } };
-  withPlan(ui, { ...PLAN, meals: plain, models: {} });
-  ui.run("renderMeals()");
-  assert.deepEqual(banners(), []);
-});
-
 test("the links still read sensibly on a rest day and before a plan is built", () => {
   const ui = harness();
   withPlan(ui, { ...PLAN, workout: { rest: true, title: "Recovery walk" } });
