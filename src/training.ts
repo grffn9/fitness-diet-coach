@@ -891,7 +891,7 @@ export function restrictionStem(word: string): string {
   if (w.length > 5 && w.endsWith("ing")) {
     w = w.slice(0, -3);
     if (/([b-df-hj-np-tv-xz])\1$/.test(w) && !/(ll|ss|ff|zz)$/.test(w)) w = w.slice(0, -1);
-  } else if (w.length > 3 && w.endsWith("s")) {
+  } else if (w.length > 3 && /[^s]s$/.test(w)) {
     w = w.slice(0, -1);
   }
   if (w.length > 4 && w.endsWith("e")) w = w.slice(0, -1);
@@ -914,14 +914,65 @@ function keywords(text: string): string[] {
 const TIMING_RESTRICTION =
   /\b(time|period|hours?|minutes?|before|after|within|until|same day|schedule|separate)\b/i;
 
-function matchesKeywords(haystack: string, targetWords: string[]): boolean {
+// Names for a movement that is another one by a second name or a kind of it: a push press is an
+// overhead press. The wider name is added after each, so restrictions on either still find it.
+const PRESS_KIND = String.raw`(?:(?:seated|standing|single|one|arm|barbell|dumbbell|db|kettlebell|kb|machine|cable|band|smith)[\s-]+){0,3}press(?:es|ing)?\b(?![\s-]?(?:ups?|downs?|outs?)\b)`;
+const WIDER_NAMES: [RegExp, string][] = [
+  [
+    new RegExp(
+      String.raw`\b(?:(?:military|shoulder|strict|push|arnold|z)[\s-]+${PRESS_KIND}|ohps?\b)`,
+      "gi",
+    ),
+    "overhead press",
+  ],
+  [/\brdls?\b/gi, "romanian deadlift"],
+  [/\bsldls?\b/gi, "stiff leg deadlift"],
+  [/\bjog(?:s|ging)?\b/gi, "run"],
+];
+const SPRINT = /\bsprint(?:s|ing)?\b/gi;
+const SPRINT_ON_MACHINE =
+  /\b(?:\w*bikes?|cycl(?:e|es|ing)|spin|row(?:s|ing|er)?|erg|swim(?:s|ming)?|ski|elliptical|battle)\b/i;
+
+function withWiderNames(text: string): string {
+  const named = WIDER_NAMES.reduce((t, [name, wider]) => t.replace(name, `$& ${wider}`), text);
+  return SPRINT_ON_MACHINE.test(named) ? named : named.replace(SPRINT, "$& run");
+}
+
+// The same movement by two names. "No jogging" rules out a run, but "no sprints" doesn't, so only
+// names that mean the same are here.
+const SAME_MOVEMENT = [
+  ["shoulder press", "overhead press"],
+  ["military press", "overhead press"],
+  ["ohp", "overhead press"],
+  ["rdl", "romanian deadlift"],
+  ["jog", "run"],
+].map((names) => names.map((name) => name.split(" ").map(restrictionStem)));
+
+/** A restriction's keywords, and again by the movement's other name when it has one. */
+function namings(words: string[]): string[][] {
+  for (const [name = [], other = []] of SAME_MOVEMENT) {
+    const at = words.findIndex((_, i) => name.every((word, j) => words[i + j] === word));
+    if (at >= 0) return [words, words.toSpliced(at, name.length, ...other)];
+  }
+  return [words];
+}
+
+// "Runner's lunge" is a stretch, not a run.
+const PERSON = /^(?:runner|jogger|sprinter)s?$/;
+
+function matchesKeywords(name: string, words: string[]): boolean {
+  const haystack = withWiderNames(name);
+  return namings(words).some((targetWords) => sharesKeywords(haystack, targetWords));
+}
+
+function sharesKeywords(haystack: string, targetWords: string[]): boolean {
   if (!targetWords.length) return false;
   const hayWords = new Set(keywords(haystack));
   // A stem also matches the start of a longer word ("press" in "presses"), but never the middle
   // of one, so "run" doesn't match "crunch" or "row" match "throw".
   const rawWords = haystack.toLowerCase().split(/[^a-z0-9]+/);
   const hits = targetWords.filter(
-    (w) => hayWords.has(w) || rawWords.some((h) => h.startsWith(w)),
+    (w) => hayWords.has(w) || rawWords.some((h) => h.startsWith(w) && !PERSON.test(h)),
   ).length;
   return hits >= Math.min(2, targetWords.length);
 }
@@ -977,7 +1028,11 @@ function withoutLimit(text: string): string {
 // "No pain with squats", "no more than 3 sets" and "don't skip" don't forbid what they go on to
 // list, so these are only compared as one phrase.
 const NOT_A_BAN =
-  /^(?:(?:known|current|new|major|significant|real|other|recent|past)\s+)*(?:pain|issues?|problems?|trouble|difficulty|discomfort|symptoms?|swelling|injur(?:y|ies)|surger(?:y|ies)|conditions?|concerns?|history|restrictions?|limitations?|limits?|need|reason|longer|more than|skip|miss|forget|neglect|avoid|stop)\b/i;
+  /^(?:(?:known|current|new|major|significant|real|other|recent|past|be|have|cause|feel|any|an?)\s+)*(?:pain|(?<=be |feel )(?:painful|sore)|hurt|cause|issues?|problems?|trouble|difficulty|discomfort|symptoms?|swelling|injur(?:y|ies)|surger(?:y|ies)|conditions?|concerns?|history|restrictions?|limitations?|limits?|need|reason|longer|more than|exceed|skip|miss|forget|neglect|avoid|stop)\b/i;
+// Two negatives that allow what follows: "don't avoid squats", "no need to skip lunges", "should
+// not only squat". "Don't skip rope" is still a ban on skipping.
+const ALLOWS =
+  /^(?:(?:any|real|good|medical|be)\s+)*(?:need|reason|avoid|skip(?!\s+rope)|miss|neglect|exceed|stop|hesitate|worry|afraid|scared|only|just|(?:stay|keep|steer) (?:away|clear)|refrain|abstain)\b/i;
 
 // What an exercise's name can't show: the condition, depth or surface a restriction is about.
 const QUALIFIER = new RegExp(
@@ -997,10 +1052,20 @@ function qualifierStart(text: string): number {
   return at < 0 ? text.length : at;
 }
 
-const RESTRICTION_CUE =
-  /\b(no|avoid|do not|don't|dont|cannot|can not|can't|cant|never|limit|skip|exclude)\b:?\s+/gi;
+// "Should not be loaded" is about how to do a movement named before it, so it starts no list.
+const FORBIDDING =
+  "(?:should|must)(?: not|n't|nt)(?! be (?!\\w+ing\\b))|unable to|(?:not|(?:is|are|was|were|has|have)n't) (?:yet )?(?:been )?(?:able to|allowed to|permitted to|supposed to|cleared (?:to|for))";
+const RESTRICTION_CUE = new RegExp(
+  `\\b(no|avoid|do not|don't|dont|cannot|can not|can't|cant|never|limit|skip|exclude|${FORBIDDING}|(?:stay|keep|steer) (?:away from|clear of)|(?:refrain|abstain)(?:ing)? from)\\b:?\\s+`,
+  "gi",
+);
+const NEGATION = new RegExp(`^(?:no|do not|don't|dont|never|${FORBIDDING})$`, "i");
+// "If unable to squat, do step-ups" gives a choice, not a ban.
+const IF_UNABLE =
+  /\bif\s+(?:(?:(?:i|you|he|she|they|we)(?:'m|'re|'s)?|am|are|is|still|currently)\s+)*$/i;
 const LIST_SEPARATOR = /\b(?:and|or|nor|plus)\b|[&+]|(?<=[a-z]{3})\/(?=[a-z]{3})/i;
-const PERMITTED = /\b(?:instead|ok(?:ay)?|allowed|(?:is|are) (?:fine|safe|good|encouraged))\b/i;
+const PERMITTED =
+  /\b(?:instead|ok(?:ay)?|allowed|(?:is|are) (?:fine|safe|good|encouraged)|(?<!\b(?:not|yet|been|until|till|unless|once|when|if|being) )cleared (?:to|for))\b/i;
 const INSTRUCTION =
   /^\s*(?:(?:then|so|please|also)\s+)*(?:keep|focus|only|just|try|start|continue|prefer|stick|substitute|swap|replace|switch|choose)\b/i;
 
@@ -1056,15 +1121,25 @@ function restrictionCues(sentence: string): RegExpExecArray[] {
   // A later cue starts its own restriction, except one that is part of the wording before it,
   // such as "no need to avoid" or "never skip". "Can't" may only explain the next one: "I can't
   // walk far so avoid running".
-  return [...sentence.matchAll(RESTRICTION_CUE)].filter(
-    (cue, i, all) =>
-      i === 0 ||
-      /^can/i.test(all[i - 1]?.[1] ?? "") ||
-      /^(?:no|do not|don't|dont|never)$/i.test(cue[1] ?? "") ||
-      /(?:[,(/&\u2013\u2014-]|\b(?:and|or|but|then|please|such as))\s*$/i.test(
-        sentence.slice(0, cue.index),
+  const cues = [...sentence.matchAll(RESTRICTION_CUE)].filter(
+    (cue) =>
+      !(
+        /^(?:unable|not|\w+n't) /i.test(cue[1] ?? "") &&
+        IF_UNABLE.test(sentence.slice(0, cue.index))
       ),
   );
+  return cues.filter((cue, i) => {
+    const previous = cues[i - 1];
+    if (!previous || /^can|able to$/i.test(previous[1] ?? "")) return true;
+    const between = sentence.slice(previous.index + previous[0].length, cue.index);
+    return (
+      // "No reason she should not squat" allows squats.
+      (NEGATION.test(cue[1] ?? "") && !/^(?:[^\s,]+\s+)?reason\b[^,]*$/i.test(between)) ||
+      /(?:[,:(/&\u2013\u2014-]|\b(?:and|or|so|but|then|please|such as))\s*$/i.test(
+        sentence.slice(0, cue.index),
+      )
+    );
+  });
 }
 
 // The marker of a list item: "-", "*", "•", "1." or "a)".
@@ -1128,7 +1203,9 @@ function listHeading(line: string, bulleted: boolean): ListHeading | null {
       !PERMITTED.test(tail) &&
       !TIMING_RESTRICTION.test(tail)
     ) {
-      const isBare = !object && /^(?:do not|don't|dont|can.*|never)$/i.test(cue[1] ?? "");
+      const isBare =
+        !object &&
+        /^(?:do not|don't|dont|can.*|never|(?:should|must).*|.* to)$/i.test(cue[1] ?? "");
       return { qualifier: tail.slice(at), isCue: true, isBare, allowsPlain: true };
     }
   }
@@ -1261,7 +1338,7 @@ function parseRestrictions(notes: string): Restriction[] {
     // The full stops in "e.g." don't end a sentence. What follows is a list of its own, unless it
     // comes straight after "avoid" and the like.
     .replace(/\b(?:e\.[ \t]?g|i\.[ \t]?e)\b\.?,?/gi, (_, at: number, all: string) =>
-      /\b(?:no|avoid|not|don't|dont|cannot|can't|cant|never|limit|skip|exclude):?[ \t]{1,9}\(?$/i.test(
+      /\b(?:no|avoid|not|don't|dont|cannot|can't|cant|never|limit|skip|exclude|(?:should|must)n'?t|(?:able|allowed|permitted|supposed|cleared) to|cleared for|(?:away|refrain|abstain) from|clear of):?[ \t]{1,9}\(?$/i.test(
         all.slice(Math.max(0, at - 24), at),
       )
         ? "such as"
@@ -1357,6 +1434,7 @@ function restrictedMovements(text: string): RestrictedMovement[] {
     // "Do not run, do squats or jump" goes on forbidding; "no running, do yoga" doesn't.
     (!isList && /^\s*(?:do|use|perform)\b/i.test(item));
 
+  if (ALLOWS.test(clause)) return [];
   const isBan = !NOT_A_BAN.test(clause);
   const items: { text: string; isExample?: boolean }[] = [];
   if (!isBan) {
@@ -1423,6 +1501,130 @@ function restrictedMovements(text: string): RestrictedMovement[] {
     ({ isExample, words, qualified }) =>
       !isExample || !(qualified ?? words).every((w) => VARIETY.has(w)),
   );
+}
+
+// Words too common in how-to notes to say which movement is meant: "lift slowly", "add load".
+const VAGUE = stems("lift load weight weights work move force effort strain impact activity");
+// Words between "do" or "no" and the movement it is about: "do 10 slow squats", "no more squats".
+const LINKING = new Set([
+  ...FILLER,
+  ...VARIETY,
+  ...stems(
+    "a an of to in on more some few extra easy quick hard full half partial bodyweight air pause paused tempo walking strict push arnold z ohp rdl sldl stiff shoulder jog sprint usual normal regular just only today now here round rounds s x kg lb lbs m km meters metres yards miles",
+  ),
+]);
+const NOTE_VERB =
+  /\b(?:alternat(?:e|ing)|supersets?|pair(?:ed)?|do|doing|perform(?:ing)?|complete|add|include|finish|follow(?:ed)?|start|begin|combine|mix|cycle|try|repeat|circuit|rounds?)\b/gi;
+// "Press your heels down", "jump to 10 kg" and "run through the checklist" are not the movement.
+const FIGURE_OF_SPEECH =
+  /\b(?:press|push|pull|lift|raise|step|drive|twist|curl|dip)\s+(?:(?:up|down|back|out|through|into|onto|against|away|from|the|your|both|each|lower|upper)\s+)*(?:heels?|feet|foot|toes?|hips?|knees?|legs?|back|spine|palms?|hands?|elbows?|arms?|shoulders?|(?:shoulder )?blades?|chest|core|belly|navel|ribs?|chin|head|glutes?|floor|wall|ground|mat)\b|\b(?:jump|step|move)\s+(?:up\s+)?to\s+\d|\brun\s+through\s+(?:the|this|each|all)\b/gi;
+// "Press" alone may be a cue ("press 3 seconds"), but "bench press" and "presses" are movements.
+const CUE_VERB = /^(?:press|push|pull|raise|step|reach|twist)$/;
+// "No rest" and "no weight" say how to do what follows. They rule nothing out.
+const HOW_TO = /^(?:rest|paus(?:e|es|ing)|breaks?|weights?|equipment|loads?|added|extra)\b/i;
+const COMPARING =
+  "instead of|rather than|in place of|in lieu of|replac(?:e|es|ing|ements? for)|substitutes? for|alternatives? to|than(?!\\s+\\d)|unlike|compared (?:to|with)|as if|like an?|without|until|not";
+// "Limit squats to 10" still has the person squat.
+const RULING_OUT = new RegExp(
+  `${RESTRICTION_CUE.source.replace("|limit|", "|")}|\\b(${COMPARING})\\b\\s+`,
+  "gi",
+);
+// "Squats are out today", "squat-free", "a squat alternative", "a squat rack".
+const RULED_OUT_AFTER =
+  /^(?:[\s-]+free\b|\s+(?:alternatives?|substitutes?|replacements?|patterns?|racks?|stance|shoes?|restrictions?|ban)\b|\s+(?:is|are|stays?|remains?)\s+(?:still\s+)?(?:out|off|not|banned|restricted|excluded|paused|on hold)\b)/i;
+
+const NOTE_SENTENCE = /[.!?](?=\s|$)|[;\n]|\b(?:but|then|however)\b|\s-+\s|[\u2013\u2014)]/;
+
+const isLinking = (text: string): boolean =>
+  text
+    .split(/[^a-z0-9]+/)
+    .every((w) => !w || /^\d/.test(w) || STOP_WORDS.has(w) || LINKING.has(restrictionStem(w)));
+
+/**
+ * Whether an exercise's notes have the person do a movement: "done", or "unclear" when they
+ * mention it in some other way. Null if they don't name it, or only to leave it out or compare.
+ */
+function movementInNotes(notes: string, words: string[]): "done" | "unclear" | null {
+  const uses = namings(words).flatMap((target) => movementUses(notes, target));
+  return uses.includes("done") ? "done" : (uses[0] ?? null);
+}
+
+function movementUses(notes: string, target: string[]): ("done" | "unclear")[] {
+  const specific = target.filter((w) => !BODY_PARTS.has(w) && !VAGUE.has(w));
+  const movement = specific.filter((w) => !MODIFIERS.has(w));
+  const core = movement.length ? movement : specific;
+  if (!core.length) return [];
+  const uses: ("done" | "unclear")[] = [];
+  const text = withWiderNames(notes.replace(/[\u2018\u2019\u02bc`]/g, "'"))
+    .toLowerCase()
+    .replace(/([a-z]{3})[- ]?ups?\b/g, "$1 ups")
+    .replace(FIGURE_OF_SPEECH, " cue ");
+  for (const sentence of text.split(NOTE_SENTENCE)) {
+    // What a "no" or an "instead of" earlier in the sentence means for the rest of its list.
+    let listed: "ban" | "comparison" | "unclear" | null = null;
+    const parts = sentence.split(/([,:(]|\b(?:and|or|nor|plus)\b|[&+/])/);
+    for (let i = 0; i < parts.length; i += 2) {
+      const part = parts[i] ?? "";
+      const separator = parts[i - 1] ?? "";
+      if (listed && /[,:(]/.test(separator)) {
+        // "No squats, lunges or jumps" is one list. "No jumping, squats" may be two things.
+        const isOneList = parts.slice(i).some((p) => /^n?or$/.test(p));
+        if (listed === "comparison" || !isOneList) listed = "unclear";
+      }
+      const cues = [...part.matchAll(RULING_OUT)].filter(
+        (cue) => !HOW_TO.test(part.slice(cue.index + cue[0].length)),
+      );
+      const verbs = [...part.matchAll(NOTE_VERB)];
+      const tokens = [...part.matchAll(/[a-z0-9]+/g)].map((token) => ({
+        text: token[0],
+        stem: restrictionStem(token[0]),
+        start: token.index,
+        end: token.index + token[0].length,
+      }));
+      const found = new Set(tokens.map((token) => token.stem));
+      const isNamed =
+        core.every((w) => found.has(w)) &&
+        target.filter((w) => found.has(w)).length >= Math.min(2, target.length);
+      for (const [at, token] of tokens.entries()) {
+        if (!isNamed || !core.includes(token.stem)) continue;
+        const lead = part.slice(0, token.start);
+        const rest = part.slice(token.end);
+        const leadCues = cues.filter((cue) => cue.index + cue[0].length <= token.start);
+        const cue = leadCues.at(-1);
+        const first = leadCues[0];
+        const verb = verbs.findLast((v) => v.index + v[0].length <= token.start);
+        if (RULED_OUT_AFTER.test(rest)) continue;
+        if (cue) {
+          const gap = lead.slice(cue.index + cue[0].length).replace(NOTE_VERB, " ");
+          const isAllowed =
+            first !== undefined &&
+            first !== cue &&
+            NOT_A_BAN.test(part.slice(first.index + first[0].length));
+          if (!isLinking(gap) || isAllowed) uses.push("unclear");
+          continue;
+        }
+        const isOrder = verb !== undefined && isLinking(lead.slice(verb.index + verb[0].length));
+        const isItem = isLinking(lead) && (/\d/.test(part) || isLinking(rest));
+        if (!isOrder && isItem && !/\d/.test(part) && listed) {
+          if (listed === "unclear") uses.push("unclear");
+          continue;
+        }
+        const isCueVerb =
+          CUE_VERB.test(token.text) &&
+          !VARIETY.has(tokens[at - 1]?.stem ?? "") &&
+          core.length === 1;
+        uses.push((isOrder || isItem) && !isCueVerb ? "done" : "unclear");
+      }
+      const last = cues.at(-1);
+      if (last) {
+        const object = part.slice(last.index + last[0].length).trim();
+        // "Avoid rounding your back, squats" doesn't make squats part of what to avoid.
+        const isManner = object.split(/\s+/).length > 4 || /\byour\b/.test(object);
+        listed = isManner ? "unclear" : last[1] ? "ban" : "comparison";
+      } else if (verbs.length) listed = null;
+    }
+  }
+  return uses;
 }
 
 const EXERCISE_EQUIPMENT_PATTERNS: [EquipmentCategory, RegExp][] = [
@@ -1622,6 +1824,35 @@ export function inspectWorkout(
       const names = [...new Set(unclear)].map((name) => `"${name}"`).join(", ");
       cautions.push(
         `Your notes restrict "${text}". The app can't tell from an exercise's name whether that applies, so check before doing ${names}.`,
+      );
+    }
+  }
+
+  // A movement may be named only in an exercise's notes: "Leg circuit", "alternate squats and jumps".
+  for (const { text, movements } of restrictions) {
+    const unclear = new Set<string>();
+    for (const { name, notes } of allExercises) {
+      const inName = movements.some(
+        ({ words, qualified }) =>
+          matchesKeywords(name, words) || (qualified && matchesKeywords(name, qualified)),
+      );
+      if (inName || !notes) continue;
+      if (movements.some(({ words }) => movementInNotes(notes, words) === "done")) {
+        breaksLimit(
+          `breaks clinician/injury restriction ("${text}"): the notes of "${name}" include it`,
+        );
+      } else if (
+        movements.some(
+          ({ words, qualified }) =>
+            movementInNotes(notes, words) ?? (qualified && movementInNotes(notes, qualified)),
+        )
+      ) {
+        unclear.add(`"${name}"`);
+      }
+    }
+    if (unclear.size) {
+      cautions.push(
+        `Your notes restrict "${text}", and the instructions for ${[...unclear].join(", ")} mention it. Check them before you start, and leave out anything your notes rule out.`,
       );
     }
   }
