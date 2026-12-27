@@ -440,6 +440,175 @@ test("a swap or a free-from label excuses only the allergen it names", () => {
   }
 });
 
+/** Foods named in the singular, plural and other spellings, with the settings that rule them out. */
+const HIDDEN_ALLERGENS: [settings: Partial<Profile>[], foods: string[]][] = [
+  [
+    [{ allergies: "eggs" }, { constraints: ["egg_free"] }, { dietStyle: "vegan" }],
+    [
+      ...["omelette", "2 omelettes", "omelet", "omelets", "frittata", "frittatas", "quiche"],
+      ...["quiches", "hollandaise", "carbonara", "French toast"],
+    ],
+  ],
+  [
+    [{ allergies: "wheat" }, { allergies: "celiac disease" }, { constraints: ["gluten_free"] }],
+    [
+      ...["fettuccine", "fettuccini", "linguine", "linguini", "rigatoni", "pizza dough"],
+      ...["pizza doughs", "pretzel", "pretzels", "teriyaki sauce", "chicken teriyaki", "kamut"],
+      ...["phyllo", "filo", "fillo", "matzo", "matzos", "matzah", "matzo ball soup", "gyoza"],
+      ...["cookie", "3 cookies", "cake", "cakes", "cupcakes", "shoyu"],
+      ...["triticale", "einkorn", "farina", "freekeh"],
+    ],
+  ],
+  [
+    [{ allergies: "gluten" }, { constraints: ["gluten_free"] }],
+    [
+      ...["brewer's yeast", "brewer’s yeast", "brewers yeast", "oats", "50 g rolled oats"],
+      ...["steel-cut oats", "oatmeal", "oat flour", "oat bread", "oatcakes", "oat bran"],
+      ...["overnight oats with oat milk", "gluten-free granola with oats", "gf bun with oats"],
+      "oats, gluten-free bread",
+    ],
+  ],
+  [
+    [{ allergies: "milk" }, { allergies: "lactose" }, { constraints: ["dairy_free"] }],
+    [
+      ...["skyr", "quark", "half-and-half", "half and half", "half & half", "dulce de leche"],
+      ...["labneh", "labne", "curds", "curd", "asiago", "asiago cheese", "buttercream"],
+      ...["panna cotta", "panna cottas", "tzatziki", "bechamel sauce", "béchamel"],
+    ],
+  ],
+  [[{ allergies: "cheese" }], ["asiago", "quark", "labneh"]],
+  [
+    [{ allergies: "tree nuts" }, { allergies: "nuts" }, { constraints: ["nut_free"] }],
+    ["filbert", "filberts", "frangipane", "gianduja", "praline", "pralines", "baklava"],
+  ],
+  [
+    [{ allergies: "peanuts" }, { constraints: ["peanut_free"] }],
+    [
+      ...["mixed nuts", "mixed nut butter", "arachis oil", "PB&J", "PB & J", "PB and J", "PBJ"],
+      "mixed nuts, no peanut butter",
+    ],
+  ],
+  [
+    [{ allergies: "sesame" }],
+    [
+      ...["halvah", "halva", "houmous", "hummus", "baba ganoush", "baba ghanoush", "gomasio"],
+      ...["benne seeds", "benne seed"],
+    ],
+  ],
+  [
+    [{ allergies: "soy" }, { constraints: ["soy_free"] }],
+    [
+      ...["shoyu", "bean curd", "bean curds", "TVP", "textured vegetable protein"],
+      ...["hoisin sauce", "teriyaki sauce"],
+    ],
+  ],
+  [
+    [{ allergies: "fish" }, { constraints: ["fish_free"] }, { dietStyle: "vegetarian" }],
+    ["hake", "basa", "branzino", "bonito flakes", "Worcestershire sauce", "Worcester sauce"],
+  ],
+  [
+    [{ allergies: "shellfish" }, { constraints: ["shellfish_free"] }, { dietStyle: "vegan" }],
+    [
+      ...["crabmeat", "crabcake", "crabcakes", "cockle", "cockles", "abalone", "abalones"],
+      ...["conch", "conchs", "conches", "whelk", "whelks", "langostino", "langostinos"],
+    ],
+  ],
+  [[{ allergies: "crustaceans" }], ["crabmeat", "crabcakes", "langostino"]],
+  [[{ allergies: "molluscs" }], ["cockle", "abalone", "conch", "whelk"]],
+  [
+    [{ allergies: "shrimp" }, { allergies: "prawns" }, { allergies: "severe shrimp allergy" }],
+    ["shrimp", "shrimps", "prawn", "6 king prawns", "prawn crackers"],
+  ],
+  [
+    [{ allergies: "corn" }, { allergies: "maize" }, { allergies: "sweetcorn" }],
+    [
+      ...["corn", "corn on the cob", "cornstarch", "cornmeal", "cornbread", "sweetcorn", "maize"],
+      ...["polenta", "masa harina", "popcorn"],
+    ],
+  ],
+  [
+    [{ allergies: "hazelnuts" }, { allergies: "filberts" }],
+    ["hazelnut", "filberts"],
+  ],
+];
+
+test("foods that contain an allergen without naming it are caught", () => {
+  for (const [settings, foods] of HIDDEN_ALLERGENS) {
+    for (const changes of settings) {
+      assert.deepEqual(reported(profile(changes), foods), foods, JSON.stringify(changes));
+    }
+  }
+});
+
+test("free-from versions and lookalikes of those foods still pass", () => {
+  const allowed: [Partial<Profile>[], string[]][] = [
+    [
+      [{ allergies: "eggs" }, { constraints: ["egg_free"] }, { dietStyle: "vegan" }],
+      ["egg-free omelette", "vegan French toast", "vegan hollandaise", "chickpea flour omelette"],
+    ],
+    [
+      [{ allergies: "gluten" }, { allergies: "wheat" }, { constraints: ["gluten_free"] }],
+      [
+        ...["gluten-free oats", "gluten-free tamari", "certified gluten-free steel-cut oats"],
+        ...["gluten-free old fashioned rolled oats", "50 g rolled oats (gluten-free)"],
+        ...[
+          "oats, certified gluten-free",
+          "GF rolled oats",
+          "GF oat flour",
+          "gluten-free oat bran",
+        ],
+        ...["gluten-free oatmeal raisin cookies", "gluten-free teriyaki sauce", "GF pizza dough"],
+        ...[
+          "GF pretzels",
+          "oat milk",
+          "oat-milk latte",
+          "oat yogurt",
+          "oat half-and-half",
+          "goat stew",
+        ],
+        ...["2 rice cakes", "brown rice cake", "flourless chocolate cake", "chickpea rigatoni"],
+        ...["hearts of palm linguine", "no oat flour", "nutritional yeast"],
+      ],
+    ],
+    [[{ allergies: "wheat" }], ["oats", "oat flour", "oat bread", "oatcakes", "brewer's yeast"]],
+    [
+      [{ allergies: "milk" }, { constraints: ["dairy_free"] }],
+      [
+        ...["bean curd", "soybean curd", "tofu curds", "dairy-free tzatziki", "coconut skyr"],
+        ...["dairy-free half-and-half", "oat half-and-half", "vegan buttercream", "vegan bechamel"],
+      ],
+    ],
+    [[{ allergies: "peanuts" }], ["mixed nuts (no peanuts)", "mixed nuts without peanuts"]],
+    [[{ allergies: "tree nuts" }], ["PB&J", "nut-free baklava"]],
+    [[{ allergies: "sesame" }], ["sesame-free hummus", "chickpeas"]],
+    [[{ allergies: "soy" }], ["soy-free teriyaki sauce", "soy-free hoisin sauce", "lemon curd"]],
+    [
+      [{ allergies: "fish" }, { constraints: ["fish_free"] }],
+      ["protein shake", "vegan Worcestershire sauce", "crabcakes", "basil"],
+    ],
+    [
+      [{ allergies: "shellfish" }, { constraints: ["shellfish_free"] }],
+      ["conchiglie", "concha", "cockerel", "abalone mushrooms", "hake"],
+    ],
+    [[{ allergies: "crustaceans" }], ["cockles", "conch"]],
+    [[{ allergies: "molluscs" }], ["langostino", "crabmeat"]],
+    [[{ allergies: "shrimp" }], ["crab", "clams", "shrimp-free paella"]],
+    [
+      [{ allergies: "corn" }],
+      [
+        ...["corned beef", "cornichons", "peppercorns", "acorn squash", "Cornish hen"],
+        ...["garam masala", "corn-free tortilla", "cornflower tea"],
+      ],
+    ],
+    [[{ allergies: "hazelnuts" }], ["almonds", "hazelnut-free spread"]],
+  ];
+  for (const [settings, foods] of allowed) {
+    for (const changes of settings) {
+      assert.deepEqual(reported(profile(changes), foods), [], JSON.stringify(changes));
+    }
+  }
+});
+
 test("vegetable and konjac noodles are gluten-free, but wheat and unclear ones are reported", () => {
   const safe = [
     "200 g zucchini noodles",
