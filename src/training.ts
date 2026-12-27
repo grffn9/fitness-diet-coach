@@ -1436,25 +1436,52 @@ const EXERCISE_EQUIPMENT_PATTERNS: [EquipmentCategory, RegExp][] = [
   ],
 ];
 
+/**
+ * Hops, bounds, drops and rope skipping: jumping under other names. "Bike, skip if sore", "no
+ * hopping", hip-hop and yoga's bound angle pose aren't.
+ */
+const HOPPING = new RegExp(
+  String.raw`(?<!\b(?:no|not|without|avoid) )\b(?:(?<!\bhip[- ])hop(?:s|ping)?` +
+    String.raw`|bounding|bounds?(?! (?:\w+ ){0,2}(?:angle|pose|lotus)\b)` +
+    String.raw`|depth[- ]?drops?|double[- ]?unders?` +
+    String.raw`|(?:skipping|skips|(?<=^\s*|\b(?:rope|power|high|[ab])[- ])skip|skip(?=[- ]rope))` +
+    String.raw`(?! (?:if|when|the|any|this|that|it)\b))\b`,
+  "i",
+);
+
+/** The barbell lifts that load the spine most, by names that can't mean a lighter one. */
+const HEAVY_AXIAL_LIFT =
+  /\b(back[- ]squats?|(barbell|bb)[- ](squats?|dead[- ]?lifts?)|conventional dead[- ]?lifts?)\b|^\s*squats? \(barbell\)/i;
+
+/** A deadlift is the barbell one unless its name says otherwise, as in "Romanian deadlift". */
+const DEADLIFT = /\bdead[- ]?lifts?\b/i;
+const OTHER_DEADLIFT =
+  /\b(romanian|rdls?|sumo|stiff|straight[- ]leg(ged)?|(single|one|1)[- ](leg(ged)?|arm)|unilateral|b[- ]stance|(split|staggered)[- ]stance|kickstand|suitcase|(trap|hex)[- ]?bar|dumbbells?|dbs?|kettlebells?|kbs?|bands?|banded|cables?|landmine|machine|sandbag|backpack|rucksack|medicine ball|jugs?|body[- ]?weight|dowel|pvc|pattern|drill|stretch(es)?)\b/i;
+
+const isHeavyAxialLift = (name: string): boolean =>
+  HEAVY_AXIAL_LIFT.test(name) || (DEADLIFT.test(name) && !OTHER_DEADLIFT.test(name));
+
 const FLAG_FORBIDDEN_EXERCISES: [string, RegExp, string][] = [
   [
     "knee",
     /\b(jumps?|jumping|plyo|plyometrics?|burpees?|box jumps?|jump squats?|jumping lunges?)\b/i,
     "knee restriction (no jumping/plyometrics)",
   ],
+  ["knee", HOPPING, "knee restriction (no jumping/plyometrics)"],
   [
     "ankle",
     /\b(jumps?|jumping|plyo|plyometrics?|burpees?|box jumps?|jump squats?)\b/i,
     "ankle restriction (no jumping/plyometrics)",
   ],
+  ["ankle", HOPPING, "ankle restriction (no jumping/plyometrics)"],
   [
     "shoulder",
-    /\b(behind[- ]the[- ]neck|dips?|upright rows?)\b/i,
+    /\b(behind[- ]the[- ]neck|dips?|upright rows?)\b|^(?!.*\bstretch).*\bbehind[- ]neck\b/i,
     "shoulder restriction (no behind-the-neck press, dips, or upright rows)",
   ],
   [
     "osteoporosis",
-    /\b(sit[- ]ups?|crunch(es)?|russian twists?|toe touch(es)?)\b/i,
+    /\b(sit[- ]?ups?|v[- ]?ups?|wood[- ]?chop(s|pers?)?|crunch(es)?|russian twists?|toe touch(es)?)\b/i,
     "osteoporosis restriction (no loaded spinal flexion/twisting)",
   ],
   [
@@ -1462,6 +1489,7 @@ const FLAG_FORBIDDEN_EXERCISES: [string, RegExp, string][] = [
     /\b(skull[- ]?crushers?|straight[- ]bar curls?|preacher curls?)\b/i,
     "elbow/wrist restriction (use neutral grips, avoid skull crushers/straight-bar curls)",
   ],
+  ["pregnancy", /\bkick[- ]?boxing\b/i, "pregnancy restriction (no contact or fall risk)"],
 ];
 
 interface SafetyContext {
@@ -1567,17 +1595,16 @@ export function inspectWorkout(
     if (
       ctx.flags.includes("lower_back") &&
       !profile.doctorCleared &&
-      /\b(barbell back squat|back squat|conventional deadlift|barbell deadlift|good morning)\b/i.test(
-        name,
-      )
+      (isHeavyAxialLift(name) || /\bgood[- ]mornings?\b/i.test(name))
     ) {
       breaksLimit(`breaks lower_back restriction (heavy axial loading): "${name}"`);
     }
     if (
       guardrails.clearanceHold &&
-      /\b(jumps?|jumping|plyo|plyometrics?|burpees?|box jumps?|sprints?|hiit|1rm|cleans?|snatch(es)?|barbell back squats?|conventional deadlifts?)\b/i.test(
-        name,
-      )
+      (isHeavyAxialLift(name) ||
+        /\b(jumps?|jumping|plyo|plyometrics?|burpees?|box jumps?|sprints?|hiit|1rm|cleans?|snatch(es)?)\b/i.test(
+          name,
+        ))
     ) {
       breaksLimit(`breaks clinician-clearance hold (high-impact/heavy lift): "${name}"`);
     }
