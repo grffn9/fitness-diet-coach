@@ -54,6 +54,7 @@ test("the stemmer keeps doubled l, s, f and z, which belong to the word", () => 
   assert.equal(restrictionStem("rolling"), "roll");
   assert.equal(restrictionStem("pulling"), "pull");
   assert.equal(restrictionStem("presses"), "press");
+  assert.equal(restrictionStem("press"), "press");
 });
 
 test("the stemmer gives a word and its -ing and plural forms the same stem", () => {
@@ -564,9 +565,206 @@ test("a long note is read quickly, whatever it repeats", () => {
     "with a bad ",
     "as my ",
     ": ",
+    "not cleared ",
+    "should not ",
+    "stay away from ",
   ]) {
     const start = performance.now();
     flagged(`No ${words.repeat(3900 / words.length)}x`, ["Easy run"]);
+    assert.ok(performance.now() - start < 2000, words);
+  }
+});
+
+test("every way of saying a movement is off limits is read as a restriction", () => {
+  for (const ban of [
+    "shouldn't",
+    "Shouldn\u2019t",
+    "should not",
+    "must not",
+    "mustn't",
+    "unable to",
+    "not able to",
+    "isn't able to",
+    "not allowed to",
+    "not supposed to",
+    "not cleared to",
+    "hasn't been cleared to",
+    "No running, must not",
+    "Unable to run and should not",
+  ]) {
+    assertFlags(`${ban} squat`, ["Goblet squat"], ["Glute bridge"]);
+    assertFlags(`${ban} do squats, or lunges`, ["Goblet squat", "Walking lunges"], ["Leg press"]);
+    assertFlags(`${ban} squat until cleared by surgeon`, ["Goblet squat"]);
+  }
+  for (const ban of ["Stay away from", "Keep away from", "Steer clear of", "Refrain from"]) {
+    assertFlags(`${ban} lunges and jumping`, ["Walking lunges", "Box jumps"], ["Goblet squat"]);
+    assertFlags(`${ban}:\n- lunges\n- jumping`, ["Walking lunges", "Box jumps"], ["Goblet squat"]);
+  }
+  assertFlags("Must not:\n- run\n- do jumps", ["Easy run", "Box jumps"], ["Goblet squat"]);
+  assertFlags("Must not deadlift", ["Conventional deadlift"]);
+  assertFlags("Avoid painful squats, lunges", ["Walking lunges"]);
+  assertFlags("Shouldn't run so avoid jumping", ["Easy run", "Box jumps"]);
+  assertFlags("Stay away from e.g. lunges", ["Walking lunges"]);
+  assertFlags("Must not squat within 2 hours of OT", [], ["Goblet squat"]);
+  assert.equal(cautioned("Unable to squat below parallel", ["Goblet squat"]).length, 1);
+});
+
+test("wordings that allow a movement still allow it", () => {
+  const names = ["Barbell back squat", "Conventional deadlift", "Walking lunges", "Leg press"];
+  for (const note of [
+    "Squats are fine",
+    "Cleared to deadlift",
+    "Don't avoid squats",
+    "Don't avoid back squats",
+    "Don't stop back squats",
+    "No need to avoid lunges",
+    "No need to stay away from back squats, lunges",
+    "Should not skip leg day",
+    "Shouldn't skip the leg press or back squats",
+    "Should not avoid back squats, lunges",
+    "No reason she should not back squat",
+    "Should not be afraid to back squat",
+    "Should not worry about back squats, lunges",
+    "Shouldn't have pain with squats, lunges",
+    "Squats should not be painful",
+    "Must not exceed RPE 7 on back squats, lunges",
+    "If unable to back squat, do lunges",
+  ]) {
+    assertFlags(note, [], names);
+    assert.deepEqual(cautioned(note, names), [], note);
+  }
+  assertFlags("No running, cleared to back squat", ["Easy run"], names);
+  assertFlags("Unable to run, back squats are fine", ["Easy run"], names);
+  assertFlags("The knee should not be bent", [], ["Bent-over row"]);
+  assertFlags("Don't skip rope", ["Skip rope"]);
+});
+
+test("a movement is found by its other names", () => {
+  assertFlags(
+    "Avoid overhead pressing",
+    [
+      "Military Press",
+      "Shoulder Press",
+      "Seated dumbbell shoulder press",
+      "Push press",
+      "Arnold press",
+      "OHP",
+    ],
+    ["Bench press", "Leg press", "Shoulder-width bench press", "Shoulder press-up", "Shoulder tap"],
+  );
+  assertFlags(
+    "No running",
+    ["Jogging", "Sprints", "Treadmill jog", "Hill sprints"],
+    ["Bike sprints", "Rowing sprints", "Runner's lunge", "Sprinter sit-up", "Brisk walk"],
+  );
+  assertFlags("No deadlifts", ["RDL", "Single-leg RDLs"], ["Hurdle step"]);
+  assertFlags("Avoid RDLs", ["Romanian deadlift", "RDL"], ["Conventional deadlift"]);
+  assertFlags("No military press", ["Overhead press", "Shoulder press"], ["Bench press"]);
+  assertFlags("No jogging", ["Easy run", "Jog"], ["Brisk walk"]);
+  assert.equal(cautioned("No running on concrete", ["Treadmill jog"]).length, 1);
+});
+
+test("a restriction on one kind of a movement leaves the others", () => {
+  assertFlags("No sprints", ["Sprints"], ["Easy run", "Jogging"]);
+  assertFlags("No push press", ["Push press"], ["Overhead press", "Push-up"]);
+});
+
+/** What a restriction makes of an exercise whose name shows nothing and whose notes say this. */
+function readNotes(injuries: string, notes: string): "problem" | "caution" | "nothing" {
+  const { value, problems, unsafe } = checkWorkout(
+    {
+      ...WORKOUT,
+      warmup: [],
+      cooldown: [],
+      cautions: [],
+      exercises: [{ name: "Leg circuit", sets: 1, reps: "10", intensity: "RPE 5", notes }],
+    },
+    { trainingDay: true, profile: profile({ injuries }) },
+  );
+  assert.equal(unsafe, problems.length > 0, notes);
+  if (problems.length) {
+    assert.match(problems.join(), /breaks clinician\/injury restriction .*notes of "Leg circuit"/);
+    return "problem";
+  }
+  return value?.cautions.length ? "caution" : "nothing";
+}
+
+test("a movement an exercise's notes have the person do is a problem", () => {
+  for (const [restriction, notes] of [
+    ["No squats", "Alternate barbell back squats and box jumps"],
+    ["Avoid jumping", "Alternate barbell back squats and box jumps"],
+    ["No squats", "Squats, bridges, planks; 3 rounds"],
+    ["No squats", "Do 10 slow squats"],
+    ["No squats", "No rest, squats and bridges back to back"],
+    ["No squats", "Avoid jumping but do squats"],
+    ["No squats", "Instead of lunges, do squats"],
+    ["No squats", "No jumping today. Superset with goblet squats."],
+    ["No running", "Finish with a 5-minute jog"],
+    ["No deadlifts", "Alternate with RDLs"],
+    ["No overhead pressing", "Superset with a light shoulder press"],
+    ["No pressing", "Alternate presses and rows"],
+  ] as const) {
+    assert.equal(readNotes(restriction, notes), "problem", notes);
+  }
+});
+
+test("notes that name a movement to leave it out or compare raise nothing", () => {
+  for (const notes of [
+    "No squatting today",
+    "No jumping, lunging or squatting",
+    "Keep the hips level (no squats)",
+    "Do not do any squats",
+    "You shouldn't squat today",
+    "Not cleared for squats yet",
+    "Instead of squats",
+    "Do these instead of your usual heavy squats",
+    "Rather than squats, do this slowly",
+    "Replaces back squats while the knee settles",
+    "Easier on the knee than squats",
+    "Like a squat, but seated",
+    "Squats are out today",
+    "Squat-free session",
+    "Set the pins in the squat rack",
+    "Skip the squats",
+  ]) {
+    assert.equal(readNotes("No squats", notes), "nothing", notes);
+  }
+  assert.equal(readNotes("Avoid jumping", "Low impact: avoid jumping"), "nothing");
+  assert.equal(readNotes("No running", "Walk instead of running"), "nothing");
+});
+
+test("words in notes that aren't the movement raise nothing", () => {
+  for (const [restriction, notes] of [
+    ["No pressing", "Press through your heels"],
+    ["No heavy lifting", "Lift 3 seconds, lower 3 seconds"],
+    ["No heavy lifting", "Add load when it feels easy"],
+    ["No hopping", "Hopefully this feels easy"],
+    ["No running", "Runner's lunge, 30 seconds a side"],
+    ["Avoid jumping", "Jump to 10 kg next week"],
+    ["No front squats", "Front plank, then goblet squats"],
+    ["Do not let the knee travel past the toes", "Keep the knee over the toes for 3 seconds"],
+  ] as const) {
+    assert.equal(readNotes(restriction, notes), "nothing", notes);
+  }
+});
+
+test("notes that mention a movement in an unclear way add one caution", () => {
+  for (const notes of [
+    "Don't rush the squats",
+    "Don't skip the squats",
+    "No more than 10 squats",
+    "Prepares you for squats later",
+    "Avoid rounding your back, squats or bridges",
+  ]) {
+    assert.equal(readNotes("No squats", notes), "caution", notes);
+  }
+  assert.equal(readNotes("No squats below parallel", "Do 10 squats"), "caution");
+});
+
+test("long exercise notes are read quickly, whatever they repeat", () => {
+  for (const words of ["no , or ", "do ", "squat ", "jog ", "press the ", "shoulder dumbbell "]) {
+    const start = performance.now();
+    readNotes("No squats or jogging", words.repeat(8000 / words.length));
     assert.ok(performance.now() - start < 2000, words);
   }
 });
