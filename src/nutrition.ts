@@ -699,7 +699,7 @@ const ORDERED_OFF = upToFood(
 );
 /** In "swap the brioche bun for lettuce", the food between "swap" and "for" is taken out. */
 const SWAPPED = new RegExp(
-  `\\b${NOT_UNDONE}(?:swap|replace)(?: out)?${GAP}(?:(?!(?:${NOT_FOOD})\\b)${WORD}${GAP}){0,4}$`,
+  `\\b${NOT_UNDONE}(?:swap(?:s|ped|ping)?|replac(?:es?|ed|ing))(?: out)?${GAP}(?:(?!(?:${NOT_FOOD})\\b)${WORD}${GAP}){0,4}$`,
   "u",
 );
 const SWAPPED_FOR = new RegExp(
@@ -790,20 +790,261 @@ export function brokenRules(rules: Rule[], food: string, isChange = false): stri
   return [...new Set(broken.map((rule) => rule.label))];
 }
 
+// Prose, such as a recipe step or the reason for a dish, also warns about foods, compares with other
+// dishes and names a safe swap by its short name. Whatever isn't clearly one of those counts.
+const ALLERGEN = `(?:(?:${ANY_OF}|other|hidden) )?(?:${[
+  CONSTRAINT_RULES.gluten_free,
+  CONSTRAINT_RULES.dairy_free,
+  CONSTRAINT_RULES.nut_free,
+  CONSTRAINT_RULES.peanut_free,
+  CONSTRAINT_RULES.egg_free,
+  CONSTRAINT_RULES.soy_free,
+  CONSTRAINT_RULES.shellfish_free,
+  CONSTRAINT_RULES.fish_free,
+]
+  .map((rule) => rule.forbid.source)
+  .join("|")}|\\bsesame\\b)`;
+const MENTIONED = `${ANY_OF}|hidden|visible|obvious|other|known|extra`;
+const DESCRIBED = `(?:(?:${MENTIONED}|${PREPARED}) )*`;
+const PLAIN_WORD = `(?!(?:${NOT_FOOD}|\\w+ing)\\b)${WORD} `;
+
+/** Text before a food that is left out, warned about or only compared with. */
+const NOT_IN_IT = [
+  upToFood(
+    `${HAS_NONE}|non|no need for|${NOT_UNDONE}avoid(?:s|ed|ing)?|steers? clear of|away from|beware of|(?:watch|look) out for|` +
+      "(?:allergic|allergy|allergies|intolerant|intolerance|sensitive|sensitivity) to",
+    MENTIONED,
+  ),
+  upToFood(
+    `${NOT_UNDONE}(?:without(?! (?:raw|whole|fresh)\\b)|skip(?:s|ped|ping)?|omit(?:s|ted|ting)?|(?:leav(?:es?|ing)|left) (?:out|off))|` +
+      `in place of|(?<!\\b(?:${PREPARED}) )rather than`,
+    `${MENTIONED}|${PREPARED}`,
+  ),
+  // "Lighter than the peanut noodles", but not "no more than a spoonful of peanut butter".
+  new RegExp(
+    `\\b(?:unlike|than (?:the|their|other)|compared (?:with|to)) (?:${PLAIN_WORD}){0,4}$`,
+    "u",
+  ),
+  // "Ask whether the sauce has peanuts", but not "ask if you can have peanut sauce".
+  new RegExp(
+    "\\b(?:ask|check|confirm|verify|find out|skip|avoid)\\b(?!.*\\b(?:add|stir|top|pour|toss|serve|drizzle|mix)\\b)" +
+      ".*\\b(?:if|whether|in case)\\b.*(?<!\\b(?:can|could|you|i|to) )" +
+      `\\b(?:contains?|has|have|uses?|includes?|is|are|(?:made|cooked|fried|shared|comes) (?:with|in|from)) (?:(?:made|cooked|fried) (?:with|in|from) )?${DESCRIBED}$`,
+    "u",
+  ),
+  new RegExp(
+    `\\b(?:check|read|scan|look at)\\b(?: ${WORD}){0,3} (?:labels?|packag\\w+|packet|ingredients?(?: list)?|menu) (?:carefully )?for ${DESCRIBED}$`,
+    "u",
+  ),
+  new RegExp(
+    `\\b(?:check for|ask(?: ${WORD}){0,2} about|(?:tell|remind|warn)(?: ${WORD}){1,3} about) ${DESCRIBED}$`,
+    "u",
+  ),
+  // "Avoid sauces made with peanuts"
+  new RegExp(
+    `\\b${NOT_UNDONE}(?:avoid|skip|steer clear of) (?:${PLAIN_WORD}){1,4}(?:that |which )?(?:containing|contains?|has|have|uses?|with|made (?:with|from)) ${DESCRIBED}$`,
+    "u",
+  ),
+  /\bsize of an? $/,
+];
+/** "Doesn't use peanuts", unless it goes on to say when to add them. */
+const NOT_USED = upToFood(
+  `(?<!\\bwhy |\\bif you )(?:${WORD}n['’]t|cannot|not|never)(?: (?!(?:only|just|forget|skip|omit|leave|avoid|without)\\b)${WORD}){0,2} ` +
+    "(?:be|use|using|add|include|contain|have|need|(?:made|cooked|served|shared) (?:with|in))",
+  `${MENTIONED}|${PREPARED}`,
+);
+const LATER = /\b(?:until|till|unless|yet|before)\b/;
+const TO_SOFTEN = /\bto (?:soften|come|cool|warm|rest|thaw|reach)\b/;
+const OPTIONAL = /\bif (?:you (?:like|want|wish|prefer|would)|you['’]d|desired|preferred)\b/;
+
+/** Text after a food that shows the food isn't in it: "peanut allergy", "peanut sauce left off". */
+const NOT_IN_IT_AFTER = [
+  new RegExp(
+    `^\\w*-?(?:(?:, (?:and |or )?| and | or |/| & )${ALLERGEN}-?)*[- ](?:free\\b|allerg(?:y|ies|ic)\\b|intoleran|sensitiv|cross[- ]contact|cross[- ]contamination|contamination|sized?\\b)|^-like\\b`,
+  ),
+  new RegExp(
+    `^\\w*(?: (?!(?:${NOT_FOOD}|is|are|was|were|can|could|may|be)\\b)[\\w-]+){0,2}(?: (?:is|are|was|were|has been|have been))? ` +
+      "(?:left (?:off|out)|removed|omitted|skipped|excluded|swapped (?:out|for)|replaced (?:with|by)|off[- ]limits)\\b(?! (?:from|in|on)\\b)",
+  ),
+  new RegExp(
+    `^\\w*(?: (?!(?:${NOT_FOOD})\\b)[\\w-]+){0,2} (?:is|are|was|were)(?:n['’]t| not) (?:used|included|added|present|listed|needed|in)\\b`,
+  ),
+];
+/** "Not safe for a peanut allergy" says the opposite of "safe for a peanut allergy". */
+const NOT_SAFE =
+  /(?:\b(?:not|never)|n['’]t) (?:[\w-]+ )?(?:suitable|safe|suited|ok|okay|fine|good|recommended|for)\b|\bun(?:safe|suitable)\b/;
+/** Tools named after a food, such as a "muffin tin". */
+const TOOL =
+  /^(?:cookie (?:sheet|cutter|tray|scoop)|(?:muffin|cupcake|cake|bread|pancake|waffle) (?:tin|tray|pan|cup|case|liner|iron|maker|machine|knife|rack)|egg (?:timer|ring|slicer|whisk)|butter (?:knife|dish)|fish (?:slice|spatula|turner)|(?:pasta|noodle) (?:pot|pan|maker))s?\b/;
+/** Cooking words that are also foods: "toast the rice", "wrap in foil", "fish out the bay leaf". */
+const VERB =
+  /^(?:toast (?:the|it|them|each|both|your|in a|until|for (?:\d|about|a)|over|under|on (?:a|both))\b|(?:wrap|dust) (?:the|it|them|each|your|in|up|with|tightly|lightly)\b|cream (?:the|it|together)\b|fish (?:out|them|it)\b)/;
+const STARTS_VERB =
+  /(?:^|[,(] ?|\b(?:and|to|or|you|lightly|gently|dry|tightly|quickly) )(?:\d+[.)] )?$/;
+const TOAST_FIRST = /^toast (?!(?:with|and|or|topped|points?|soldiers?|crumbs?|slices?|spread)\b)\w/;
+
+/** Short names a recipe uses for foods of a kind, such as "the pasta" for gluten-free penne. */
+const SHORT_NAMES: [name: RegExp, kinds: RegExp][] = [
+  [
+    /^(?:pastas?|noodles?)$/,
+    /\b(?:pastas?|noodles?|spaghetti|penne|macaroni|fettuccin[ei]|linguin[ei]|rigatoni|fusilli|lasagn[ae]|orzo|vermicelli|soba|ramen|udon)\b/,
+  ],
+  [
+    /^(?:breads?|toast|buns?)$/,
+    /\b(?:breads?|toast|buns?|rolls?|baguettes?|bagels?|pitas?|ciabatta|sourdough|brioche|naan)\b/,
+  ],
+  [/^(?:wraps?|tortillas?)$/, /\b(?:wraps?|tortillas?)\b/],
+  [/^cheeses?$/, CHEESE],
+];
+/** Named like a dairy food, but not used in place of one. */
+const NOT_A_SWAP =
+  /\b(?:\w*nut|almond|cashew|pistachio|macadamia|sunflower|seed|apple|cocoa|shea) butter\b|\bbutter (?:beans?|lettuce|squash)\b|\bcream (?:of|soda)\b/;
+
+const all = (text: string, pattern: RegExp) => [
+  ...text.matchAll(new RegExp(pattern, pattern.flags.replace("g", "") + "g")),
+];
+
+/** "Whole milk" or "milk chocolate" isn't short for the oat milk in the ingredients. */
+const ANOTHER_KIND = /\b(?:whole|cow['’]s|dairy|regular|real|skimmed|skim|salted|unsalted) $/;
+
+/** Whether `food` can be the short name of a safe food in `foods`, as "milk" is for "oat milk". */
+function isSafeSwap(rule: Rule, food: string, foods: string[]): boolean {
+  const { allow } = rule;
+  if (!allow) return false;
+  const endsIn = (name: string) =>
+    ` ${name.replace(/s$/, "")}`.endsWith(` ${food.replace(/s$/, "")}`);
+  const kinds = SHORT_NAMES.find(([name]) => name.test(food))?.[1];
+  return foods.some((text) => {
+    for (const { 0: allowed } of all(text, allow)) {
+      const swap = allowed.replace(/[\w&]+[- ]free\b|\bgf\b/g, " ");
+      if (NOT_A_SWAP.test(swap)) continue;
+      if (all(swap, rule.forbid).some(({ 0: name }) => endsIn(name))) return true;
+    }
+    if (!kinds || brokenRules([rule], text).length) return false;
+    return all(text, kinds).some(({ index }) => !LEFT_OUT.test(text.slice(0, index)));
+  });
+}
+
+/** After a bare comma, the food is in the list only if the list goes on to an "and" or "or". */
+const LIST_GOES_ON = new RegExp(
+  `^\\w*(?:, ${ALLERGEN})*,? (?:(?:and|&) ${ALLERGEN}|n?or ${WORD})`,
+  "u",
+);
+/** Not the end of the list in "the bread and peanut sauce", where the sauce may be added. */
+const LIST_ENDS =
+  /^\w*(?:$|[^\w\s-]| (?:and|or|so|but|to|that|which|for|in|on|as|while|by|at|with|is|are|you)\b)/;
+const EARLIER_IN_LIST = new RegExp(`${ALLERGEN}(?:, (?:and |n?or )?| and | n?or |/| & )$`);
+
+/** The text before the list of allergens a food is in: "free from " for "free from nuts and egg". */
+function beforeList(before: string, after: string): string {
+  if (!(/, $/.test(before) ? LIST_GOES_ON : LIST_ENDS).test(after)) return before;
+  let start = before;
+  while (EARLIER_IN_LIST.test(start)) start = start.replace(EARLIER_IN_LIST, "");
+  return start;
+}
+
+/** True when a sentence names the food from `start` to `end` without saying it's in the meal. */
+function isOnlyMentioned(sentence: string, start: number, end: number, rule: Rule): boolean {
+  const before = sentence.slice(0, start);
+  const after = sentence.slice(end);
+  const named = sentence.slice(start);
+  if (TOOL.test(named)) return true;
+  if (!NOT_SAFE.test(before) && NOT_IN_IT_AFTER.some((pattern) => pattern.test(after))) return true;
+  if (STARTS_VERB.test(before) && VERB.test(named)) return true;
+  if (/^(?:\d+[.)] )?$/.test(before) && TOAST_FIRST.test(named)) return true;
+  // "Check the soy sauce is gluten-free"
+  const label =
+    /^(?: (?!(?:and|with|but|or|for)\b)[\w-]+){0,4},? (?:is|are|that['’]s|labell?ed|marked|certified) (?:certified )?((?:\w+[- ]free|gf)\b)/.exec(
+      after,
+    )?.[1];
+  if (label && rule.allow && !label.replace(rule.allow, "").trim()) return true;
+
+  if (OPTIONAL.test(after) || TO_SOFTEN.test(after)) return false;
+  if (SWAPPED.test(before) && SWAPPED_FOR.test(after)) return true;
+  return [before, beforeList(before, after)].some(
+    (text) =>
+      NOT_IN_IT.some((pattern) => pattern.test(text)) ||
+      (NOT_USED.test(text) && !LATER.test(after)),
+  );
+}
+
+/** The rules for foods to stay free of: allergies, and constraints such as dairy-free. */
+export function allergenRules(profile: Profile): Rule[] {
+  return dietRules({
+    ...profile,
+    constraints: profile.constraints.filter((constraint) => constraint.endsWith("_free")),
+    dietStyle: "omnivore",
+    dislikes: "",
+  });
+}
+
+/**
+ * The sentences of some prose about a meal that put a food in it which breaks a rule, with the
+ * labels of those rules. `foods` is the rest of what's said about the meal, where a food the prose
+ * names in short may be a safe one: "the pasta" is fine with "gluten-free pasta". With `isOrder`,
+ * the text is about ordering a dish, where "hold the cheese" takes it off.
+ */
+export function allergensInProse(
+  rules: Rule[],
+  prose: string,
+  foods: string[],
+  isOrder = false,
+): { text: string; labels: string[] }[] {
+  const parts = prose.split(/[.!?;]+(?=\s|$)|\n|\bthen\b/i);
+  const others = [...foods, ...parts].map((text) => text.toLowerCase());
+  return parts.flatMap((part) => {
+    const text = part.replace(/^[\s,]+|[\s,]+$/g, "");
+    const sentence = text
+      .toLowerCase()
+      .replace(/[\s:*"“”_]+/g, " ")
+      .trim();
+    const broken = rules.filter((rule) => {
+      // Blanked rather than cut, so what's found keeps its place in the sentence.
+      const checked = rule.allow
+        ? sentence.replace(rule.allow, (safe) => " ".repeat(safe.length))
+        : sentence;
+      return all(checked, rule.forbid).some(({ 0: found, index }) => {
+        const end = index + found.length;
+        return !(
+          isOnlyMentioned(sentence, index, end, rule) ||
+          (isOrder && isTakenOff(sentence, index, end)) ||
+          (!ANOTHER_KIND.test(sentence.slice(0, index)) &&
+            !/^ (?:chocolate|powder)\b/.test(sentence.slice(end)) &&
+            isSafeSwap(rule, found, others))
+        );
+      });
+    });
+    const labels = [...new Set(broken.map((rule) => rule.label))];
+    return labels.length ? [{ text, labels }] : [];
+  });
+}
+
 /**
  * Checks each meal's title, ingredients and drink against the user's rules, and what a swapped-in
- * pantry meal still needs buying. Returns one line per problem, such as
+ * pantry meal still needs buying. The instructions and recipe are checked for allergens the
+ * ingredients don't show. Returns one line per problem, such as
  * "Lunch: 'whole wheat wrap' (gluten)". Empty means nothing was found.
  */
 export function checkMeals(profile: Profile, meals: Meal[]): string[] {
   const rules = dietRules(profile);
+  const allergens = allergenRules(profile);
   const problems: string[] = [];
   for (const meal of meals) {
-    // Estimates of meals already eaten come without a drink.
+    // Estimates of meals already eaten come without a drink or a recipe.
     const foods = [meal.title, ...meal.ingredients, meal.drink || ""];
-    for (const item of [...foods, ...(meal.swap?.alsoNeeds ?? [])]) {
+    foods.push(...(meal.swap?.alsoNeeds ?? []));
+    const found = new Set<string>();
+    const report = (text: string, labels: string[]) => {
+      if (labels.length) problems.push(`${meal.slot}: '${text}' (${labels.join(", ")})`);
+    };
+    for (const item of foods) {
       const labels = brokenRules(rules, item);
-      if (labels.length) problems.push(`${meal.slot}: '${item}' (${labels.join(", ")})`);
+      for (const label of labels) found.add(label);
+      report(item, labels);
+    }
+    const unseen = allergens.filter((rule) => !found.has(rule.label));
+    for (const step of [meal.instructions || "", ...(meal.recipe ?? [])]) {
+      for (const { text, labels } of allergensInProse(unseen, step, foods)) report(text, labels);
     }
   }
   return [...new Set(problems)];

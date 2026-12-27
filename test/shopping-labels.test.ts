@@ -144,6 +144,16 @@ test("a list saved before lists kept their meals is checked by its plans", async
   assert.equal(Object.keys(flagged(shown)).length, 2);
 });
 
+test("an allergen only a recipe step names is left to the plan, however old the list is", async (t) => {
+  const p = profile({ allergies: "peanut" });
+  const step = { ingredients: ["100 g rice"], recipe: ["Cook the rice.", "Add peanut sauce."] };
+  assert.equal(buildShoppingList(p, [planFor(START, () => step)], START, 1).warnings.length, 0);
+  const { store, saveProfile, list } = await dashboard(t, {}, older);
+  for (const date of [START, "2026-12-03"]) store.savePlan(planFor(date, () => step));
+  await saveProfile({ allergies: "sesame, peanut" });
+  assert.ok((await list()).warnings.every((warning) => !warning.includes("Add peanut sauce")));
+});
+
 test("an older list whose plans have changed is checked by its items' names", async (t) => {
   const { store, saveProfile, list } = await dashboard(t, { allergies: "almond" }, older);
   for (const date of [START, "2026-12-03"]) {

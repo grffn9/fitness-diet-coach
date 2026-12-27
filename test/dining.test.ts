@@ -294,7 +294,12 @@ test("menu picks are checked against food-group allergies", () => {
 });
 
 /** The warnings on a plain chicken dish with this description and these changes. */
-function pickWarnings(dish: { description?: string; modifications?: string[]; name?: string }) {
+function pickWarnings(dish: {
+  description?: string;
+  modifications?: string[];
+  name?: string;
+  why?: string;
+}) {
   const value = checkDiningRecommendations(
     {
       ...goodDiningResponse(),
@@ -307,6 +312,53 @@ function pickWarnings(dish: { description?: string; modifications?: string[]; na
   ).value!;
   return value.meals[0]!.warnings;
 }
+
+test("a reason that puts an allergen in the dish is reported", () => {
+  for (const why of [
+    "Tossed in a rich peanut sauce",
+    "High in protein, and the peanut sauce adds healthy fats.",
+    "The noodles come in peanut sauce, so ask for extra lime.",
+  ]) {
+    assert.deepEqual(pickWarnings({ why }), ["allergy: peanuts"], why);
+  }
+});
+
+test("a reason that says the allergen is left out isn't reported", () => {
+  for (const why of [
+    "No peanuts, and high in protein.",
+    "Ask for it without peanuts.",
+    "Hold the peanuts and it fits your day.",
+    "Swapping the peanut sauce for salsa keeps it safe.",
+    "Unlike the peanut noodles, this suits your allergy.",
+    "Safe for a peanut allergy; confirm the sauce has no nuts.",
+    "Dairy-free and lighter than the creamy pasta.",
+  ]) {
+    assert.deepEqual(pickWarnings({ why }), [], why);
+  }
+});
+
+test("a dish whose reason names an allergen is excluded, and allergy reminders in notes pass", async () => {
+  const store = new Store(":memory:");
+  store.saveProfile(profile({ allergies: "peanuts" }));
+  const pick = (name: string, why: string) => ({ name, ingredients: ["noodles"], why });
+  const answer = {
+    meals: [
+      pick("House noodles", "Tossed in a rich peanut sauce"),
+      pick("Garlic noodles", "Ask for it without peanuts."),
+    ],
+    drinks: [],
+    notes: "Tell the kitchen about your peanut allergy and ask if the sauces contain peanuts.",
+  };
+  const { asker } = diningAsker(() => answer);
+  const req = parseDiningRequest({ menuText: "House noodles\nGarlic noodles" }, TODAY);
+  const { recommendations } = await recommendDining(asker, store, req, { now: () => NOW });
+  assert.deepEqual(
+    recommendations.meals.map((item) => item.name),
+    ["Garlic noodles"],
+  );
+  assert.deepEqual(recommendations.warnings, ['Excluded meal "House noodles" (allergy: peanuts)']);
+  assert.equal(recommendations.notes, answer.notes);
+});
 
 test("a change that adds an allergen or breaks a diet rule is reported", () => {
   for (const [change, label] of [

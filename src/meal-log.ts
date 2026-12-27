@@ -155,8 +155,15 @@ type EstimateValue = Omit<MealEstimate, "date" | "replaces" | "source" | "model"
 
 const amount = (v: unknown) => Math.max(0, Math.round(num(v)));
 
-/** Reads and checks the model's estimate. Rule breaks become warnings: the meal is already eaten. */
-export function checkMealEstimate(raw: unknown, profile: Profile): Check<EstimateValue> {
+/**
+ * Reads and checks the model's estimate. Rule breaks become warnings: the meal is already eaten.
+ * `description` is what the person said they ate.
+ */
+export function checkMealEstimate(
+  raw: unknown,
+  profile: Profile,
+  description = "",
+): Check<EstimateValue> {
   const o = obj(raw);
   const items: MealItem[] = (Array.isArray(o.items) ? o.items : []).flatMap((entry) => {
     const x = obj(entry);
@@ -186,7 +193,7 @@ export function checkMealEstimate(raw: unknown, profile: Profile): Check<Estimat
       ? (str(o.confidence) as MealEstimate["confidence"])
       : ("low" as const),
     notes: str(o.notes),
-    warnings: ruleWarnings(profile, str(o.title), items),
+    warnings: ruleWarnings(profile, str(o.title), items, description, str(o.notes)),
   };
   const problems: string[] = [];
   if (!items.length && !calories) {
@@ -204,8 +211,22 @@ export function checkMealEstimate(raw: unknown, profile: Profile): Check<Estimat
 }
 
 /** Foods in the meal that may break the user's allergies, constraints, diet style or dislikes. */
-function ruleWarnings(profile: Profile, title: string, items: MealItem[]): string[] {
-  const meal = { slot: "This meal", title, ingredients: items.map((item) => item.name) };
+function ruleWarnings(
+  profile: Profile,
+  title: string,
+  items: MealItem[],
+  description: string,
+  notes: string,
+): string[] {
+  const meal = {
+    slot: "This meal",
+    title,
+    ingredients: items.map((item) => item.name),
+    // An allergen may be named only in the person's own words, a portion or the notes. They're
+    // checked as a planned meal's instructions and recipe are.
+    instructions: description,
+    recipe: [...items.map((item) => item.portion), notes],
+  };
   return checkMeals(profile, [meal as Meal]);
 }
 
@@ -233,7 +254,7 @@ export async function estimateMeal(
         task: "meal-estimate",
         ...(attachments.length ? { attachments } : {}),
       },
-      (raw) => checkMealEstimate(raw, profile),
+      (raw) => checkMealEstimate(raw, profile, req.description),
       progressOf("meal estimate", progress),
     );
   } catch (error) {

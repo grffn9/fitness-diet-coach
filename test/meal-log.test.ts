@@ -135,6 +135,38 @@ test("the model's estimate is read, its totals filled from the items, and rule b
   );
 });
 
+test("an allergen named only in the description, a portion or the notes is flagged", async () => {
+  const p = profile({ allergies: "peanuts" });
+  const noodles = (portion: string, notes = "") =>
+    burritoEstimate({
+      title: "Noodles",
+      items: [{ name: "noodles", portion, calories: 620 }],
+      notes,
+    });
+  const warnings = (portion: string, notes = "", description = "") =>
+    checkMealEstimate(noodles(portion, notes), p, description).value?.warnings;
+  assert.deepEqual(warnings("1 cup with peanut sauce"), [
+    "This meal: '1 cup with peanut sauce' (allergy: peanuts)",
+  ]);
+  assert.deepEqual(warnings("1 cup", "Large portion. Contains peanut sauce."), [
+    "This meal: 'Contains peanut sauce' (allergy: peanuts)",
+  ]);
+  assert.deepEqual(warnings("1 cup", "Unclear whether the sauce contains peanuts."), [
+    "This meal: 'Unclear whether the sauce contains peanuts' (allergy: peanuts)",
+  ]);
+  for (const fine of ["No peanuts", "I asked for it without peanuts", "Assumed peanut-free sauce"]) {
+    assert.deepEqual(warnings("1 cup", fine, fine), [], fine);
+  }
+
+  const store = new Store(":memory:");
+  store.saveProfile(p);
+  const { asker } = estimateAsker(() => noodles("1 cup"));
+  const req = parseMealEstimateRequest({ description: "noodles with peanut sauce" }, TODAY);
+  assert.deepEqual((await estimateMeal(asker, store, req)).warnings, [
+    "This meal: 'noodles with peanut sauce' (allergy: peanuts)",
+  ]);
+});
+
 test("estimateMeal sends the photo to the model and saves nothing", async () => {
   const store = new Store(":memory:");
   store.saveProfile(profile({ allergies: "shellfish" }));
