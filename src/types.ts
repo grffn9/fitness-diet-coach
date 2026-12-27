@@ -474,7 +474,7 @@ export interface MealPlan {
   hydration: string;
   groceryList: string[];
   rationale: string;
-  /** Ingredients that may break a constraint, from the app's own check, not the model's. */
+  /** Ingredients and groceries that may break a constraint, from the app's own check, not the model's. */
   warnings: string[];
   /** Budget, time, drinking, eating time and recipe limits. Missing on older plans. */
   guidance?: MealGuidance;

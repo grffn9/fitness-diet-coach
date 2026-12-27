@@ -16,6 +16,7 @@ import { dayIntake } from "./intake.ts";
 import { openSlots } from "./meal-slots.ts";
 import { atPlace, placeIdOn, planPlace } from "./places.ts";
 import { assessReadiness } from "./readiness.ts";
+import { planWarnings } from "./shopping.ts";
 import type { Store, StoreReads } from "./store.ts";
 import { planTravel, travelProfile } from "./travel.ts";
 import {
@@ -238,8 +239,9 @@ function keepMeals(
 ): MealPlan | null {
   if (plan.dietRules !== dietRules) return null;
   const { meals, guidance, issues = [] } = plan.meals;
-  const warnings = checkMeals(profile, meals);
-  if (warnings.some((warning) => !plan.meals.warnings.includes(warning))) return null;
+  // Not the grocery list: a food on it is no reason to plan the meals again.
+  if (checkMeals(profile, meals).some((warning) => !plan.meals.warnings.includes(warning)))
+    return null;
 
   const coachMeals = meals.flatMap((meal) => (meal.swap ? (meal.swap.original ?? []) : meal));
   const before = guidance
@@ -251,7 +253,7 @@ function keepMeals(
   return {
     ...plan.meals,
     targets,
-    warnings,
+    warnings: planWarnings(profile, plan.meals),
     issues: issues.filter((issue) => misses.includes(issue) || !before.includes(issue)),
     guidance: mealGuidance(meals, limits),
   };
@@ -284,7 +286,7 @@ export function withCurrentWarnings(
   today: string,
 ): DayPlan | null {
   if (!plan || plan.date < today) return plan;
-  const meals = { ...plan.meals, warnings: checkMeals(profile, plan.meals.meals) };
+  const meals = { ...plan.meals, warnings: planWarnings(profile, plan.meals) };
   if (meals.guidance && profile.age < DRINKING_AGE) {
     const { maxDrinks, note } = drinkingAllowance(profile);
     meals.guidance = { ...meals.guidance, maxDrinks, drinkingNote: note };
