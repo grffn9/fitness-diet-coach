@@ -312,6 +312,28 @@ test("the dining prompt carries the medical notes, and what kidney disease means
   assert.match(DINING_INSTRUCTIONS, /hardRules\.medicalNotes.*in any form\. Infer from it/);
 });
 
+test("the dining prompt drops keto during pregnancy and keeps it otherwise", () => {
+  const store = new Store(":memory:");
+  const prompt = (conditions: string[]) => {
+    const p = profile({ sex: "female", dietStyle: "keto", conditions });
+    store.saveProfile(p);
+    const req = { date: TODAY, venue: "", menuText: "Grilled salmon", menuImage: null };
+    const day = { date: TODAY, consumedSlots: [], eaten: {}, remainingMacros: null };
+    return JSON.parse(diningPrompt(p, req, computeDiningContext(p, store, day), null)) as {
+      dailyTargets: { carbsG: number };
+      hardRules: Record<string, unknown>;
+    };
+  };
+  const pregnant = prompt(["pregnancy"]);
+  assert.ok(pregnant.dailyTargets.carbsG >= 175);
+  assert.equal(pregnant.hardRules.dietStyle, "omnivore");
+  assert.ok("ketoOff" in pregnant.hardRules);
+  const other = prompt([]);
+  assert.equal(other.dailyTargets.carbsG, 25);
+  assert.equal(other.hardRules.dietStyle, "keto");
+  assert.ok(!("ketoOff" in other.hardRules));
+});
+
 test("menu picks are checked against food-group allergies", () => {
   const drink = { name: "House shake", ingredients: ["whole milk"], alcoholDrinks: 0 };
   const check = (allergies: string) =>
