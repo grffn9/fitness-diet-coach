@@ -250,7 +250,7 @@ test("computeDiningContext subtracts eaten meals and enforces drinking allowance
 
 test("the dining prompt carries the medical notes, and what kidney disease means", () => {
   const store = new Store(":memory:");
-  const hardRules = (medicalNotes: string) => {
+  const hardRules = (medicalNotes: string): Record<string, unknown> => {
     const p = profile({ medicalNotes });
     store.saveProfile(p);
     const req = { date: TODAY, venue: "", menuText: "Grilled salmon", menuImage: null };
