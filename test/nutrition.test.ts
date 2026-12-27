@@ -394,7 +394,9 @@ test("an allergy written with extra words still finds the food", () => {
     "peanut allergy with kiwi intolerance",
   ];
   for (const allergies of wordings) {
-    const problems = checkMeals(profile({ allergies }), [meal("Lunch", "Bowl", ["1 kiwi", "rice"])]);
+    const problems = checkMeals(profile({ allergies }), [
+      meal("Lunch", "Bowl", ["1 kiwi", "rice"]),
+    ]);
     assert.equal(problems.length, 1, `${allergies}: ${problems.join()}`);
     assert.match(problems[0]!, /^Lunch: '1 kiwi' \(allergy: .*\)$/, allergies);
   }
