@@ -893,7 +893,7 @@ test("ticking lower back pain gives the same rule and checks as typing it", () =
   assert.deepEqual(problemsFor(ticked, { name: "Goblet squat" }), []);
 });
 
-/** Checks each name is a problem under the profile, as a main lift and in a warm-up or cool-down. */
+/** Checks each name is a problem under the profile, as a main lift and in a warm-up. */
 function assertChecked(
   overrides: Record<string, unknown>,
   reason: RegExp,
@@ -930,8 +930,8 @@ const LIGHTER_LIFTS = [
   ...["Bodyweight squat", "Box squat", "Front squat (barbell)", "Hip thrust", "Squat"],
   ...["Romanian deadlift", "Barbell Romanian deadlifts", "Deadlift (Romanian)", "Sumo deadlift"],
   ...["Single-leg deadlift", "Stiff-legged deadlift", "Trap bar deadlift", "Dumbbell deadlifts"],
-  ...["Backpack deadlift", "Kettlebell deadlift", "Deadlift pattern with dowel", "Deadlift stretch"],
-  ...["Dead bug", "Dead hang", "Back extension", "Lower-back stretch", "Barbell row"],
+  ...["Backpack deadlift", "Kettlebell deadlift", "Deadlift pattern with dowel"],
+  ...["Deadlift stretch", "Dead bug", "Dead hang", "Back extension", "Lower-back stretch", "Barbell row"],
 ];
 
 test("an uncleared back injury blocks the plain and plural names of the heavy lifts", () => {
