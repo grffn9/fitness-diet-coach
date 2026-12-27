@@ -109,10 +109,49 @@ export function weightTrend(profile: Profile, checkIns: CheckIn[]): WeightTrend 
 }
 
 /**
+ * Wordings for an eating disorder, in anything the user wrote about their health, goal or diet. As
+ * with the medical flags, a missed mention is worse than a false one.
+ */
+const EATING_DISORDER =
+  /\b(eating[- ]disorder|disordered[- ]eating|(preg|an{1,2})orexi[ac]|(dia)?bul+[ie]mi|bing(e|e?ing)[- /]?(eat|(and |& ?)?purg)|orthorexi|arfid\b|ednos\b|osfed\b)/i;
+
+function mentionsEatingDisorder(profile: Profile): boolean {
+  return [
+    profile.goalNotes,
+    profile.injuries,
+    profile.medications,
+    profile.medicalNotes,
+    profile.dietNotes,
+    // A finished program still counts: it says nothing about dieting being safe again.
+    ...profile.therapies.flatMap((t) => [t.condition, t.clinicianRestrictions]),
+  ].some((text) => EATING_DISORDER.test(text));
+}
+
+const bmiOf = (profile: Pick<Profile, "heightCm">, weightKg: number): number =>
+  weightKg / (profile.heightCm / 100) ** 2;
+
+/** Why this person's calories are never cut, whatever their goal, or null when they may be. */
+function neverCutReason(profile: Profile, weightKg: number): string | null {
+  if (profile.age < 18) {
+    return "No calorie deficit before age 18, while your body is still growing.";
+  }
+  if (mentionsEatingDisorder(profile)) {
+    return "No calorie deficit, because your notes mention an eating disorder.";
+  }
+  if (bmiOf(profile, weightKg) < 18.5) {
+    return "No calorie deficit, because your weight is under the usual range for your height (BMI 18.5 or more).";
+  }
+  return null;
+}
+
+/**
  * Daily calorie and macro targets from the profile, adjusted by the recent weight trend:
  * a stalled cut or bulk moves 150 kcal, and losing or gaining too fast moves it back.
  * During pregnancy the trend can only raise calories, since weight gain is expected, and a rest
- * day takes nothing off. With kidney disease the goal doesn't set the protein.
+ * day takes nothing off. The same goes for anyone under 18, underweight or with an eating disorder
+ * in their notes, and for anyone at or below their target weight who isn't trying to gain. Someone
+ * trying to gain is kept at maintenance or above until they pass their target weight. With kidney
+ * disease the goal doesn't set the protein.
  */
 export function dailyTargets(
   profile: Profile,
@@ -129,9 +168,21 @@ export function dailyTargets(
   const why: string[] = [];
   const tdee = bmr(profile, weight) * ACTIVITY[profile.activityLevel];
   let adjust = GOAL_ADJUST[profile.goal];
+  const atTargetReason =
+    profile.targetWeightKg && weight <= profile.targetWeightKg
+      ? "No calorie deficit, because you're at or below your target weight."
+      : null;
+  let noCut: string | null = null;
+  if (!options.pregnancy) noCut = neverCutReason(profile, weight);
+  if (!options.pregnancy && adjust <= 0) noCut ??= atTargetReason;
+  const mayCut = !options.pregnancy && !noCut;
   if (options.pregnancy && adjust < 0) {
     adjust = 0;
     why.push("No weight-loss calorie deficit during pregnancy.");
+  } else if (noCut && (adjust < 0 || !options.trainingDay)) {
+    // Said only on a day it changes something, so it isn't a daily reminder for its own sake.
+    adjust = Math.max(0, adjust);
+    why.push(noCut);
   }
   let calories = tdee * (1 + adjust);
   why.push(
@@ -144,7 +195,7 @@ export function dailyTargets(
   if (rate !== null) {
     const pct = (rate / weight) * 100;
     if (profile.goal === "lose_fat" || profile.goal === "recomposition") {
-      if (rate > -0.1 && profile.goal === "lose_fat" && !options.pregnancy) {
+      if (rate > -0.1 && profile.goal === "lose_fat" && mayCut) {
         calories -= 150;
         why.push(`Weight is flat (${rate} kg/week) over recent weeks: −150 kcal.`);
       } else if (pct < -1) {
@@ -155,7 +206,7 @@ export function dailyTargets(
       if (rate < 0.05) {
         calories += 150;
         why.push(`Weight isn't rising (${rate} kg/week): +150 kcal.`);
-      } else if (pct > 0.5 && !options.pregnancy) {
+      } else if (pct > 0.5 && mayCut) {
         calories -= 100;
         why.push(`Gaining over 0.5% a week (${rate} kg/week): −100 kcal to limit fat gain.`);
       }
@@ -179,9 +230,17 @@ export function dailyTargets(
     );
   } else if (options.pregnancy) {
     why.push("Rest day: no calorie cut during pregnancy.");
+  } else if (noCut) {
+    why.push("Rest day: no calorie cut.");
   } else {
     calories -= 100;
     why.push("Rest day: −100 kcal.");
+  }
+
+  // A rest day and a fast gain can outweigh the small surplus of a goal to gain.
+  if (mayCut && atTargetReason && calories < tdee) {
+    calories = tdee;
+    why.push(`${atTargetReason} Held at maintenance.`);
   }
 
   const floor = Math.max(bmr(profile, weight), profile.sex === "male" ? 1500 : 1200);
