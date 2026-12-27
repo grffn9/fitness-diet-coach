@@ -370,7 +370,76 @@ export function terms(text: string, separator = /[,;\n]+/): string[] {
     .filter((t) => t.length >= 2);
 }
 
-const ALLERGY_SEPARATOR = /[,;\n&/]+|\band\b/i;
+// A full stop counts only after a longer word, so "St. John's wort" stays whole, and so
+// does "half-and-half".
+const ALLERGY_SEPARATOR =
+  /[,;:\n&/+|•·()[\]{}!?=>–—]+|(?<=\p{L}{3})\.(?=\s|$)|\s-+\s|\b(?:(?<!\bhalf-)and|or|nor|plus)\b/iu;
+
+/**
+ * Words people write around a food in an allergy, none of them part of a food's name. Taking one
+ * out leaves a shorter food, which matches more, so a missing word here is a gap and a needless
+ * one only checks too much. Words like "protein" that would leave a shorter, different food stay.
+ */
+const NOT_ALLERGEN = [
+  // The allergy and how bad it is.
+  "all?erg\\w*|anap\\w+|intoleran\\w*|(?:low )?tolerance|tolerate|(?:hyper)?sensitiv\\w*|react\\w*",
+  "severe(?:ly)?|serious(?:ly)?|mild(?:ly)?|moderate(?:ly)?|slight(?:ly)?|extreme(?:ly)?|acute(?:ly)?",
+  "bad(?:ly)?|terribl[ey]|deathly|deadly|fatal(?:ly)?|lethal|life[- ]threatening|strong(?:ly)?",
+  "highly|very|really|quite|strict(?:ly)?|airborne|chronic|critical|major|minor|risk|severity",
+  // What it does.
+  "disease|syndrome|condition|symptoms?|issues?|problems?|trouble|shock|asthma|eczema|hives?",
+  "(?:skin )?(?:rash\\w*|reactions?)|swell\\w*|swollen|itch\\w*|tingl\\w*|throat|mouth|lips|face",
+  "nausea|vomit\\w*|diarrh\\w*|bloat\\w*|cramps?|migraines?|headaches?|breath\\w*|sick|ill",
+  "(?:upset )?stomach (?:upset|aches?|pains?|cramps?)|upset stomach|epi[- ]?pens?|epinephrine",
+  "hospital\\w*|doctor|allergist|trigger\\w*|caus(?:e[sd]?|ing)|oral|dietary|restrictions?|diet",
+  // How sure it is, and since when.
+  "known|unknown|suspect(?:ed)?|possibl[ey]|potential(?:ly)?|probabl[ey]|likely|maybe|might|may",
+  "confirmed|diagnosed|tested|positive|negative|sure|unsure|aware|think|believe|know|history",
+  "current(?:ly)?|previous(?:ly)?|since|childhood|child|kid|birth|years?|months?|old|ago|age|now",
+  "today|time|so far|always|sometimes|ever|yet|still|again|seasonal|environmental",
+  // No allergy at all.
+  "no(?!\\.? ?#?\\d)|none|nope|nothing|nil|zero|n\\.?a|nk\\w?a|not|never|without|applicable|denies",
+  // What about the food, short of naming one.
+  "(?<!\\bsea[- ])foods?|products?|items?|ingredients?|dish(?:es)?|meals?|drugs?|medications?",
+  "(?<=\\b(?:kiwi|mango|papaya|avocado|guava|lychee) )fruits?",
+  "medicines?|medical|anything|everything|something|whatever|contain\\w*|based|derived|made|traces?",
+  "types?|kinds?|forms?|sorts?|variet(?:y|ies)|raw|uncooked|cooked|fresh|contact|exposure",
+  "cross[- ](?:contamination|contact|reactiv\\w*)|eat(?:s|ing|en)?|ate|consum\\w*|touch\\w*",
+  "avoid\\w*|stay away|keep away|free (?:of|from)|please|must|should|except|excluding",
+  // The rest of the sentence.
+  "i(?:['’]?[md]|['’]?ve)?|me|my|we|our|you|your|he|she|they|them|their|it(?:['’]?s)?|his|her",
+  "(?:do|does|did|is|are|was|has|have|had|can|could|wo|would|should)n['’]?t|can['’]?t|cannot",
+  "do|does|did|be|been|being|is|are|was|were|am|ha(?:s|ve|d|ving)|can|could|will|would",
+  "gets?|got|getting|gives?|gave|giving|makes?|making|feel|just|only|also|even|too|both|either",
+  "the|this|that|these|those|which|what|some|any|every|each|all|others?|etc|such|as|like|well",
+  "especially|particularly|mainly|mostly|includ\\w*|incl|e\\.?g|i\\.e|for|by|on|in|at|to|from|with",
+  "if|when(?:ever)?|while|then|than|because|due|after|before|during|about|but|so|out|up|there",
+].join("|");
+const AROUND_FOOD = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?:${NOT_ALLERGEN})(?![\\p{L}\\p{N}]|['’]\\p{L})`,
+  "gu",
+);
+
+/**
+ * The foods in one allergy as the person wrote it: "allergic to kiwi" is "kiwi". A word that isn't
+ * known to be filler is kept as part of a food, so only text like "no known allergies" has none.
+ */
+function allergyFoods(written: string): string[] {
+  return written
+    .replace(AROUND_FOOD, "\n")
+    .split("\n")
+    .map((part) =>
+      part
+        .replace(/^\s*\d+\.\s/, "")
+        .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")
+        // "Of" stays inside a name such as "cream of tartar".
+        .replace(/^(?:(?:an?|of)(?:\s+|$))+|\s+of$/g, ""),
+    )
+    .filter((food) => food.length >= 2 && /\p{L}/u.test(food));
+}
+
+/** Allergens that begin the names of unrelated foods, such as beef, catfish and sunflower. */
+const WHOLE_WORD_ONLY = /^(?:ants?|bees?|cats?|dogs?|dust|pets?|sun)$/;
 
 type Matcher = Omit<Rule, "label">;
 
@@ -423,7 +492,7 @@ function eitherNumber(food: string): string {
     : `${escape(one)}(?:e?s)?`;
 }
 
-/** What an allergy, as the person wrote it, forbids: its food groups, else the food itself. */
+/** What one food in an allergy forbids: its food groups, else the food itself. */
 function allergyMatchers(written: string): Matcher[] {
   const allergy = written.replace(/[- ]free\b/g, "");
   const groups = ALLERGY_GROUPS.filter((group) =>
@@ -435,7 +504,9 @@ function allergyMatchers(written: string): Matcher[] {
     {
       allow: new RegExp(freeOf(food), "g"),
       // As written it also matches the start of a word, so "corn" finds cornstarch.
-      forbid: new RegExp(`\\b(?:${escape(allergy)}|${food}\\b)`),
+      forbid: WHOLE_WORD_ONLY.test(allergy)
+        ? new RegExp(`\\b${food}\\b`)
+        : new RegExp(`\\b(?:${escape(allergy)}|${food}\\b)`),
     },
   ];
 }
@@ -446,7 +517,8 @@ export function dietRules(profile: Profile): Rule[] {
   rules.push(...(STYLE_RULES[profile.dietStyle] ?? []));
   for (const allergy of terms(profile.allergies, ALLERGY_SEPARATOR)) {
     const label = `allergy: ${allergy}`;
-    rules.push(...allergyMatchers(allergy).map((matcher) => ({ label, ...matcher })));
+    const matchers = allergyFoods(allergy).flatMap(allergyMatchers);
+    rules.push(...matchers.map((matcher) => ({ label, ...matcher })));
   }
   for (const dislike of terms(profile.dislikes)) {
     rules.push({ label: `dislike: ${dislike}`, forbid: new RegExp(`\\b${escape(dislike)}`) });

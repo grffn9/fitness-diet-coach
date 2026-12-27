@@ -6,6 +6,7 @@ import {
   checkMeals,
   dailyFoodBudget,
   dailyTargets,
+  dietRules,
   drinkingAllowance,
   mealGuidance,
   mealLimits,
@@ -368,6 +369,97 @@ test("dairy_free and gluten_free catch more cheeses, breads and plurals", () => 
   assert.deepEqual(reported(profile({ constraints: ["dairy_free"] }), dairy), dairy);
   const gluten = ["sourdough", "1 hamburger bun", "ciabatta", "flatbread", "toast", "baguettes"];
   assert.deepEqual(reported(profile({ constraints: ["gluten_free"] }), gluten), gluten);
+});
+
+test("an allergy written with extra words still finds the food", () => {
+  const wordings = [
+    "kiwi allergy",
+    "allergic to kiwi",
+    "severe kiwi",
+    "kiwi (anaphylaxis)",
+    "Kiwi: anaphylaxis",
+    "Kiwi - hives",
+    "kiwi-allergic",
+    "I'm deathly allergic to kiwis.",
+    "I can’t eat raw kiwi",
+    "Food allergies: kiwi",
+    "kiwi gives me an itchy mouth",
+    "any kind of kiwi",
+    "kiwi fruit allergy",
+    "anything containing kiwi",
+    "1. kiwi",
+    "- kiwi",
+    "no known allergies except kiwi",
+    "not sure about kiwi",
+    "peanut allergy with kiwi intolerance",
+  ];
+  for (const allergies of wordings) {
+    const problems = checkMeals(profile({ allergies }), [meal("Lunch", "Bowl", ["1 kiwi", "rice"])]);
+    assert.equal(problems.length, 1, `${allergies}: ${problems.join()}`);
+    assert.match(problems[0]!, /^Lunch: '1 kiwi' \(allergy: .*\)$/, allergies);
+  }
+});
+
+test("allergies joined by or, plus, brackets or a full stop are checked separately", () => {
+  for (const allergies of [
+    "peanuts or kiwi",
+    "peanuts and/or kiwi",
+    "peanuts plus kiwi",
+    "peanuts + kiwi",
+    "peanuts (kiwi too)",
+    "Peanuts. Kiwi.",
+  ]) {
+    assert.deepEqual(
+      reported(profile({ allergies }), ["peanuts", "1 kiwi", "rice"]),
+      ["peanuts", "1 kiwi"],
+      allergies,
+    );
+  }
+});
+
+test("text that says there are no allergies adds no rule", () => {
+  for (const allergies of [
+    "no known allergies",
+    "No known food or drug allergies.",
+    "none",
+    "None that I know of",
+    "NKDA",
+    "N/A",
+    "NA",
+    "no",
+    "--",
+    "Nothing known",
+    "I don't have any allergies",
+    "I don’t have any food allergies at this time",
+    "no allergies or intolerances",
+    "not aware of any",
+    "seasonal allergies",
+  ]) {
+    assert.deepEqual(dietRules(profile({ allergies })), [], allergies);
+  }
+});
+
+test("extra words don't make an allergy cover unrelated foods", () => {
+  const cases: [allergies: string, foods: string[]][] = [
+    ["severe kiwi allergy", ["severely burnt toast", "all-purpose flour", "mild salsa"]],
+    ["allergic to bell peppers", ["black pepper", "bell-shaped pasta"]],
+    ["cream of tartar allergy", ["sour cream", "tartar sauce"]],
+    ["red meat allergy", ["red onion", "crab meat"]],
+    ["St. John's wort", ["steak", "strawberries"]],
+    ["yellow no. 5", ["yellow onion"]],
+    ["bee and cat allergy", ["beef", "beets", "catfish"]],
+    ["half-and-half", ["half an avocado"]],
+    ["dust allergy", ["cocoa-dusted almonds"]],
+    ["coconut milk allergy", ["cheddar"]],
+    ["tree nut allergy", ["peanut butter"]],
+  ];
+  for (const [allergies, foods] of cases) {
+    assert.deepEqual(reported(profile({ allergies }), foods), [], allergies);
+  }
+  for (const food of ["cream of tartar", "beef and bell peppers", "yellow no. 5"]) {
+    const allergies = "cream of tartar allergy, allergic to bell peppers, yellow no. 5";
+    assert.deepEqual(reported(profile({ allergies }), [food]), [food]);
+  }
 });
 
 test("foods that only sound like an allergen still pass", () => {
