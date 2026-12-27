@@ -290,6 +290,43 @@ async function api(method, url, body, { quiet = false } = {}) {
   return data;
 }
 
+/** Counts the reads and saves of the state in the order the page made them. */
+let stateClock = 0;
+/** The latest save or refresh, by that count. A read asked for before it may not know of it. */
+let stateFrom = 0;
+
+/** Reads the state, or gives null when a save or a later read came back while it was on its way. */
+async function readState(options) {
+  const asked = ++stateClock;
+  const next = await api("GET", "/api/state", undefined, options);
+  if (asked < stateFrom) return null;
+  stateFrom = asked;
+  return next;
+}
+
+/** Reads the state after a save, asking again when the reply is out of date by the time it's here. */
+async function refreshState() {
+  const epoch = sessionEpoch;
+  stateFrom = ++stateClock;
+  let next = null;
+  while (!next && epoch === sessionEpoch) next = await readState();
+  return next;
+}
+
+/**
+ * Sends a save the server answers with the state. That answer may not know of another save or
+ * refresh that came back first, so the state is then read again.
+ */
+async function saveState(method, url, body) {
+  const epoch = sessionEpoch;
+  const asked = ++stateClock;
+  const next = await api(method, url, body);
+  if (epoch !== sessionEpoch) return next;
+  if (asked < stateFrom) return (await refreshState().catch(() => null)) ?? state;
+  stateFrom = ++stateClock;
+  return next;
+}
+
 /** The saved profile's units, which the dashboard shows. The profile form goes by its own. */
 const savedUnits = () => state?.profile?.units ?? "metric";
 const imperial = () => savedUnits() === "imperial";
@@ -968,9 +1005,9 @@ async function saveProfile(event, target) {
     if (first && !finishing) {
       // A draft keeps the furthest page reached, so setup resumes there after a reload.
       const step = Math.max(profileReached, destination);
-      next = await api("PUT", "/api/profile/draft", { profile: readProfile(), step });
+      next = await saveState("PUT", "/api/profile/draft", { profile: readProfile(), step });
     } else {
-      next = await api("PUT", "/api/profile", readProfile());
+      next = await saveState("PUT", "/api/profile", readProfile());
     }
     if (epoch !== sessionEpoch) return;
     state = next;
@@ -1154,7 +1191,7 @@ async function checkDay() {
   // A guided workout stays on its day. Leaving it checks again.
   if (document.hidden || player || !state?.profile) return;
   const epoch = sessionEpoch;
-  const next = await api("GET", "/api/state", undefined, { quiet: true }).catch(() => null);
+  const next = await readState({ quiet: true }).catch(() => null);
   if (epoch !== sessionEpoch || player) return;
   if (!next?.profile || next.today <= state.today) return;
   state = next;
@@ -1280,7 +1317,7 @@ function pollWhilePlanning() {
   if (polling) return;
   const epoch = sessionEpoch;
   polling = setInterval(async () => {
-    const next = await api("GET", "/api/state").catch(() => null);
+    const next = await readState().catch(() => null);
     if (!next || epoch !== sessionEpoch) return;
     // A guided workout stays on its day, so the new one waits until it's left.
     if (player && next.today !== state.today) return;
@@ -2611,7 +2648,7 @@ async function approveMealLog() {
   setMealLogMessage("Logging…");
   renderMeals(currentPlan());
   try {
-    const next = await api("POST", "/api/meal-log", {
+    const next = await saveState("POST", "/api/meal-log", {
       date: estimate.date,
       title,
       replaces: estimate.source === "menu" ? (sent.meal ?? null) : estimate.replaces,
@@ -2639,7 +2676,7 @@ async function approveMealLog() {
 async function removeMealLog(log) {
   const epoch = sessionEpoch;
   try {
-    const next = await api(
+    const next = await saveState(
       "DELETE",
       `/api/meal-log?date=${encodeURIComponent(log.date)}&id=${encodeURIComponent(log.id)}`,
     );
@@ -2741,7 +2778,7 @@ async function saveMealEdit() {
   setMealLogMessage("Saving…");
   renderMeals(currentPlan());
   try {
-    const next = await api(
+    const next = await saveState(
       "PUT",
       `/api/meal-log?date=${encodeURIComponent(edit.date)}&id=${encodeURIComponent(edit.id)}`,
       { title: draft.title.trim(), ...draftNumbers(draft) },
@@ -3203,7 +3240,7 @@ async function acceptRebalanceMeals() {
   sent.isError = false;
   renderMeals(currentPlan());
   try {
-    const next = await api("POST", "/api/meals/rebalance/accept", { id: sent.proposal.id });
+    const next = await saveState("POST", "/api/meals/rebalance/accept", { id: sent.proposal.id });
     if (epoch !== sessionEpoch) return;
     state = next;
     if (rebalance === sent) rebalance = null;
@@ -3789,7 +3826,7 @@ async function addPantryMeal() {
   sent.isError = false;
   renderMeals(currentPlan());
   try {
-    const next = await api("POST", "/api/meals/pantry/accept", { id: sent.proposal.id });
+    const next = await saveState("POST", "/api/meals/pantry/accept", { id: sent.proposal.id });
     if (epoch !== sessionEpoch) return;
     state = next;
     if (mealSwap === sent) mealSwap = null;
@@ -3824,7 +3861,7 @@ async function saveOwnMeal() {
   renderMeals(currentPlan());
   const number = (v) => (v === "" ? undefined : Number(v));
   try {
-    const next = await api("POST", "/api/meals/swap", {
+    const next = await saveState("POST", "/api/meals/swap", {
       date: sent.date,
       ...mealPlaceOf(sent),
       title: draft.title.trim(),
@@ -3854,7 +3891,7 @@ async function undoMealSwap(index, meal) {
   const date = dayDate();
   mealSwapNotice = "";
   try {
-    const next = await api(
+    const next = await saveState(
       "DELETE",
       `/api/meals/swap?date=${encodeURIComponent(date)}&index=${index}&title=${encodeURIComponent(meal.title)}`,
     );
@@ -4219,7 +4256,7 @@ async function saveCheckIn(event) {
     stopSuggesting(leftEmpty, body.date);
     if (justFinished?.date === body.date) justFinished = null;
     renderFinishedNote();
-    const refreshed = await api("GET", "/api/state").catch(() => null);
+    const refreshed = await refreshState().catch(() => null);
     if (epoch !== sessionEpoch) return;
     if (!refreshed) {
       msg.textContent = "Saved. Readiness will refresh when you reload the page.";
@@ -4506,7 +4543,7 @@ function syncStayOpen() {
 async function setPlace(body, msg) {
   const epoch = sessionEpoch;
   try {
-    const next = await api("PUT", "/api/place", body);
+    const next = await saveState("PUT", "/api/place", body);
     if (epoch !== sessionEpoch) return false;
     state = next;
   } catch (error) {
@@ -4530,7 +4567,7 @@ async function changeTrainingChoice() {
   const choice = $("#training-select").value;
   const msg = $("#place-msg");
   try {
-    const next = await api("PUT", "/api/training-choice", { date: dayDate(), choice });
+    const next = await saveState("PUT", "/api/training-choice", { date: dayDate(), choice });
     if (epoch !== sessionEpoch) return;
     state = next;
   } catch (error) {
@@ -4683,7 +4720,7 @@ async function startTrip(event) {
     return;
   }
   if (epoch !== sessionEpoch) return;
-  const next = await api("GET", "/api/state").catch(() => null);
+  const next = await refreshState().catch(() => null);
   if (epoch !== sessionEpoch) return;
   f.reset();
   showTripChange(next, saved.trip, "Trip started. Upcoming plans will be built for the trip.");
@@ -4700,7 +4737,7 @@ async function endTrip() {
     return;
   }
   if (epoch !== sessionEpoch) return;
-  const next = await api("GET", "/api/state").catch(() => null);
+  const next = await refreshState().catch(() => null);
   if (epoch !== sessionEpoch) return;
   showTripChange(next, saved.trip, "Welcome home. Upcoming plans use your home profile again.");
 }
@@ -4724,12 +4761,12 @@ async function requestPlan(url) {
     error = failure;
   }
   if (epoch !== sessionEpoch) return null;
-  const next = await api("GET", "/api/state").catch(() => null);
+  const next = await refreshState().catch(() => null);
   if (epoch !== sessionEpoch) return null;
   building = false;
   // Without a connection the page goes on with what it had, and stops waiting for this build.
   state = next ?? { ...state, planning: state.planning?.filter((day) => day !== date) };
-  if (plan) state.plans[date] = plan;
+  if (plan && !next) state.plans[date] = plan;
   return { date, error };
 }
 
@@ -5430,7 +5467,7 @@ async function buildShopping() {
   }
   if (epoch !== sessionEpoch) return;
   shopping = made;
-  const next = await api("GET", "/api/state").catch(() => null);
+  const next = await refreshState().catch(() => null);
   if (epoch !== sessionEpoch) return;
   state = next ?? state;
   generatingShopping = false;
@@ -5494,7 +5531,7 @@ async function loadModels() {
 
 async function loadInitialView() {
   const epoch = ++sessionEpoch;
-  const nextState = await api("GET", "/api/state");
+  const nextState = await refreshState();
   if (epoch !== sessionEpoch) return;
   state = nextState;
   if (state.user) currentUser = state.user;
