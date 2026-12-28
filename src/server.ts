@@ -1325,6 +1325,8 @@ export function startScheduler(
     if (store && planner) void attempt("", () => scheduleFor("default", store, planner));
   };
 
+  // Before any plan is due, so what is still in the old single-user file is there to plan with.
+  deps.auth?.finishFirstSignUp();
   tick();
   const timer = setInterval(tick, intervalMs);
   timer.unref();
