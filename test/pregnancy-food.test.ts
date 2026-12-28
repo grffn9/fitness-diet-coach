@@ -58,6 +58,13 @@ const UNSAFE: [Meal, RegExp][] = [
   [meal("Sub", ["ham (not heated)"]), /deli meat/],
   [meal("Bagel", ["60 g smoked salmon", "cream cheese"]), /smoked seafood/],
   [meal("Toasted bagel with lox", ["1 bagel", "lox"]), /smoked seafood/],
+  [meal("Snack plate", ["60 g smoked oysters", "bread"]), /smoked seafood/],
+  [meal("Oysters", ["6 raw oysters"]), /raw fish/],
+  [meal("Tuna poke bowl", ["tuna", "grilled oyster mushrooms"]), /raw fish/],
+  [
+    meal("Tuna poke bowl", ["tuna", "oyster mushrooms"], recipe("Grill the oyster mushrooms.")),
+    /raw fish/,
+  ],
   [meal("Tacos", ["30 g queso fresco"]), /queso fresco/],
   [meal("Salad", ["40 g unpasteurised feta"]), /unpasteurized/],
   [meal("Cheese plate", ["raw milk cheddar"]), /unpasteurized/],
@@ -134,6 +141,8 @@ const SAFE: Meal[] = [
   meal("Boiled eggs", ["2 hard-boiled eggs"]),
   meal("Eggs", ["2 eggs"], recipe("Fry until the yolks are firm, not runny yolks.")),
   meal("Steak", ["200 g sirloin"], recipe("Cook it well done, not medium-rare.")),
+  meal("Mushroom noodles", ["150 g raw oyster mushrooms", "noodles"]),
+  meal("Mushroom toast", ["smoked king oyster mushrooms", "smoked oyster mushrooms", "toast"]),
   meal("Mushroom pâté on toast", ["40 g mushroom pâté"]),
   meal("Stir-fry", ["150 g raw chicken breast", "rice"], recipe("Cook the chicken through.")),
 ];
