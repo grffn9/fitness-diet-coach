@@ -111,7 +111,13 @@ export function parseMealEstimateRequest(input: unknown, today: string): MealEst
   const r = new Reader(raw);
   const date = parseLogDate(raw.date, today, r.problems);
   const description = r.text("description", MAX_MEAL_DESCRIPTION_CHARS);
-  const photo = parseImage(raw.photo, "Meal photo", "meal-photo", r.problems);
+  const photo = parseImage(
+    raw.photo,
+    "Meal photo",
+    "meal-photo",
+    "Try another photo, or describe the meal.",
+    r.problems,
+  );
   const replaces = parseReplaces(raw.replaces, r.problems);
   if (!photo && !description && !r.problems.length) {
     r.problems.push("Take a photo of the meal or describe it");

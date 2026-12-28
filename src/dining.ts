@@ -45,7 +45,6 @@ import type {
 
 export const MAX_MENU_TEXT_CHARS = 20_000;
 export const MAX_MENU_IMAGE_BYTES = 4 * 1024 * 1024;
-export const ALLOWED_IMAGE_MIMES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 /** Raised when a model backend rejects the uploaded menu photo itself as corrupt or invalid. */
@@ -119,36 +118,44 @@ function parseMacroMap(
   return out;
 }
 
+/** The photo type a file's first bytes show, or null when it isn't one a model may be sent. */
+function imageTypeOf(file: Buffer): string | null {
+  const start = file.toString("latin1", 0, 12);
+  if (start.startsWith("\xff\xd8\xff")) return "image/jpeg";
+  if (start.startsWith("\x89PNG\r\n\x1a\n")) return "image/png";
+  if (start.startsWith("GIF87a") || start.startsWith("GIF89a")) return "image/gif";
+  // WebP has the file's size between the two.
+  if (start.startsWith("RIFF") && start.endsWith("WEBP")) return "image/webp";
+  return null;
+}
+
 /**
- * Reads an uploaded photo: a base64 data URL or { mime, data, name }. Problems are worded with
- * `label`, such as "Menu image" or "Meal photo"; `fallbackName` names a photo sent without one.
+ * Reads an uploaded photo: a base64 data URL or { data, name }. Its type comes from its first
+ * bytes, and the one it claims is ignored, because a renamed file claims the wrong one. Problems
+ * are worded with `label`, such as "Menu image" or "Meal photo"; `fallbackName` names a photo sent
+ * without one, and `advice` says what to do about a file that isn't a photo.
  */
 export function parseImage(
   raw: unknown,
   label: string,
   fallbackName: string,
+  advice: string,
   problems: string[],
 ): Attachment | null {
   if (raw === undefined || raw === null) return null;
   if (typeof raw === "string") {
-    const match = /^data:([^;]+);base64,(.+)$/is.exec(raw.trim());
+    const match = /^data:[^;]+;base64,(.+)$/is.exec(raw.trim());
     if (!match) {
       problems.push(`${label} must be a base64 data URL or { mime, data } object`);
       return null;
     }
-    return parseImage({ mime: match[1], data: match[2] }, label, fallbackName, problems);
+    return parseImage({ data: match[1] }, label, fallbackName, advice, problems);
   }
   if (typeof raw !== "object" || Array.isArray(raw)) {
     problems.push(`${label} must be an object`);
     return null;
   }
   const img = raw as Record<string, unknown>;
-  const rawMime = typeof img.mime === "string" ? img.mime.trim().toLowerCase() : "";
-  const mime = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
-  if (!ALLOWED_IMAGE_MIMES.has(mime)) {
-    problems.push(`${label} must be JPEG, PNG, GIF, or WebP`);
-    return null;
-  }
   const rawData = typeof img.data === "string" ? img.data.trim() : "";
   const stripped = rawData.replace(/^data:[^;]+;base64,/i, "").replace(/\s+/g, "");
   if (!stripped || stripped.length % 4 !== 0 || !BASE64_RE.test(stripped)) {
@@ -166,6 +173,11 @@ export function parseImage(
     );
     return null;
   }
+  const mime = imageTypeOf(decoded);
+  if (!mime) {
+    problems.push(`${label} must be JPEG, PNG, GIF, or WebP. ${advice}`);
+    return null;
+  }
   const rawName = typeof img.name === "string" ? img.name.trim().slice(0, 120) : "";
   return { name: rawName || fallbackName, mime, data: stripped };
 }
@@ -181,7 +193,13 @@ export function parseDiningRequest(input: unknown, today: string): DiningRequest
   const date = r.text("date", 20) || today;
   if (!isCalendarDate(date)) r.problems.push(calendarDateProblem("date"));
   const menuText = r.text("menuText", MAX_MENU_TEXT_CHARS);
-  const menuImage = parseImage(raw.menuImage, "Menu image", "menu-photo", r.problems);
+  const menuImage = parseImage(
+    raw.menuImage,
+    "Menu image",
+    "menu-photo",
+    "Try another photo, or paste the menu text.",
+    r.problems,
+  );
   if (!menuText && !menuImage && !r.problems.length) {
     r.problems.push("Paste menu text or upload a menu photo");
   }
