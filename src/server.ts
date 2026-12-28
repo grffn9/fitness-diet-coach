@@ -1027,9 +1027,11 @@ export function createServer(deps: ServerDeps): http.Server {
           const { user, store, planner } = requireUserContext(req);
           const date = requestDate(url.searchParams.get("date"));
           const id = url.searchParams.get("id") ?? "";
+          // Read first: a meal looked up while the body is on its way could miss another edit.
+          const body = await readJson(req);
           const saved = store.mealLogs(date).find((meal) => meal.id === id);
           if (!saved) throw new HttpError(404, "No such logged meal");
-          const logged = parseMealEdit(await readJson(req), saved);
+          const logged = parseMealEdit(body, saved);
           if (!store.replaceMealLog(logged)) throw new HttpError(404, "No such logged meal");
           const state = dashboardState({ store, planner, now: deps.now });
           return sendJson(
