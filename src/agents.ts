@@ -186,8 +186,20 @@ export async function askChecked<T>(
 
 export const str = (v: unknown, fallback = ""): string =>
   typeof v === "string" ? v.trim() : typeof v === "number" ? String(v) : fallback;
+/**
+ * The number a string starts with. Commas split thousands when they set off groups of three
+ * ("1,850", "1,250.5 kcal"), else a comma is the decimal mark ("12,5", "0,125", "1.250,5").
+ */
+function leadingNumber(text: string): number {
+  const thousands = /^\s*[+-]?[1-9]\d{0,2}(?:,\d{3})+(?!\d)(?:\.\d+)?/.exec(text);
+  if (thousands) return Number.parseFloat(thousands[0].replaceAll(",", ""));
+  // A second comma makes it a list, such as "1,2,3".
+  const decimal = /^\s*[+-]?(?:[1-9]\d{0,2}(?:\.\d{3})+|\d+),\d+(?![\d,])/.exec(text);
+  if (decimal) return Number.parseFloat(decimal[0].replaceAll(".", "").replace(",", "."));
+  return Number.parseFloat(text);
+}
 export const num = (v: unknown, fallback = 0): number => {
-  const n = typeof v === "string" ? Number.parseFloat(v) : v;
+  const n = typeof v === "string" ? leadingNumber(v) : v;
   return typeof n === "number" && Number.isFinite(n) ? n : fallback;
 };
 /** One decimal, for body measurements stored with more so that pounds read back as typed. */
