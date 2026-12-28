@@ -5,7 +5,14 @@ import { promisify } from "node:util";
 import { READ_PATIENCE_MS, removeFile, whenFree } from "./data-file.ts";
 import { ValidationError } from "./profile.ts";
 import { SignInLimiter, SignUpLimiter } from "./sign-in-limits.ts";
-import { type CoachData, loadCoachData, readJsonFile, Store, updateJsonFile } from "./store.ts";
+import {
+  type CoachData,
+  entriesIn,
+  loadCoachData,
+  readJsonFile,
+  Store,
+  updateJsonFile,
+} from "./store.ts";
 import type { PublicUser, UserAccount } from "./types.ts";
 
 interface SessionRecord {
@@ -157,12 +164,13 @@ export class AuthStore {
 
   private load(): AuthData {
     if (!this.file) return this.memory;
-    return readJsonFile(this.file, emptyAuth, (raw) => ({
+    const file = this.file;
+    return readJsonFile(file, emptyAuth, (raw) => ({
       ...emptyAuth(),
       ...raw,
       version: 1,
-      users: raw.users ?? {},
-      sessions: raw.sessions ?? {},
+      users: entriesIn(file, raw, "users"),
+      sessions: entriesIn(file, raw, "sessions"),
     }));
   }
 

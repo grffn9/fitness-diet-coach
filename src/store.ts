@@ -538,16 +538,16 @@ export function loadCoachData(file: string): CoachData {
     ...emptyCoachData(),
     ...raw,
     profile: raw.profile ? withProfileDefaults(raw.profile) : null,
-    plans: raw.plans ?? {},
-    checkIns: raw.checkIns ?? {},
-    shoppingLists: raw.shoppingLists ?? {},
+    plans: entriesIn(file, raw, "plans"),
+    checkIns: entriesIn(file, raw, "checkIns"),
+    shoppingLists: entriesIn(file, raw, "shoppingLists"),
     trip: raw.trip ?? null,
     pastTrips: raw.pastTrips ?? [],
     diningRecords: raw.diningRecords ?? [],
     stays: raw.stays ?? [],
-    trainingChoices: raw.trainingChoices ?? {},
-    choiceReplaced: raw.choiceReplaced ?? {},
-    mealLogs: raw.mealLogs ?? {},
+    trainingChoices: entriesIn(file, raw, "trainingChoices"),
+    choiceReplaced: entriesIn(file, raw, "choiceReplaced"),
+    mealLogs: entriesIn(file, raw, "mealLogs"),
     profileDraft: raw.profileDraft
       ? { ...raw.profileDraft, profile: withProfileDefaults(raw.profileDraft.profile) }
       : null,
@@ -556,6 +556,28 @@ export function loadCoachData(file: string): CoachData {
 }
 
 export { DataFileError };
+
+const isObject = (value: unknown): boolean =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * The object of entries under `key`, such as plans by date, or an empty one when an older file has
+ * none. Anything else is refused: entries added to a list would be lost on the next save.
+ */
+export function entriesIn<T, K extends keyof T & string>(
+  file: string,
+  raw: Partial<T>,
+  key: K,
+): NonNullable<T[K]> {
+  const value: unknown = raw[key] ?? {};
+  if (!isObject(value)) {
+    throw new DataFileError(
+      file,
+      `has something other than an object under "${key}". Fix or move it, then try again.`,
+    );
+  }
+  return value as NonNullable<T[K]>;
+}
 
 export function readJsonFile<T>(
   file: string,
@@ -572,8 +594,12 @@ export function readJsonFile<T>(
   }
   try {
     const parsed = JSON.parse(text) as Partial<T>;
+    if (!isObject(parsed)) {
+      throw new DataFileError(file, "doesn't hold an object. Fix or move it, then try again.");
+    }
     return merge ? merge(parsed) : ({ ...fallback(), ...parsed } as T);
-  } catch {
+  } catch (error) {
+    if (error instanceof DataFileError) throw error;
     throw new DataFileError(file, "is not valid JSON. Fix or move it, then try again.");
   }
 }
