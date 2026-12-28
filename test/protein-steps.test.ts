@@ -34,7 +34,7 @@ function assertSmooth(label: string, heightCm: number, at: (weightKg: number) =>
   for (const weightKg of weights(heightCm)) {
     const { proteinG } = at(weightKg);
     if (before !== null) {
-      const step = proteinG - before;
+      const step: number = proteinG - before;
       assert.ok(
         step >= 0 && step <= 1,
         `${label}, ${heightCm} cm, ${weightKg} kg: ${before} g to ${proteinG} g`,
