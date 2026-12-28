@@ -644,8 +644,10 @@ export const CONSTRAINT_TEXT: Record<string, string> = {
   shellfish_free: "no shellfish",
   fish_free: "no fish",
   pork_free: "no pork",
-  low_sodium: "low sodium",
-  low_fodmap: "low FODMAP",
+  low_sodium:
+    "low sodium (no cured or processed meat, canned soup, ramen, soy or fish sauce, miso, olives, pickles or salty cheese such as cheddar, feta or cottage cheese, unless it's a low-sodium version named as one)",
+  low_fodmap:
+    "low FODMAP (no garlic, onion, wheat, rye, barley, beans, milk, yogurt, or fruit such as apples and peaches; name swaps in full, such as gluten-free bread, spelt sourdough, lactose-free milk or garlic-infused oil)",
   halal:
     "halal (no pork or anything made from it, such as bacon, ham, lard, pepperoni or chorizo, unless it's made from another meat or labelled halal; no alcohol in drinks or cooking, wine and mirin included; no blood; only halal meat and gelatin)",
   kosher:
