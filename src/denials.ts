@@ -28,7 +28,8 @@ export const CONDITIONS = [
   "high (?:blood[ -]pressure|bp)|hypertension",
   "(?:mini-?)?strokes?|tias?|(?:(?:brain|cerebral|aortic) )?aneurysms?",
   "seizures?|epilepsy|faint(?:ing)?(?: (?:spells?|episodes?))?|blackouts?|(?:loss of|losing) consciousness|passing out|syncope",
-  "(?:pre-?)?diabetes|asthma|osteoporosis|osteopenia|(?:osteo|rheumatoid )?arthritis",
+  // GDM is gestational diabetes, and "No GDM, type 2" has another kind.
+  "(?:pre-?)?diabetes|gdm(?! ?[,(] ?(?:type|t[12]))|pre-?eclampsia|asthma|osteoporosis|osteopenia|(?:osteo|rheumatoid )?arthritis",
   "concussions?|tbi|(?:traumatic )?brain injur(?:y|ies)|head (?:injur(?:y|ies)|trauma)",
   "sciatica|scoliosis|hernias?|herniated dis[ck]s?|tend[io]nitis",
   "(?:kidney|renal|liver|lung|thyroid) (?:disease|failure|problems?|issues?)|ckd",

@@ -15,6 +15,7 @@ import type {
 import { MAX_SESSIONS_PER_DAY } from "./types.ts";
 import { activeTherapies } from "./profile.ts";
 import { SIGNS_OF, withoutDenials } from "./denials.ts";
+import { nameGestationalDiabetes, withoutPastGestational } from "./gestational.ts";
 import { withoutOthers } from "./others.ts";
 
 const SPLIT_TABLE: Record<SplitId, Omit<Split, "why">> = {
@@ -222,7 +223,7 @@ const TEXT_FLAGS: [RegExp, string][] = [
   // Capitals only: Tia is a name.
   [/\b(TIAs?\b|CVA\b(?! tender))/, "stroke_or_aneurysm"],
   [new RegExp(`\\b(${SEIZURE_OR_FAINTING})`, "i"), "seizure_or_fainting"],
-  [/\b(pre)?diabet/i, "diabetes"],
+  [/\b((pre)?diabet|gdm\b)/i, "diabetes"],
   [new RegExp(KIDNEY_TERMS, "i"), "kidney_disease"],
   [/\b(osteopor|osteopen)/i, "osteoporosis"],
   [/\b(osteo)?arthrit/i, "arthritis"],
@@ -302,13 +303,14 @@ const NEEDS_CLEARANCE = new Set([
   "seizure_or_fainting",
 ]);
 
-/** Everything the person wrote about their health, a field to a line. */
+/** Everything the person wrote about their health, a field to a line. Gestational diabetes reads "GDM". */
 function medicalText(profile: Profile): string {
   const therapyText = activeTherapies(profile).flatMap((t) => [
     t.condition,
     t.clinicianRestrictions,
   ]);
-  return [profile.injuries, profile.medications, profile.medicalNotes, ...therapyText].join("\n");
+  const fields = [profile.injuries, profile.medications, profile.medicalNotes, ...therapyText];
+  return nameGestationalDiabetes(fields.join("\n"));
 }
 
 /**
@@ -328,7 +330,7 @@ const RUNS_IN_FAMILIES = new Set([
 /** Notes as written, and without what they deny. */
 const reading = (written: string) => ({
   written,
-  pregnancy: withoutDeniedPregnancy(written),
+  pregnancy: withoutDeniedPregnancy(withoutPastGestational(written)),
   undenied: withoutDenials(written),
 });
 
@@ -354,6 +356,9 @@ export function medicalFlags(profile: Profile): string[] {
     if (!pattern.test(flag === "pregnancy" ? notes.pregnancy : notes.written)) continue;
     if (signs || pattern.test(notes.undenied)) flags.add(flag);
   }
+  // Only someone who is pregnant has gestational diabetes. This reads its own denials.
+  const gestational = profile.pregnancyDueDate ? all : own;
+  if (/\bGDM\b/.test(gestational.pregnancy)) flags.add("pregnancy");
   if (therapies.length) flags.add("ot_pt");
   if (profile.age >= 65) flags.add("older_adult");
   return [...flags].sort();
@@ -363,8 +368,8 @@ export function needsClearance(profile: Profile, flags = medicalFlags(profile)):
   return !profile.doctorCleared && flags.some((flag) => NEEDS_CLEARANCE.has(flag));
 }
 
-/** Diabetes by name or as "T2D", "T1DM" or "DM2". */
-const DIABETES = /\b(?:diabet\w*|t[12]dm?\b|dm ?[12]\b)/gi;
+/** Diabetes by name or as "T2D", "T1DM", "DM2" or "GDM". */
+const DIABETES = /\b(?:diabet\w*|gdm\b|t[12]dm?\b|dm ?[12]\b)/gi;
 
 const DIABETES_TYPE =
   "(?:(?:(?:type[ -]?(?:[12]|one|two|ii?)|t[12]|gestational)\\b[ -]*)(?:(?:or|and|/) *)?)*";
