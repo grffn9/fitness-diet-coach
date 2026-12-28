@@ -747,6 +747,8 @@ export interface MealEstimate extends Nutrition {
   notes: string;
   /** Foods that may break the user's allergies, constraints or diet, from the app's own check. */
   warnings: string[];
+  /** Why the numbers may be wrong, when they still failed the app's checks. */
+  numberWarnings: string[];
   source: "photo" | "description";
   model: string;
 }
