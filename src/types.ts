@@ -39,6 +39,8 @@ export interface Profile {
   injuries: string;
   medications: string;
   medicalNotes: string;
+  /** "YYYY-MM-DD", or null when not given. Read only while a condition or note flags pregnancy. */
+  pregnancyDueDate: string | null;
   doctorCleared: boolean;
   /** Every PT and OT program, current or past, in the order the person listed them. */
   therapies: TherapyProgram[];

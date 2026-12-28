@@ -13,6 +13,7 @@ import type {
   Targets,
 } from "./types.ts";
 import { type MealWords, PREGNANCY_RULES, uncookedRules } from "./pregnancy-food.ts";
+import { pregnancyCalories } from "./pregnancy-calories.ts";
 import { addDays, medicalFlags } from "./training.ts";
 import { COACH_DECIDES } from "./types.ts";
 
@@ -177,7 +178,7 @@ function neverCutReason(profile: Profile, weightKg: number): string | null {
  * in their notes, and for anyone at or below their target weight who isn't trying to gain. Someone
  * trying to gain is kept at maintenance or above until they pass their target weight. With kidney
  * disease the goal doesn't set the protein. Keto during pregnancy gets the usual split instead,
- * with at least PREGNANCY_CARBS_G of carbs.
+ * with at least PREGNANCY_CARBS_G of carbs. A trimester's extra comes from pregnancyCalories.
  */
 export function dailyTargets(
   profile: Profile,
@@ -278,6 +279,12 @@ export function dailyTargets(
   if (calories < floor) {
     calories = floor;
     why.push(`Held at a floor of ${Math.round(floor)} kcal.`);
+  }
+
+  if (options.pregnancy) {
+    const { extra, reason } = pregnancyCalories(profile, weight, options.date);
+    calories += extra;
+    why.push(reason);
   }
 
   if (estimate > 0) {

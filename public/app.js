@@ -743,6 +743,25 @@ function fillTherapies(therapies) {
   syncTherapyButton();
 }
 
+/** Wide on purpose: it only decides whether to offer a field that can be left empty. */
+const PREGNANCY_WORDS =
+  /pregnan|expecting|expectant|trimester|gestation|\b(weeks?|wks?|months?)\s+along\b/i;
+
+/** Whether a ticked condition, or anything written about their health, may mean a pregnancy. */
+function mayBePregnant() {
+  const f = $("#profile-form");
+  const ticked = [...f.querySelectorAll('input[name="conditions"]:checked')];
+  if (ticked.some((box) => box.value === "pregnancy")) return true;
+  const programs = readTherapies().flatMap((t) => [t.condition, t.clinicianRestrictions]);
+  return [f.injuries.value, f.medications.value, f.medicalNotes.value, ...programs].some((text) =>
+    PREGNANCY_WORDS.test(text),
+  );
+}
+
+function syncDueDate() {
+  $("#due-date").hidden = !mayBePregnant();
+}
+
 function readTherapies() {
   return Array.from($("#therapies").children, (row) => {
     const field = (name) => row.querySelector(`[name="${name}"]`);
@@ -863,6 +882,7 @@ function fillProfile(p) {
     setProfileUnitLabels();
     syncCoachChoices();
     syncTrainingDays();
+    syncDueDate();
     return;
   }
   for (const key of [
@@ -911,6 +931,8 @@ function fillProfile(p) {
   fillMeasure(f.targetWeight, p.units, p.targetWeightKg, KG_PER_LB);
   f.foodBudgetAmount.value = p.foodBudgetAmount ?? "";
   f.drinksPerWeek.value = p.drinksPerWeek ?? "";
+  f.pregnancyDueDate.value = p.pregnancyDueDate ?? "";
+  syncDueDate();
   f.doctorCleared.checked = p.doctorCleared;
   syncTrainingDays();
   setProfileUnitLabels();
@@ -961,6 +983,8 @@ function readProfile() {
     injuries: f.injuries.value,
     medications: f.medications.value,
     medicalNotes: f.medicalNotes.value,
+    // Off the form, it is cleared, so an old date can't come back with a later pregnancy.
+    pregnancyDueDate: (mayBePregnant() && f.pregnancyDueDate.value) || null,
     doctorCleared: f.doctorCleared.checked,
     therapies: readTherapies(),
     dietStyle: f.dietStyle.value,
@@ -5700,6 +5724,7 @@ async function start() {
   setupProfilePages();
   setupDashTabs();
   $("#profile-form").addEventListener("submit", (event) => saveProfile(event));
+  $("#profile-form").addEventListener("input", syncDueDate);
   $("#profile-back").addEventListener("click", profileBack);
   $("#profile-form").trainingDaysMode.addEventListener("change", syncTrainingDays);
   $("#add-place").addEventListener("click", () => addPlaceRow());
@@ -5731,6 +5756,7 @@ async function start() {
     area.value = [area.value.trim(), `--- ${file.name} ---\n${await file.text()}`]
       .filter(Boolean)
       .join("\n\n");
+    syncDueDate();
   });
   $("#checkin-form").addEventListener("submit", saveCheckIn);
   $("#checkin-form").addEventListener("input", keepCheckIn);
