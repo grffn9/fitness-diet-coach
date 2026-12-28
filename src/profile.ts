@@ -175,6 +175,7 @@ export function withProfileDefaults(profile: Partial<Profile> & Pick<Profile, "a
   // A gym-or-home setting a profile briefly held; the choice is now made per day on the dashboard.
   delete (rest as { trainingPreference?: unknown }).trainingPreference;
   return {
+    pregnancyDueDate: null,
     trainingDaysMode: "fixed",
     placeName: "",
     otherPlaces: [],
@@ -273,6 +274,12 @@ export function parseProfile(input: unknown): Profile {
   const placeName = r.text("placeName", 60);
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(planTime)) r.problems.push("Plan time must be HH:MM");
 
+  const pregnancyDueDate = r.text("pregnancyDueDate", 40) || null;
+  // A past date is fine: it may be weeks old by the time something else on the profile changes.
+  if (pregnancyDueDate && !isCalendarDate(pregnancyDueDate)) {
+    r.problems.push(calendarDateProblem("Due date"));
+  }
+
   const therapies = parseTherapies(input as Input, r.problems);
 
   const profile: Profile = {
@@ -315,6 +322,7 @@ export function parseProfile(input: unknown): Profile {
     injuries: r.text("injuries"),
     medications: r.text("medications"),
     medicalNotes: r.text("medicalNotes", 20_000),
+    pregnancyDueDate,
     doctorCleared: (input as Input).doctorCleared === true,
     therapies,
     dietStyle: r.choice("dietStyle", "Diet style", DIET_STYLES, "omnivore"),
