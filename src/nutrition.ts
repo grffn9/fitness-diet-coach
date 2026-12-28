@@ -371,11 +371,11 @@ const OATS =
   "oats|oatmeals?|oatcakes?|oat(?: flour)?(?![- ](?:milk|based|drinks?|half|skyr|quark|(?:ice |sour |whipped )?cream|creamers?|butter|buttermilk|cheese|yogh?urts?|lattes?|cappuccinos?)\\b)";
 
 /**
- * Matches a label and up to three words it describes, as in "gluten-free hamburger bun".
+ * Matches a label and up to `words` words it describes, as in "gluten-free hamburger bun".
  * It stops at "with", "and" and the like, so what comes next is still checked.
  */
-const labelled = (label: string) =>
-  `\\b${label}\\b(?:[- ](?!(?:with|and|or|but|for|instead|on|in|over|plus|topped|served|has|contains)\\b)[\\w-]+){0,3}`;
+const labelled = (label: string, words = 3) =>
+  `\\b${label}\\b(?:[- ](?!(?:with|and|or|but|for|instead|on|in|over|plus|topped|served|has|contains)\\b)[\\w-]+){0,${words}}`;
 const freeOf = (names: string) => labelled(`(?:${names})[- ]free`);
 
 const PLANT_BASES = "oat|almond|soy|coconut|cashew|rice|hemp|pea|plant|non[- ]dairy";
@@ -475,6 +475,56 @@ const KOSHER_DAIRY: Rule = {
   forbid: DAIRY,
 };
 
+/** Up to three words with a label after them, as in "chicken noodle soup (low sodium)". */
+const labelledAfter = (label: string) => {
+  const word = "(?!(?:with|and|or|in|on)\\b)[\\w-]+";
+  return `\\b${word}(?: ${word}){0,2}${labelAfter(`(?:${label})`)}`;
+};
+const LOW_SODIUM =
+  "(?:low|lower|reduced|less)[- ](?:sodium|salt)|(?:sodium|salt)[- ]free|no[- ](?:added[- ]salt|salt[- ]added)|unsalted";
+
+const WHEAT_FREE_GRAINS =
+  "rice|corn|quinoa|buckwheat|potato|sweet potato|oat|millet|sorghum|teff|tapioca|cassava|arrowroot|(?:almond|coconut)(?: flour)?";
+/** Grain foods low in FODMAPs. Spelt counts only as sourdough. */
+const FODMAP_GRAIN_ALLOW = [
+  LABELLED_GLUTEN_FREE,
+  freeOf("gluten"),
+  labelled("wheat[- ]free(?![- ](?:rye|barley)\\b)"),
+  labelledAfter("gluten[- ]free|gf|wheat[- ]free"),
+  "\\bspelt[- ]sourdough(?: (?:breads?|toast|buns?))*\\b|\\bsourdough spelt(?: (?:breads?|toast|buns?))*\\b",
+  "\\bsourdough(?: bread)?(?:, | \\()spelt\\b",
+  `\\b(?:${WHEAT_FREE_GRAINS})[- ](?:(?:stick|vermicelli|paper)[- ])?(?:flour|pastas?|spaghetti|penne|macaroni|lasagn[ae]|fettuccin[ei]|linguin[ei]|rigatoni|noodles?|ramen|tortillas?|breads?|breadcrumbs|panko|wraps?|crackers?|cakes?|pancakes?|waffles?)\\b`,
+  "\\b(?:zucchini|courgette|shirataki|konjac|glass|cellophane|kelp) noodles?\\b|\\bsoba \\(100% buckwheat\\)",
+  // Egg muffins are baked egg, but an "egg muffin" may be a sandwich.
+  "\\blettuce (?:buns?|wraps?)\\b|\\begg muffins\\b(?! sandwich)|\\begg muffin cups?\\b|\\bflourless\\b(?: chocolate)? (?:cakes?|cookies?)\\b",
+  // Made with wheat, but with next to none of its FODMAPs, or not a grain food at all.
+  "\\b(?:soy sauce|shoyu|teriyaki(?: sauces?)?|seitan)\\b|\\brye whisk(?:e?y|ies)\\b",
+].join("|");
+/** Dairy high in lactose. Butter and most cheeses have little. */
+const LACTOSE =
+  /\b(milk|buttermilk|milkshakes?|yogh?urts?|kefir|skyr|t[sz]at?[sz]iki|ice cream|gelato|custard|eggnog|lattes?|cappuccinos?|dulce de leche)\b/;
+/**
+ * More of the low FODMAP diet. Each group has its own swaps, so that "gluten-free garlic bread"
+ * still shows its garlic and "lactose-free mango yogurt" its mango.
+ */
+const MORE_FODMAPS: Rule[] = [
+  {
+    label: "high FODMAP",
+    allow: new RegExp(FODMAP_GRAIN_ALLOW, "g"),
+    forbid: new RegExp(`\\b(rye|barley|${WHEAT})\\b`),
+  },
+  {
+    label: "high FODMAP",
+    allow: new RegExp(
+      `${PLANT_MILK} (?:ice cream|custard|kefir)\\b|\\b(?:coconut|water) kefir\\b|` +
+        "\\b(?:lattes?|cappuccinos?)\\b(?=.*\\blactose[- ]free\\b)|" +
+        `${labelledAfter("(?:lactose|dairy)[- ]free")}|${DAIRY_ALLOW.source}`,
+      "g",
+    ),
+    forbid: LACTOSE,
+  },
+];
+
 const CONSTRAINT_RULES: Record<Constraint, Rule> = {
   gluten_free: {
     label: "gluten",
@@ -530,15 +580,27 @@ const CONSTRAINT_RULES: Record<Constraint, Rule> = {
   },
   low_sodium: {
     label: "high sodium",
-    allow: /\b(low[- ]sodium|reduced[- ]sodium|no[- ]salt[- ]added) [\w ]+/g,
-    forbid:
-      /\b(soy sauce|bacon|ham|salami|pepperoni|prosciutto|bouillon|stock cubes?|instant noodles|pickles?|feta|anchov(y|ies)|deli meat)\b/,
+    allow: new RegExp(`${labelled(`(?:${LOW_SODIUM})`, 5)}|${labelledAfter(LOW_SODIUM)}`, "g"),
+    forbid: new RegExp(
+      "\\b(" +
+        [
+          "soy sauce|shoyu|tamari|(?:fish|oyster|hoisin|teriyaki) sauce|miso|bouillon|stock cubes?",
+          "bacon|hams?|salamis?|pepperonis?|prosciuttos?|pancettas?|chorizos?|sausages?|bratwursts?|kielbasa|bologna|mortadella|pastrami|corned beef|jerky",
+          "hot dogs?(?! (?:buns?|rolls?)\\b)|cold cuts|(?:deli|lunch|luncheon|cured) meats?|deli (?:turkey|chicken|beef)|smoked salmon|lox|anchov(?:y|ies)",
+          "(?:(?:canned|tinned|instant|condensed)|cans? of|tins? of) (?:(?!(?:for|with|and|or|in|to)\\b)[\\w-]+ ){0,4}soups?|soups?(?:, | \\()(?:canned|tinned|instant)",
+          "ramen|(?:instant|cup) noodles?|pickles?|olives|tapenades?|sauerkraut|kimchi",
+          "cheddar|feta|parmesan|pecorino|halloumi|asiago|provolone|gouda|(?:blue|american|processed|cottage) cheese",
+        ].join("|") +
+        ")\\b",
+    ),
   },
+  // Wheat, rye, barley and lactose are MORE_FODMAPS, which dietRules adds.
   low_fodmap: {
     label: "high FODMAP",
-    allow: /\b(garlic[- ]infused oil|green beans|lactose[- ]free \w+|green onion tops|chives)\b/g,
+    allow:
+      /\b(garlic[- ]infused (?:(?:extra|virgin|light|olive|avocado|canola|rapeseed|sunflower|vegetable)[- ])*oil|green beans|green onion tops|leek (?:tops|greens|leaves)|chives)\b/g,
     forbid:
-      /\b(garlic|onions?|shallots?|apples?|pears?|mango|watermelon|honey|beans|lentils|chickpeas|cauliflower|mushrooms?|cashews?|pistachios?|inulin|agave)\b/,
+      /\b(peach(?:es)?|nectarines?|cherries|plums?(?!.{0,12}\btomato)|dried fruits?|asparagus|artichokes?|leeks?|high[- ]fructose corn syrup|garlic|onions?|shallots?|apples?|pears?|mango|watermelon|honey|beans|lentils|chickpeas|cauliflower|mushrooms?|cashews?|pistachios?|inulin|agave)\b/,
   },
   // Alcohol is HALAL_ALCOHOL, which dietRules adds.
   halal: {
@@ -781,6 +843,7 @@ function allergyMatchers(written: string): Matcher[] {
 export function dietRules(profile: Profile): Rule[] {
   const rules: Rule[] = profile.constraints.map((c) => CONSTRAINT_RULES[c]);
   if (profile.constraints.includes("halal")) rules.push(HALAL_ALCOHOL);
+  if (profile.constraints.includes("low_fodmap")) rules.push(...MORE_FODMAPS);
   rules.push(...(STYLE_RULES[plannedDietStyle(profile)] ?? []));
   for (const allergy of terms(profile.allergies, ALLERGY_SEPARATOR)) {
     const label = `allergy: ${allergy}`;
