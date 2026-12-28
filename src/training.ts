@@ -13,6 +13,7 @@ import type {
 } from "./types.ts";
 import { MAX_SESSIONS_PER_DAY } from "./types.ts";
 import { activeTherapies } from "./profile.ts";
+import { SIGNS_OF, withoutDenials } from "./denials.ts";
 
 const SPLIT_TABLE: Record<SplitId, Omit<Split, "why">> = {
   full_body: { id: "full_body", label: "Full body", rotation: ["full_body_a", "full_body_b"] },
@@ -308,8 +309,12 @@ export function medicalFlags(profile: Profile): string[] {
   const therapies = activeTherapies(profile);
   const text = medicalText(profile);
   const pregnancyText = withoutDeniedPregnancy(text);
+  const undenied = withoutDenials(text);
   for (const [pattern, flag] of TEXT_FLAGS) {
-    if (pattern.test(flag === "pregnancy" ? pregnancyText : text)) flags.add(flag);
+    // The notes must have it both as written and without their denials, so that taking a denial out
+    // can only drop a flag.
+    if (!pattern.test(flag === "pregnancy" ? pregnancyText : text)) continue;
+    if (pattern.test(undenied) || SIGNS_OF[flag]?.test(text)) flags.add(flag);
   }
   if (therapies.length) flags.add("ot_pt");
   if (profile.age >= 65) flags.add("older_adult");
