@@ -193,7 +193,7 @@ test("the diet agent gets the new target, but not the due date", () => {
   assert.ok(!text.includes(dueAt(30)));
 });
 
-test("a day is planned by its own trimester, and saved plans keep theirs", async () => {
+test("a day is planned by its own trimester, and saved plans follow the due date", async () => {
   const store = new Store(":memory:");
   store.saveProfile(person({ pregnancyDueDate: dueAt(28), trainingDays: [0, 1, 2, 3, 4, 5, 6] }));
   const { asker } = scriptedAsker((agent, _attempt, messages) => {
@@ -209,8 +209,13 @@ test("a day is planned by its own trimester, and saved plans keep theirs", async
   assert.equal(plan.meals.targets.calories, targetsByDate?.[eve]?.calories);
   assert.match(targetsByDate?.[eve]?.why.join() ?? "", /Second trimester/);
   assert.match(targetsByDate?.[DATE]?.why.join() ?? "", /Third trimester/);
-  store.saveProfile(person({ pregnancyDueDate: null }));
   assert.deepEqual(state().plans?.[eve]?.meals.targets, plan.meals.targets);
+  store.saveProfile(person({ pregnancyDueDate: null }));
+  const now = state().plans?.[eve]?.meals;
+  assert.match(now?.targets.why.join() ?? "", /no due date/);
+  assert.equal(now?.targets.calories, plan.meals.targets.calories - 340);
+  assert.match(now?.targetsNote ?? "", /targets have changed/);
+  assert.deepEqual(store.plan(eve)?.meals.targets, plan.meals.targets, "as it was saved");
 });
 
 test("the form offers the due date only when pregnancy is ticked or written down", async (t) => {
