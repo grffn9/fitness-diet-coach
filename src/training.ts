@@ -2,6 +2,7 @@ import type {
   CheckIn,
   DayPlan,
   Equipment,
+  ExerciseItem,
   ExtraSession,
   HistoryDay,
   Profile,
@@ -13,6 +14,7 @@ import type {
 } from "./types.ts";
 import { MAX_SESSIONS_PER_DAY } from "./types.ts";
 import { activeTherapies } from "./profile.ts";
+import { SIGNS_OF, withoutDenials } from "./denials.ts";
 
 const SPLIT_TABLE: Record<SplitId, Omit<Split, "why">> = {
   full_body: { id: "full_body", label: "Full body", rotation: ["full_body_a", "full_body_b"] },
@@ -308,8 +310,12 @@ export function medicalFlags(profile: Profile): string[] {
   const therapies = activeTherapies(profile);
   const text = medicalText(profile);
   const pregnancyText = withoutDeniedPregnancy(text);
+  const undenied = withoutDenials(text);
   for (const [pattern, flag] of TEXT_FLAGS) {
-    if (pattern.test(flag === "pregnancy" ? pregnancyText : text)) flags.add(flag);
+    // The notes must have it both as written and without their denials, so that taking a denial out
+    // can only drop a flag.
+    if (!pattern.test(flag === "pregnancy" ? pregnancyText : text)) continue;
+    if (pattern.test(undenied) || SIGNS_OF[flag]?.test(text)) flags.add(flag);
   }
   if (therapies.length) flags.add("ot_pt");
   if (profile.age >= 65) flags.add("older_adult");
@@ -584,23 +590,60 @@ export function recoverySessionReason(session: string, readiness: Readiness): st
   return overlappingLoad >= 50 ? "Recent external workouts loaded the same muscles." : null;
 }
 
+/**
+ * How far back sessions count toward a deload or the adherence flag. Ten days hold the last three
+ * sessions of someone who trains twice a week; longer ago, the time off has been rest enough.
+ */
+const RECENT_SESSION_DAYS = 10;
+
+/** The effort (RPE) from which a session counts as hard. */
+const HARD_RPE = 9;
+
+/** Whether the day's main session was trained. A day saved with only an effort was. */
+const trainedMain = ({ workout, rpe }: CheckIn): boolean =>
+  workout === "done" || workout === "partial" || (!workout && rpe !== undefined);
+
+/** How many of the day's extra sessions were trained at RPE 9 or above. */
+const hardExtras = ({ extraSessions = [] }: CheckIn): number =>
+  extraSessions.filter((s) => s.status !== "skipped" && (s.rpe ?? 0) >= HARD_RPE).length;
+
+/**
+ * Whether two or more of the last three sessions in newest-first check-ins were hard. Easier extra
+ * sessions are left out, so a nightly stretch never hides the hard sessions before it.
+ */
+function needsDeload(newestFirst: CheckIn[]): boolean {
+  const lastThree = newestFirst
+    .flatMap((c) => [
+      ...Array.from({ length: hardExtras(c) }, () => true),
+      ...(trainedMain(c) ? [(c.rpe ?? 0) >= HARD_RPE] : []),
+    ])
+    .slice(0, 3);
+  return lastThree.filter(Boolean).length >= 2;
+}
+
+/** The skipped main sessions in newest-first check-ins since the third-last one trained. */
+function recentSkips(newestFirst: CheckIn[]): number {
+  const thirdLast = newestFirst.filter(trainedMain)[2];
+  const since = thirdLast ? newestFirst.slice(0, newestFirst.indexOf(thirdLast)) : newestFirst;
+  return since.filter((c) => c.workout === "skipped").length;
+}
+
 /** Recovery signals from recent check-ins that should lighten the next session. */
 export function recoveryFlags(checkIns: CheckIn[], today: string): string[] {
-  const recent = checkIns
+  const newestFirst = checkIns
     .filter((c) => c.date <= today)
-    .sort((a, b) => b.date.localeCompare(a.date))
-    .slice(0, 7);
+    .sort((a, b) => b.date.localeCompare(a.date));
+  const recent = newestFirst.slice(0, 7);
+  const sessionsFrom = addDays(today, -RECENT_SESSION_DAYS);
   const flags: string[] = [];
   const open = sinceLastSession(recent);
   // Oldest first, so a later "easing off" reads as an update to the pain before it.
   const pain = [...new Set(open.map(reportedPain).filter(Boolean).reverse())].join("; ");
   if (pain) flags.push(`reported_pain: ${pain}`);
   if (latestSoreness(open) >= 3) flags.push("severe_soreness");
-  const hard = recent
-    .filter((c) => c.rpe !== undefined)
-    .slice(0, 3)
-    .filter((c) => (c.rpe ?? 0) >= 9).length;
-  if (hard >= 2) flags.push("deload: two or more of the last three sessions at RPE 9+");
+  if (needsDeload(newestFirst.filter((c) => c.date >= sessionsFrom))) {
+    flags.push("deload: two or more of the last three sessions at RPE 9+");
+  }
   const sleepFrom = addDays(today, -2);
   const sleep = recent.flatMap((c) =>
     c.date >= sleepFrom && c.sleepHours !== undefined ? [c.sleepHours] : [],
@@ -608,7 +651,7 @@ export function recoveryFlags(checkIns: CheckIn[], today: string): string[] {
   if (sleep.length >= 2 && sleep.reduce((a, b) => a + b, 0) / sleep.length < 6) {
     flags.push("low_sleep: under 6 hours on average lately");
   }
-  const skipped = recent.filter((c) => c.workout === "skipped").length;
+  const skipped = recentSkips(recent.filter((c) => c.date >= sessionsFrom));
   if (skipped >= 3) flags.push("adherence: several skipped sessions, keep it short and doable");
   return flags;
 }
@@ -620,10 +663,7 @@ export function recoveryFlags(checkIns: CheckIn[], today: string): string[] {
  * before it.
  */
 function sinceLastSession(newestFirst: CheckIn[]): CheckIn[] {
-  const last = newestFirst.findIndex(
-    ({ workout, rpe }) =>
-      workout === "done" || workout === "partial" || (!workout && rpe !== undefined),
-  );
+  const last = newestFirst.findIndex(trainedMain);
   return last < 0 ? newestFirst : newestFirst.slice(0, last + 1);
 }
 
@@ -769,9 +809,12 @@ export interface RecentDay {
 
 type LoadUnit = "kg" | "lb";
 
-export interface RecentLoad {
+interface Load {
   value: number;
   unit: LoadUnit;
+}
+
+export interface RecentLoad extends Load {
   sets: number;
 }
 
@@ -782,7 +825,10 @@ export interface RecentLoad {
  */
 const REST_DAY = { maxRpe: 4, maxSetsPerExercise: 3, maxTotalSets: 18 };
 
-/** The heaviest weight a rest day's exercise may use without an RPE to show that it is easy. */
+/**
+ * The heaviest weight an exercise may use without an RPE to show that it is easy, on a rest day or
+ * in an extra session on a reduced day.
+ */
 const REST_DAY_LIGHT_LOAD = { kg: 5, lb: 10 };
 
 export interface WorkoutGuardrails {
@@ -790,6 +836,8 @@ export interface WorkoutGuardrails {
   clearanceHold: boolean;
   /** Diabetes no clinician has cleared: no vigorous training, everything else as usual. */
   vigorousHold: boolean;
+  /** A condition or a clearance hold limits RPE, so each working exercise must show its effort. */
+  medicalCap: boolean;
   deload: boolean;
   holdOrReduce: boolean;
   maxRpe: number;
@@ -805,15 +853,6 @@ function normalizeExerciseName(name: string): string {
     .replace(/[^a-z0-9\s]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-}
-
-function parseLoad(text: string): { value: number; unit: LoadUnit } | null {
-  const match = text.match(/(\d+(?:\.\d+)?)\s*(kgs?|kilos?|kilograms?|lbs?|pounds?)\b/i);
-  if (!match?.[1] || !match[2]) return null;
-  const value = Number.parseFloat(match[1]);
-  if (!Number.isFinite(value) || value <= 0) return null;
-  const unit = match[2].toLowerCase().startsWith("k") ? "kg" : "lb";
-  return { value, unit };
 }
 
 const LB_PER_KG = 2.20462;
@@ -833,7 +872,101 @@ function loadInUnit(value: number, from: LoadUnit, to: LoadUnit): number {
   return Math.max(exact + 0.05, ...LOAD_STEPS[to].map((step) => Math.round(exact / step) * step));
 }
 
-const EFFORT_RANGE = String.raw`(\d+(?:\.\d+)?)(?:\s*(?:[-–—]|to)\s*(\d+(?:\.\d+)?))?`;
+/** A weight as people write it: "60", "102.5", "102,5" or "1,300". */
+const WEIGHT = String.raw`\d+(?:[.,]\d+)*`;
+const WEIGHTS = new RegExp(
+  // Alternatives share the unit after the last: "100-60 kg", "100/80 kg", "100, 80, 60 kg".
+  String.raw`(?<![\d.,])(${WEIGHT}(?:(?:-|–|—|\s*/\s*|\s+to\s+|,\s+)${WEIGHT})*)\s*(kgs?|kilos?|kilograms?|lbs?|pounds?)\b`,
+  "gi",
+);
+
+/**
+ * The numbers in a list of weights. A comma before three digits marks thousands, else a decimal.
+ * Two parts with a comma between are more likely reps or an RPE and a load: "8-12, 10 kg".
+ */
+function weightNumbers(list: string, afterTimes: boolean): number[] {
+  const parts = list.split(/,\s+/);
+  const weights = parts.length === 2 ? (parts[1] ?? "") : list;
+  return (weights.match(new RegExp(WEIGHT, "g")) ?? []).flatMap((text) => {
+    if (/^[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?$/.test(text)) {
+      // In "5x5,100 kg" the comma ends the reps.
+      return Number(afterTimes ? text.slice(text.indexOf(",") + 1) : text.replaceAll(",", ""));
+    }
+    if (/^\d+,\d+$/.test(text)) return Number(text.replace(",", "."));
+    return text.split(",").map((part) => Number.parseFloat(part));
+  });
+}
+
+/** Words between a change and its amount: "add another 5 kg", "increase the load by 5 kg". */
+const BY = String.raw`(?:\s+(?:by|another|an?|the|extra|additional|load|weight|bar|about|around|it))*?`;
+const ADDED_BEFORE = new RegExp(
+  String.raw`(?:\b(?:add(?:s|ing)?|plus|increas(?:e|es|ing)|rais(?:e|es|ing)|go(?:ing)?\s+up)${BY})\s*$`,
+  "i",
+);
+const REMOVED_BEFORE = new RegExp(
+  String.raw`(?:\b(?:drop(?:s|ping)?|reduc(?:e|es|ing)|decreas(?:e|es|ing)|minus|remov(?:e|es|ing))${BY}|\blower\s+by)\s*$`,
+  "i",
+);
+const ADDED_AFTER = /^\s*(?:more|heavier|extra|increases?|jumps?)\b/i;
+const REMOVED_AFTER = /^\s*(?:less|lighter)\b/i;
+
+/**
+ * The heaviest load the text names, with any "add 2.5 kg" on top. When the text gives only what to
+ * add, that goes on `base` (the last load), and without one there is no load to read.
+ */
+function parseLoad(text: string, base?: Load): Load | null {
+  const loads: Load[] = [];
+  const plus: Load[] = [];
+  const added: Load[] = [];
+  let last: { load: Load; end: number } | undefined;
+  for (const match of text.matchAll(WEIGHTS)) {
+    const before = text.slice(Math.max(0, match.index - 80), match.index);
+    const end = match.index + match[0].length;
+    const after = text.slice(end);
+    const unit: LoadUnit = match[2]?.toLowerCase().startsWith("k") ? "kg" : "lb";
+    let value = Math.max(...weightNumbers(match[1] ?? "", /[x×]\s*$/i.test(before)));
+    if (!Number.isFinite(value) || value <= 0) continue;
+    // "60 kg (132 lb)" is one load in two units.
+    const restated =
+      last &&
+      last.load.unit !== unit &&
+      /^\s*[(/=≈~]\s*$/.test(text.slice(last.end, match.index)) &&
+      value <= loadInUnit(last.load.value, last.load.unit, unit);
+    if (restated) continue;
+    // "70% of 100 kg" is 70 kg, and "1RM: 100 kg" isn't today's load, unlike "70% 1RM = 70 kg".
+    const percent = /(\d+(?:[.,]\d+)?)\s*%\s*of\s+(?:(?:a|the|my|your)\s+)?$/i.exec(before)?.[1];
+    if (percent) value = (value * Number(percent.replace(",", "."))) / 100;
+    else if (
+      /(?<!%\s*(?:of\s+)?(?:[a-z]+\.?\s+){0,3})\b1\s?RM\s*(?:is|of|=|:|≈|~)?\s*$/i.test(before)
+    )
+      continue;
+    const load = { value, unit };
+    last = { load, end };
+    if (REMOVED_BEFORE.test(before) || REMOVED_AFTER.test(after)) continue;
+    if (/\+\s*$/.test(before)) plus.push(load);
+    else if (!ADDED_BEFORE.test(before) && !ADDED_AFTER.test(after)) loads.push(load);
+    // What to add another day isn't part of today's load.
+    else if (!/^[^.;]*?\bnext\s+(?:time|week|session|workout)\b/i.test(after)) added.push(load);
+  }
+  // Without a load to add to, "+10 kg" is the weight itself, as in "bodyweight + 10 kg".
+  if (!loads.length) loads.push(...plus.splice(0));
+  if (!loads.length && /\b(?:body\s?-?weight|bw)\b/i.test(text)) loads.push(...added.splice(0));
+  const extra = heaviest([...added, ...plus]);
+  const load = heaviest(loads) ?? (extra && base);
+  if (!load) return null;
+  const value = load.value + (extra ? inUnit(extra, load.unit) : 0);
+  return { value: Math.round(value * 100) / 100, unit: load.unit };
+}
+
+const inUnit = ({ value, unit }: Load, to: LoadUnit): number =>
+  unit === to ? value : to === "lb" ? value * LB_PER_KG : value / LB_PER_KG;
+
+const heaviest = (loads: Load[]): Load | undefined =>
+  [...loads].sort((a, b) => inUnit(b, "kg") - inUnit(a, "kg"))[0];
+
+// A comma counts as a decimal before a single digit, as in "RPE 7,5".
+const EFFORT = String.raw`\d+(?:\.\d+|,\d(?!\d))?`;
+const EFFORT_RANGE = String.raw`(${EFFORT})(?:\s*(?:[-–—]|to)\s*(${EFFORT}))?`;
 
 /**
  * Every number an effort scale is given, such as "RPE 7-8", "7-8 RPE" or "8/10 RPE". A number after
@@ -842,23 +975,54 @@ const EFFORT_RANGE = String.raw`(\d+(?:\.\d+)?)(?:\s*(?:[-–—]|to)\s*(\d+(?:\
 function effortNumbers(text: string, scale: string): number[] {
   const after = new RegExp(String.raw`\b(?:${scale})\s*[:@]?\s*${EFFORT_RANGE}`, "gi");
   const before = new RegExp(
-    String.raw`(?<![\d.])${EFFORT_RANGE}(?:\s*/\s*10|\+)?\s*(?:${scale})\b(?!\s*[:@]?\s*\d)`,
+    String.raw`(?<![\d.,])${EFFORT_RANGE}(?:\s*/\s*10|\+)?\s*(?:${scale})\b(?!\s*[:@]?\s*\d)`,
     "gi",
   );
   return [...text.matchAll(after), ...text.matchAll(before)]
     .flatMap((match) => [match[1], match[2]])
     .filter((number) => number !== undefined)
-    .map(Number);
+    .map((number) => Number(number.replace(",", ".")));
 }
+
+const ONE_RM = String.raw`(?:1\s?rm|(?:1|one)[- ]rep[- ]max)`;
+/** All that a set can take. "Not to failure" and "without going to failure" say the opposite. */
+const MAXIMAL =
+  /(?<!\b(?:not|no|never|without|avoid|avoiding|don['’]t|prior|short)\s+(?:(?:an?|at|any|all the way|go|going|taken|taking|train|training|push|pushing|work|working|sets?|close)\s+){0,4})\b(?:(?:to|until|till) failure|max(?:imum|imal)?[- ]effort|all[- ]out|100\s?% effort)\b/i;
+const ONE_RM_WORK = new RegExp(
+  String.raw`(?<!\b(?:not|no|never|avoid)\s+(?:an?\s+)?)\b${ONE_RM}\b`,
+  "i",
+);
+/** A share of a one-rep max, which is a load and not an attempt, unless it is all of it. */
+const ONE_RM_SHARE = new RegExp(
+  String.raw`(?<![\d.,])\d{1,2}(?:[.,]\d+)?\s*%\s*(?:of\s+)?(?:(?:your|the|current|estimated|est\.?)\s+)*${ONE_RM}\b(?!\s*(?:attempt|test))`,
+  "gi",
+);
 
 /** The hardest effort the text gives as an RPE. Reps in reserve (RIR) count as 10 minus the number. */
 function parseRpe(text: string): number | null {
-  if (/\b(1rm|max effort|to failure|all[- ]out)\b/i.test(text)) return 10;
+  if (MAXIMAL.test(text) || ONE_RM_WORK.test(text.replace(ONE_RM_SHARE, ""))) return 10;
   const efforts = [
     ...effortNumbers(text, "rpe"),
     ...effortNumbers(text, String.raw`rir|reps?\s+in\s+reserve`).map((rir) => 10 - rir),
   ];
-  return efforts.length ? Math.max(...efforts) : null;
+  if (efforts.length) return Math.max(...efforts);
+  // How hard "70% 1RM" is depends on the reps, so without an RPE it counts as the most it can be.
+  return ONE_RM_WORK.test(text) ? 10 : null;
+}
+
+/** Effort words that need an RPE to tell how hard is meant. */
+const HARD =
+  /(?<!\b(?:not|no|nothing|never|without|avoid) (?:too |very )?)\b(?:hard|heavy|challenging|tough|difficult|intense|strenuous|vigorous|near[- ]?max\w*|max\w*|amrap|sprints?|hiit)\b/i;
+const EASY =
+  /(?<!\b(?:not|isn['’]t|never) (?:too |very )?)\b(?:easy|light|gentle|comfortable|relaxed|conversational|moderate)(?:ly)?\b/i;
+/** Movements that aren't work against a load, such as a stretch, so they need no effort given. */
+const NOT_WORKING =
+  /\b(?:stretch(?:es|ing)?|mobility|range of motion|breath(?:s|ing|work)?|foam roll(?:s|ing|er)?|meditation|relaxation)\b/i;
+
+/** Whether an exercise gives no RPE and nothing else that shows it stays under a medical limit. */
+function effortUnknown({ name, intensity }: Pick<ExerciseItem, "name" | "intensity">): boolean {
+  if (parseRpe(intensity) !== null) return false;
+  return HARD.test(intensity) || !(EASY.test(intensity) || NOT_WORKING.test(name));
 }
 
 /**
@@ -884,7 +1048,8 @@ export function workoutGuardrails(
       (c) =>
         c.workout === "skipped" ||
         c.workout === "partial" ||
-        (c.rpe ?? 0) >= 9 ||
+        (c.rpe ?? 0) >= HARD_RPE ||
+        hardExtras(c) > 0 ||
         reportedPain(c) !== "",
     );
   const holdOrReduce =
@@ -908,6 +1073,7 @@ export function workoutGuardrails(
     conditionMaxRpe(flags),
     vigorousHold ? MODERATE_MAX_RPE : Infinity,
   );
+  const medicalCap = clearanceHold || conditionMaxRpe(flags) < Infinity;
   const maxSetsPerExercise = restDay
     ? REST_DAY.maxSetsPerExercise
     : recovery || clearanceHold || deload
@@ -947,9 +1113,14 @@ export function workoutGuardrails(
       `Diabetes not yet cleared for vigorous exercise: keep RPE <= ${maxRpe}, with no sprints, HIIT, max-effort or other vigorous work, until a clinician clears it. Low and moderate training is fine. Always give intervals, circuits and conditioning an RPE in their intensity.`,
     );
   }
+  if (medicalCap) {
+    rules.push(
+      `Medical effort limit: give every working exercise, in extra sessions too, an RPE of ${maxRpe} or below in its intensity, beside any load. A load, "bodyweight", "AMRAP" or "hard" alone isn't enough.`,
+    );
+  }
   if (deload) {
     rules.push(
-      `Deload active: reduce volume (max ${maxSetsPerExercise} sets/exercise, <= ${maxTotalSets} total sets) and keep RPE <= ${maxRpe}.`,
+      `Deload active: reduce volume (max ${maxSetsPerExercise} sets/exercise, <= ${maxTotalSets} total sets in the main session) and keep RPE <= ${maxRpe}, in extra sessions too.`,
     );
   } else if (holdOrReduce && !recovery) {
     rules.push(
@@ -966,8 +1137,9 @@ export function workoutGuardrails(
       `Rest day: no lifting, only easy recovery and prescribed OT/PT work. RPE <= ${maxRpe}, max ${maxSetsPerExercise} sets/exercise${recovery ? ", no load increases" : ""}. Include an RPE in the intensity of any exercise using more than ${kg} kg (${lb} lb). Follow clinician restrictions in all cases.`,
     );
   } else if (recovery) {
+    const { kg, lb } = REST_DAY_LIGHT_LOAD;
     rules.push(
-      `Readiness limit: RPE <= ${maxRpe}, max ${maxSetsPerExercise} sets/exercise, no load increases. Use lighter loads and include an RPE in each working exercise's intensity. Follow clinician restrictions in all cases.`,
+      `Readiness limit: RPE <= ${maxRpe}, max ${maxSetsPerExercise} sets/exercise, no load increases. Use lighter loads and include an RPE in each working exercise's intensity, and in an extra session's for any lift or weight over ${kg} kg (${lb} lb). Follow clinician restrictions in all cases.`,
     );
   }
   rules.push(`Time bound: fit within ${minutes} minutes (max ${maxTotalSets} total working sets).`);
@@ -976,6 +1148,7 @@ export function workoutGuardrails(
     restDay,
     clearanceHold,
     vigorousHold,
+    medicalCap,
     deload,
     holdOrReduce,
     maxRpe,
@@ -1840,6 +2013,19 @@ const FLAG_FORBIDDEN_EXERCISES: [string, RegExp, string][] = [
   ["pregnancy", /\bkick[- ]?boxing\b/i, "pregnancy restriction (no contact or fall risk)"],
 ];
 
+/**
+ * Whether an exercise lifts more than a light weight: one its text gives, or an unstated one on a
+ * barbell, dumbbell, cable or machine. Bodyweight, band and light therapy work isn't loaded.
+ */
+function isLoaded({ name, reps, intensity }: ExerciseItem): boolean {
+  const loads = [name, reps, intensity].flatMap((text) => parseLoad(text) ?? []);
+  if (loads.length) return loads.some(({ value, unit }) => value > REST_DAY_LIGHT_LOAD[unit]);
+  return (
+    isHeavyAxialLift(name) ||
+    EXERCISE_EQUIPMENT_PATTERNS.some(([kind, pattern]) => kind !== "band" && pattern.test(name))
+  );
+}
+
 interface SafetyContext {
   trainingDay: boolean;
   flags: string[];
@@ -2012,7 +2198,9 @@ export function inspectWorkout(
   const main = new Set(plan.exercises);
   for (const ex of allExercises) {
     const rpe = parseRpe(ex.intensity);
-    if (ctx.recovery === "reduced" && ctx.trainingDay && main.has(ex) && rpe === null) {
+    const problemsBefore = problems.length;
+    const needsRpe = main.has(ex) || isLoaded(ex);
+    if (ctx.recovery === "reduced" && ctx.trainingDay && needsRpe && rpe === null) {
       breaksLimit(`"${ex.name}" needs an RPE to check the readiness limit`);
     }
     if (guardrails.vigorousHold && rpe === null && !VIGOROUS.test(ex.name)) {
@@ -2020,15 +2208,22 @@ export function inspectWorkout(
         breaksLimit(
           `"${ex.name}" intensity (${ex.intensity}) exceeds the limit for diabetes not cleared for vigorous exercise (max RPE ${guardrails.maxRpe})`,
         );
-      } else if (CONDITIONING.test(`${ex.name} ${ex.intensity}`)) {
+      } else if (CONDITIONING.test(`${ex.name} ${ex.intensity}`) || HARD.test(ex.intensity)) {
         breaksLimit(
           `"${ex.name}" needs an RPE to check the limit for diabetes not cleared for vigorous exercise (max RPE ${guardrails.maxRpe})`,
         );
       }
     }
-    const load = parseLoad(ex.intensity);
+    const prev = guardrails.recentLoads.get(normalizeExerciseName(ex.name));
+    const load = parseLoad(ex.intensity, prev);
     if (guardrails.restDay && rpe === null && load && load.value > REST_DAY_LIGHT_LOAD[load.unit]) {
       breaksLimit(`"${ex.name}" (${ex.intensity}) needs an RPE to check the rest-day limit`);
+    }
+    // One request for an RPE is enough.
+    if (guardrails.medicalCap && problems.length === problemsBefore && effortUnknown(ex)) {
+      breaksLimit(
+        `"${ex.name}" (${ex.intensity || "no intensity"}) needs an RPE to check the medical limit (max RPE ${guardrails.maxRpe})`,
+      );
     }
     if (rpe !== null && rpe > guardrails.maxRpe) {
       const why = guardrails.restDay
@@ -2051,7 +2246,6 @@ export function inspectWorkout(
         `"${ex.name}" sets (${ex.sets}) exceeds limit (${guardrails.maxSetsPerExercise} sets)`,
       );
     }
-    const prev = guardrails.recentLoads.get(normalizeExerciseName(ex.name));
     if (prev) {
       if (load) {
         if (guardrails.holdOrReduce && load.value > loadInUnit(prev.value, prev.unit, load.unit)) {

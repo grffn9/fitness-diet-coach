@@ -27,7 +27,6 @@ import {
   parseMealEdit,
   parseMealEstimateRequest,
 } from "./meal-log.ts";
-import { weightTrend } from "./nutrition.ts";
 import { currentStays, parseStay, parseTrainingChoice, placeIdOn, placeList } from "./places.ts";
 import {
   dayTargets,
@@ -343,6 +342,7 @@ export function dashboardState(deps: DashboardDeps) {
     split,
     training,
     targets: todayTargets,
+    trend,
   } = dayTargets(store, profile, today);
   const { targets: tomorrowTargets } = dayTargets(store, profile, tomorrow);
   const stays = currentStays(store.stays, today);
@@ -365,7 +365,7 @@ export function dashboardState(deps: DashboardDeps) {
     readiness: training.readiness,
     targets: next === today ? todayTargets : tomorrowTargets,
     targetsByDate: { [today]: todayTargets, [tomorrow]: tomorrowTargets },
-    trend: weightTrend(profile, checkIns),
+    trend,
     intake: {
       [today]: dayIntake(today, store.plan(today), store.mealLogs(today)),
       [tomorrow]: dayIntake(tomorrow, store.plan(tomorrow), store.mealLogs(tomorrow)),
@@ -1325,6 +1325,8 @@ export function startScheduler(
     if (store && planner) void attempt("", () => scheduleFor("default", store, planner));
   };
 
+  // Before any plan is due, so what is still in the old single-user file is there to plan with.
+  deps.auth?.finishFirstSignUp();
   tick();
   const timer = setInterval(tick, intervalMs);
   timer.unref();

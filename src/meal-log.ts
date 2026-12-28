@@ -153,10 +153,63 @@ export function mealEstimatePrompt(profile: Profile, req: MealEstimateRequest): 
 /** What the model's answer gives; the request and the model's name complete a MealEstimate. */
 type EstimateValue = Omit<MealEstimate, "date" | "replaces" | "source" | "model">;
 
+/** The most of each number one logged meal may have, and what it's called. */
+const LOG_LIMITS: Record<keyof Nutrition, { label: string; max: number; unit: string }> = {
+  calories: { label: "calories", max: 10_000, unit: "kcal" },
+  proteinG: { label: "protein", max: 1000, unit: "g" },
+  carbsG: { label: "carbs", max: 2000, unit: "g" },
+  fatG: { label: "fat", max: 1000, unit: "g" },
+  fiberG: { label: "fiber", max: 500, unit: "g" },
+  sugarG: { label: "sugar", max: 2000, unit: "g" },
+  sodiumMg: { label: "sodium", max: 50_000, unit: "mg" },
+  alcoholDrinks: { label: "alcoholic drinks", max: 20, unit: "standard drinks" },
+};
+
 const amount = (v: unknown) => Math.max(0, Math.round(num(v)));
 
 /**
+ * What's wrong with an estimate's numbers: `warning` for the person, `fix` for the model.
+ * `allItemsCounted` is false when a food came without calories, so their sum may be short.
+ */
+function numberProblems(
+  meal: Nutrition,
+  itemCalories: number,
+  allItemsCounted: boolean,
+): { warning: string; fix: string }[] {
+  const { calories } = meal;
+  const tolerance = Math.max(60, calories * 0.25);
+  const found: { warning: string; fix: string }[] = [];
+  const energy =
+    meal.proteinG * 4 + meal.carbsG * 4 + meal.fatG * 9 + meal.alcoholDrinks * KCAL_PER_DRINK;
+  if (Math.abs(calories - energy) > tolerance) {
+    found.push({
+      warning: `The calories (${calories}) don't add up with the macros (${Math.round(energy)} kcal from 4/4/9 kcal per g).`,
+      fix: "Fix the calories or the macros.",
+    });
+  }
+  const itemsOff = itemCalories - calories;
+  if (itemsOff > tolerance || (allItemsCounted && -itemsOff > tolerance)) {
+    found.push({
+      warning: `The calories (${calories}) are far from what the foods add up to (${itemCalories} kcal).`,
+      fix: "Fix the total or the items' calories.",
+    });
+  }
+  for (const key of Object.keys(LOG_LIMITS) as (keyof Nutrition)[]) {
+    const { label, max, unit } = LOG_LIMITS[key];
+    if (meal[key] > max) {
+      found.push({
+        warning: `The ${label} (${meal[key]}) can't be right: one meal can have at most ${max} ${unit}.`,
+        fix: "Estimate it again.",
+      });
+    }
+  }
+  return found;
+}
+
+/**
  * Reads and checks the model's estimate. Rule breaks become warnings: the meal is already eaten.
+ * Numbers that don't hold together are problems for the model to fix; the value carries them as
+ * `numberWarnings` with low confidence, in case it never does.
  * `description` is what the person said they ate.
  */
 export function checkMealEstimate(
@@ -165,22 +218,18 @@ export function checkMealEstimate(
   description = "",
 ): Check<EstimateValue> {
   const o = obj(raw);
+  let allItemsCounted = true;
   const items: MealItem[] = (Array.isArray(o.items) ? o.items : []).flatMap((entry) => {
     const x = obj(entry);
     const name = str(x.name);
-    return name ? [{ name, portion: str(x.portion), calories: amount(x.calories) }] : [];
+    if (!name) return [];
+    if (!Number.isFinite(num(x.calories, Number.NaN))) allItemsCounted = false;
+    return [{ name, portion: str(x.portion), calories: amount(x.calories) }];
   });
   const itemCalories = items.reduce((sum, item) => sum + item.calories, 0);
   const calories =
     o.calories === undefined || o.calories === null ? itemCalories : amount(o.calories);
-  const value = {
-    title:
-      str(o.title) ||
-      items
-        .map((item) => item.name)
-        .join(", ")
-        .slice(0, 200),
-    items,
+  const nutrition: Nutrition = {
     calories,
     proteinG: amount(o.proteinG),
     carbsG: amount(o.carbsG),
@@ -189,24 +238,31 @@ export function checkMealEstimate(
     sugarG: amount(o.sugarG),
     sodiumMg: amount(o.sodiumMg),
     alcoholDrinks: Math.max(0, Math.round(num(o.alcoholDrinks) * 10) / 10),
-    confidence: (CONFIDENCE as readonly string[]).includes(str(o.confidence))
-      ? (str(o.confidence) as MealEstimate["confidence"])
-      : ("low" as const),
+  };
+  const noFood = !items.length && !calories;
+  const wrong = noFood
+    ? []
+    : numberProblems(nutrition, itemCalories, items.length > 0 && allItemsCounted);
+  const value: EstimateValue = {
+    title:
+      str(o.title) ||
+      items
+        .map((item) => item.name)
+        .join(", ")
+        .slice(0, 200),
+    items,
+    ...nutrition,
+    confidence:
+      !wrong.length && (CONFIDENCE as readonly string[]).includes(str(o.confidence))
+        ? (str(o.confidence) as MealEstimate["confidence"])
+        : "low",
     notes: str(o.notes),
     warnings: ruleWarnings(profile, str(o.title), items, description, str(o.notes)),
+    numberWarnings: wrong.map(({ warning }) => warning),
   };
-  const problems: string[] = [];
-  if (!items.length && !calories) {
-    problems.push("The answer has no food in it. List every food and drink you can see.");
-  } else {
-    const energy =
-      value.proteinG * 4 + value.carbsG * 4 + value.fatG * 9 + value.alcoholDrinks * KCAL_PER_DRINK;
-    if (Math.abs(calories - energy) > Math.max(60, calories * 0.25)) {
-      problems.push(
-        `calories (${calories}) don't add up with the macros (${Math.round(energy)} kcal from 4/4/9 kcal per g). Fix the calories or the macros.`,
-      );
-    }
-  }
+  const problems = noFood
+    ? ["The answer has no food in it. List every food and drink you can see."]
+    : wrong.map(({ warning, fix }) => `${warning} ${fix}`);
   return { value, problems };
 }
 
@@ -293,15 +349,17 @@ const NO_NUTRITION: Nutrition = {
 
 /** Reads a meal's calories and nutrients, each in range; a missing one keeps its `fallback`. */
 function readNutrition(r: Reader, fallback: Nutrition = NO_NUTRITION): Nutrition {
+  const read = (key: keyof Nutrition) =>
+    r.number(key, LOG_LIMITS[key].label, 0, LOG_LIMITS[key].max, fallback[key]);
   return {
-    calories: r.number("calories", "calories", 0, 10_000, fallback.calories),
-    proteinG: r.number("proteinG", "protein", 0, 1000, fallback.proteinG),
-    carbsG: r.number("carbsG", "carbs", 0, 2000, fallback.carbsG),
-    fatG: r.number("fatG", "fat", 0, 1000, fallback.fatG),
-    fiberG: r.number("fiberG", "fiber", 0, 500, fallback.fiberG),
-    sugarG: r.number("sugarG", "sugar", 0, 2000, fallback.sugarG),
-    sodiumMg: r.number("sodiumMg", "sodium", 0, 50_000, fallback.sodiumMg),
-    alcoholDrinks: r.number("alcoholDrinks", "alcoholic drinks", 0, 20, fallback.alcoholDrinks),
+    calories: read("calories"),
+    proteinG: read("proteinG"),
+    carbsG: read("carbsG"),
+    fatG: read("fatG"),
+    fiberG: read("fiberG"),
+    sugarG: read("sugarG"),
+    sodiumMg: read("sodiumMg"),
+    alcoholDrinks: read("alcoholDrinks"),
   };
 }
 
@@ -352,7 +410,7 @@ export function parseLoggedMeal(input: unknown, today: string, now: Date): Logge
             {
               name,
               portion: str(x.portion).slice(0, 60),
-              calories: Math.min(10_000, amount(x.calories)),
+              calories: Math.min(LOG_LIMITS.calories.max, amount(x.calories)),
             },
           ]
         : [];

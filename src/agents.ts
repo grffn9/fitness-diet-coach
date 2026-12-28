@@ -186,8 +186,20 @@ export async function askChecked<T>(
 
 export const str = (v: unknown, fallback = ""): string =>
   typeof v === "string" ? v.trim() : typeof v === "number" ? String(v) : fallback;
+/**
+ * The number a string starts with. Commas split thousands when they set off groups of three
+ * ("1,850", "1,250.5 kcal"), else a comma is the decimal mark ("12,5", "0,125", "1.250,5").
+ */
+function leadingNumber(text: string): number {
+  const thousands = /^\s*[+-]?[1-9]\d{0,2}(?:,\d{3})+(?!\d)(?:\.\d+)?/.exec(text);
+  if (thousands) return Number.parseFloat(thousands[0].replaceAll(",", ""));
+  // A second comma makes it a list, such as "1,2,3".
+  const decimal = /^\s*[+-]?(?:[1-9]\d{0,2}(?:\.\d{3})+|\d+),\d+(?![\d,])/.exec(text);
+  if (decimal) return Number.parseFloat(decimal[0].replaceAll(".", "").replace(",", "."));
+  return Number.parseFloat(text);
+}
 export const num = (v: unknown, fallback = 0): number => {
-  const n = typeof v === "string" ? Number.parseFloat(v) : v;
+  const n = typeof v === "string" ? leadingNumber(v) : v;
   return typeof n === "number" && Number.isFinite(n) ? n : fallback;
 };
 /** One decimal, for body measurements stored with more so that pounds read back as typed. */
@@ -242,6 +254,8 @@ export interface ExerciseContext {
   date: string;
   weekday: string;
   trainingDay: boolean;
+  /** The latest weigh-in. Defaults to the profile's weight. */
+  weightKg?: number;
   split: Split;
   sessionType: string;
   flags: string[];
@@ -338,7 +352,7 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
         age: profile.age,
         sex: profile.sex,
         heightCm: round1(profile.heightCm),
-        weightKg: round1(profile.weightKg),
+        weightKg: round1(ctx.weightKg ?? profile.weightKg),
         goal: profile.goal,
         targetWeightKg: profile.targetWeightKg && round1(profile.targetWeightKg),
         goalNotes: profile.goalNotes,
@@ -620,8 +634,10 @@ export const CONSTRAINT_TEXT: Record<string, string> = {
   pork_free: "no pork",
   low_sodium: "low sodium",
   low_fodmap: "low FODMAP",
-  halal: "halal",
-  kosher: "kosher (no pork or shellfish, never meat with dairy)",
+  halal:
+    "halal (no pork or anything made from it, such as bacon, ham, lard, pepperoni or chorizo, unless it's made from another meat or labelled halal; no alcohol in drinks or cooking, wine and mirin included; no blood; only halal meat and gelatin)",
+  kosher:
+    "kosher (no pork, rabbit or shellfish, no fish without fins and scales such as catfish or eel, never meat or poultry with dairy in one meal)",
 };
 
 /**

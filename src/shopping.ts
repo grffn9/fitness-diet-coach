@@ -20,6 +20,7 @@ const CONVERT: Record<string, [string, number]> = {
   gram: ["g", 1],
   grams: ["g", 1],
   kg: ["g", 1000],
+  kgs: ["g", 1000],
   kilogram: ["g", 1000],
   kilograms: ["g", 1000],
   oz: ["g", 28.3495],
@@ -30,6 +31,7 @@ const CONVERT: Record<string, [string, number]> = {
   pound: ["g", 453.592],
   pounds: ["g", 453.592],
   ml: ["ml", 1],
+  mls: ["ml", 1],
   millilitre: ["ml", 1],
   milliliter: ["ml", 1],
   millilitres: ["ml", 1],
@@ -40,12 +42,20 @@ const CONVERT: Record<string, [string, number]> = {
   litres: ["ml", 1000],
   liters: ["ml", 1000],
   floz: ["ml", 29.5735],
+  // US measures, as the fluid ounce is.
+  pint: ["ml", 473.176],
+  pints: ["ml", 473.176],
+  quart: ["ml", 946.353],
+  quarts: ["ml", 946.353],
   cup: ["cup", 1],
   cups: ["cup", 1],
   tbsp: ["tbsp", 1],
+  tbsps: ["tbsp", 1],
+  tbs: ["tbsp", 1],
   tablespoon: ["tbsp", 1],
   tablespoons: ["tbsp", 1],
   tsp: ["tsp", 1],
+  tsps: ["tsp", 1],
   teaspoon: ["tsp", 1],
   teaspoons: ["tsp", 1],
 };
@@ -56,7 +66,17 @@ const FRACTIONS: Record<string, string> = {
   "¾": "3/4",
   "⅓": "1/3",
   "⅔": "2/3",
+  "⅛": "1/8",
+  "⅜": "3/8",
+  "⅝": "5/8",
+  "⅞": "7/8",
 };
+
+/** One amount: "1 1/2" or "1-1/2", "1/2", or "2" or "1.5". */
+const AMOUNT = String.raw`(?:\d+(?:\s+|[-–]))?\d+\/[1-9]\d*|\d*\.?\d+`;
+
+/** An amount or a range of two, up to a space or a unit written right after it, as in "1/2lb". */
+const LEADING_AMOUNT = new RegExp(`^(${AMOUNT})(?:\\s*(?:-|–|to)\\s*(${AMOUNT}))?(?=\\s|$|[a-z])`);
 
 export interface ParsedIngredient {
   name: string;
@@ -64,22 +84,22 @@ export interface ParsedIngredient {
   quantity: number | null;
 }
 
+/** The value of text that AMOUNT matches: a whole number and a fraction are added up. */
+const valueOf = (amount: string) =>
+  amount
+    .split(/[\s–-]+/)
+    .map((part) => part.split("/").map(Number))
+    .reduce((sum, [top = 0, bottom = 1]) => sum + top / bottom, 0);
+
 /** Reads a leading number: "2", "1.5", "1/2", "1 1/2", "½" or a range like "2-3" (the larger). */
 function leadingNumber(text: string): { value: number; rest: string } | null {
-  const t = text.replace(/(\d)?\s*([½¼¾⅓⅔])/g, (_m, d: string | undefined, f: string) =>
+  const t = text.replace(/(\d)?\s*([½¼¾⅓⅔⅛⅜⅝⅞])/g, (_m, d: string | undefined, f: string) =>
     d ? `${d} ${FRACTIONS[f]}` : `${FRACTIONS[f]}`,
   );
-  const take = (match: RegExpExecArray | null, value: number) =>
-    match ? { value, rest: t.slice(match[0].length) } : null;
-  const mixed = /^(\d+)\s+(\d+)\/(\d+)(?=\s|$)/.exec(t);
-  if (mixed) return take(mixed, Number(mixed[1]) + Number(mixed[2]) / Number(mixed[3]));
-  const fraction = /^(\d+)\/(\d+)(?=\s|$)/.exec(t);
-  if (fraction) return take(fraction, Number(fraction[1]) / Number(fraction[2]));
-  const range = /^(\d+(?:\.\d+)?)\s*(?:-|–|to)\s*(\d+(?:\.\d+)?)(?=\s|$|[a-z])/.exec(t);
-  if (range) return take(range, Math.max(Number(range[1]), Number(range[2])));
-  const plain = /^(\d*\.?\d+)(?=\s|$|[a-z])/.exec(t);
-  if (plain) return take(plain, Number(plain[1]));
-  return null;
+  const match = LEADING_AMOUNT.exec(t);
+  if (!match) return null;
+  const [all, first = "", second = first] = match;
+  return { value: Math.max(valueOf(first), valueOf(second)), rest: t.slice(all.length) };
 }
 
 /**
@@ -178,7 +198,15 @@ function keysNow({ key, name, unit, quantity }: ShoppingItem): string[] {
   return parsed ? [...new Set([key, keyOf(singular(parsed.name), parsed.unit)])] : [key];
 }
 
-const trim = (n: number) => String(Math.round(n * 10) / 10);
+/**
+ * A number to one decimal. Quarters and eighths keep all of theirs, because kitchen measures come
+ * in them, and an amount too small for one decimal keeps its first digit, so it isn't shown as 0.
+ */
+function trim(n: number): string {
+  const eighths = Math.round(n * 8) / 8;
+  if (Math.abs(n - eighths) < 1e-9) return String(eighths);
+  return String(Math.round(n * 10) / 10 || Number(n.toPrecision(1)));
+}
 
 /** Words a summed amount: grams and millilitres roll up to kg and l. */
 export function formatAmount(quantity: number | null, unit: string): string {

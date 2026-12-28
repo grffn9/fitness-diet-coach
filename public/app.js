@@ -3028,6 +3028,17 @@ function mealEditForm(log) {
   );
 }
 
+/** Why an estimate's numbers may be wrong, when they still failed the app's checks. */
+function numberWarnings(estimate) {
+  if (!estimate?.numberWarnings?.length) return null;
+  return h(
+    "div",
+    { class: "banner warn" },
+    h("strong", {}, "These numbers may be wrong. Check them before you save:"),
+    list(estimate.numberWarnings, "plain"),
+  );
+}
+
 /**
  * Step two: the estimate, which the person can correct before it is logged. A dish ordered from
  * Going out to eat skips step one, so its review also asks which planned meal it replaced.
@@ -3059,6 +3070,7 @@ function mealReview(log, intake) {
           { class: "muted small" },
           `${estimate.confidence} confidence, from ${estimate.source === "photo" ? "the photo" : "your description"} by ${estimate.model}. Change anything that looks wrong.`,
         ),
+    numberWarnings(estimate),
     estimate.warnings.length
       ? h(
           "div",
@@ -3590,6 +3602,7 @@ function ownMealFields(s) {
           `${e.confidence} confidence, from ${from} by ${e.model}. Check the numbers below, then save the ${s.slot ? "meal" : "swap"}.`,
         )
       : null,
+    numberWarnings(e),
     e?.warnings.length
       ? h(
           "div",
@@ -3698,6 +3711,7 @@ async function estimateOwnMeal() {
       source: estimate.source,
       listed: Boolean(listed),
       warnings: estimate.warnings ?? [],
+      numberWarnings: estimate.numberWarnings ?? [],
       notes: estimate.notes ?? "",
     };
     if (!named) draft.title = estimate.title;
@@ -4253,25 +4267,28 @@ async function saveCheckIn(event) {
   const leftEmpty = finishedLeftEmpty();
   button.disabled = true;
   try {
-    await api("POST", "/api/checkin", body);
+    const saved = await api("POST", "/api/checkin", body);
     if (epoch !== sessionEpoch) return;
+    // It's saved whether or not the refresh works. The state takes the server's answer, so the form
+    // isn't filled in from older answers, and only something typed since then is still unsaved.
+    state = {
+      ...state,
+      checkIns: [...state.checkIns.filter((c) => c.date !== body.date), saved],
+    };
+    if (checkInDraft === draft) checkInDraft = null;
     stopSuggesting(leftEmpty, body.date);
     if (justFinished?.date === body.date) justFinished = null;
     renderFinishedNote();
     const refreshed = await refreshState().catch(() => null);
     if (epoch !== sessionEpoch) return;
-    if (!refreshed) {
-      msg.textContent = "Saved. Readiness will refresh when you reload the page.";
-      msg.className = "small ok";
-      return;
-    }
-    state = refreshed;
-    if (checkInDraft === draft) checkInDraft = null;
+    if (refreshed) state = refreshed;
     renderDashboard();
-    msg.textContent =
+    const notes =
       body.date === state.today
-        ? "Saved. The next plan will use it."
-        : `Saved to ${dayInWords(body.date)}.${checkInDraft ? "" : " The form is now for today."}`;
+        ? ["Saved.", refreshed && "The next plan will use it."]
+        : [`Saved to ${dayInWords(body.date)}.`, !checkInDraft && "The form is now for today."];
+    if (!refreshed) notes.push("Readiness will refresh when you reload the page.");
+    msg.textContent = notes.filter(Boolean).join(" ");
     msg.className = "small ok";
   } catch (error) {
     if (epoch !== sessionEpoch) return;
