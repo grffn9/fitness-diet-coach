@@ -260,7 +260,7 @@ test("a tick made while the list is read again stays on the page", async (t) => 
   await page.run(() => page.eval("refreshState().then((s) => { state = s; renderDashboard(); })"));
   box().checked = true;
   await page.fire(box(), "change");
-  await page.run(() => read.release());
+  await page.run(() => read.release(undefined));
   assert.equal(box().checked, true);
   assert.equal(page.$("#update-shopping").hidden, false);
 });
