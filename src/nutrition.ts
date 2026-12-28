@@ -48,7 +48,7 @@ const PROTEIN_PER_KG: Record<Profile["goal"], number> = {
  */
 const KIDNEY_PROTEIN_PER_KG = 0.8;
 
-const hasKidneyDisease = (profile: Profile): boolean =>
+export const hasKidneyDisease = (profile: Profile): boolean =>
   medicalFlags(profile).includes("kidney_disease");
 
 const isPregnant = (profile: Profile): boolean => medicalFlags(profile).includes("pregnancy");

@@ -518,11 +518,13 @@ export interface RebalanceProposal {
   now: string;
   /** The planned meals the rebalanced ones take the place of. */
   replaces: { slot: string; title: string }[];
-  /** What's left of today's targets once the logged and eaten meals are counted. Can be negative. */
+  /** The meals still to come that the person chose themselves, which stay as they are. */
+  keeps: { slot: string; title: string }[];
+  /** What's left of today's targets once the logged, eaten and chosen meals are counted. Can be negative. */
   left: Macros;
   /** What the rebalanced meals aim at: what's left, but never under the sensible minimums. */
   aim: Macros;
-  /** Says when the minimums won over what's left, and what that does to the day. */
+  /** Says when the day misses its targets: the minimums won, or a kept meal takes it off them. */
   note: string;
   meals: Meal[];
   rationale: string;

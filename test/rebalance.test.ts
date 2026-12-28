@@ -3,15 +3,18 @@ import { test } from "node:test";
 import type { ChatMessage } from "model-backends";
 import {
   acceptRebalance,
+  checkRebalance,
   discardRebalance,
   MIN_MEAL_CALORIES,
   proposeRebalance,
   rebalanceDay,
   RebalanceError,
   rebalanceOffer,
+  rebalancePrompt,
 } from "../src/rebalance.ts";
 import { Planner } from "../src/planner.ts";
 import { Store } from "../src/store.ts";
+import { swapOwnMeal, undoSwap } from "../src/swap.ts";
 import { dayIntake } from "../src/intake.ts";
 import type { DayPlan, Meal } from "../src/types.ts";
 import { profile } from "./helpers.ts";
@@ -474,4 +477,171 @@ test("a plan rebalanced before logged numbers were saved with it gets no new off
 
   store.saveMealLog(logged({ title: "Cookie", calories: 200 }));
   assert.ok(rebalanceOffer(store, AFTER_LUNCH), "another logged meal is still offered one");
+});
+
+/** A 500 kcal burrito logged for lunch, with the person's own meal in place of dinner. */
+function withOwnMeal(
+  macros: Partial<{ calories: number; proteinG: number; carbsG: number; fatG: number }> = {},
+  overrides: Record<string, unknown> = {},
+) {
+  const plan = planFor(TODAY);
+  plan.meals.meals.push({
+    ...plan.meals.meals[2]!,
+    slot: "Snack",
+    title: "Yogurt cup",
+    suggestedTime: "20:30",
+    calories: 200,
+    proteinG: 15,
+    carbsG: 20,
+    fatG: 6,
+  });
+  const store = storeWith(plan, overrides);
+  store.saveMealLog(
+    logged({ title: "Burrito", calories: 500, replaces: { slot: "Lunch", title: "Lunch bowl" } }),
+  );
+  const { asker, calls } = estimateAsker(() => {
+    const { aim } = rebalanceDay(store, AFTER_LUNCH);
+    const snack = { slot: "Snack", suggestedTime: "20:30", title: "Coach's new snack" };
+    return { meals: [dinner({ ...aim, ...snack })] };
+  });
+  const planner = new Planner(asker, store);
+  const swapIn = (title: string, at = 2, change = {}) =>
+    swapOwnMeal(
+      planner,
+      store,
+      {
+        date: TODAY,
+        replaces: { index: at, title: store.plan(TODAY)!.meals.meals[at]!.title },
+        title,
+        ingredients: [],
+        macros: { calories: 600, proteinG: 45, carbsG: 60, fatG: 20, ...macros, ...change },
+      },
+      AFTER_LUNCH,
+    );
+  swapIn("Homemade lasagna");
+  return { store, planner, calls, swapIn };
+}
+
+const titlesOf = (store: Store) => store.plan(TODAY)!.meals.meals.map((meal) => meal.title);
+
+test("a rebalance keeps a meal the person swapped in and fits the others round it", async () => {
+  const { store, planner, calls } = withOwnMeal();
+  assert.deepEqual(rebalanceOffer(store, AFTER_LUNCH), {
+    mealsToCome: [{ slot: "Snack", title: "Yogurt cup" }],
+  });
+  const mine = store.plan(TODAY)!.meals.meals[2]!;
+  const proposal = await proposeRebalance(planner, store, AFTER_LUNCH);
+  assert.equal(proposal.left.calories, 2100 - 700 - 500 - 600);
+  assert.deepEqual(proposal.replaces, [{ slot: "Snack", title: "Yogurt cup" }]);
+  assert.deepEqual(proposal.keeps, [{ slot: "Dinner", title: "Homemade lasagna" }]);
+  assert.equal(proposal.note, "");
+
+  const { today } = promptOf(calls[0]!.messages);
+  assert.deepEqual((today as unknown as { chosenByUser: unknown }).chosenByUser, [
+    {
+      title: "Homemade lasagna",
+      slot: "Dinner",
+      at: "18:30",
+      calories: 600,
+      proteinG: 45,
+      carbsG: 60,
+      fatG: 20,
+    },
+  ]);
+  assert.ok(!today.alreadyEaten.some((meal) => meal.title === "Homemade lasagna"));
+
+  const saved = acceptRebalance(planner, store, proposal.id, AFTER_LUNCH);
+  assert.deepEqual(titlesOf(store), [
+    "Breakfast bowl",
+    "Lunch bowl",
+    "Homemade lasagna",
+    "Coach's new snack",
+  ]);
+  assert.deepEqual(saved.meals.meals[2], mine, "with its numbers, and still able to be undone");
+  assert.deepEqual(saved.meals.rebalanced?.replaced, ["Yogurt cup"]);
+});
+
+test("a meal swapped again is kept as it is now, and undoing it gives it back to the coach", async () => {
+  const { store, planner, swapIn } = withOwnMeal();
+  swapIn("Leftover curry", 2, { calories: 400 });
+  const proposal = await proposeRebalance(planner, store, AFTER_LUNCH);
+  assert.deepEqual(proposal.keeps, [{ slot: "Dinner", title: "Leftover curry" }]);
+  assert.equal(proposal.left.calories, 2100 - 700 - 500 - 400);
+
+  undoSwap(planner, store, TODAY, { index: 2, title: "Leftover curry" }, AFTER_LUNCH);
+  assert.deepEqual(rebalanceDay(store, AFTER_LUNCH).open, [2, 3]);
+});
+
+test("a rebalance is refused when a meal was swapped after it, even for one of the same name", async () => {
+  const { store, planner, swapIn } = withOwnMeal();
+  const { id } = await proposeRebalance(planner, store, AFTER_LUNCH);
+  swapIn("Yogurt cup", 3, { calories: 350 });
+  assert.throws(() => acceptRebalance(planner, store, id, AFTER_LUNCH), /planned meal was changed/);
+  assert.equal(store.plan(TODAY)!.meals.meals[3]!.calories, 350);
+});
+
+test("an extra the person added stays, though it has no time", () => {
+  const { store, planner } = withOwnMeal();
+  swapOwnMeal(
+    planner,
+    store,
+    {
+      date: TODAY,
+      replaces: null,
+      title: "Protein shake",
+      ingredients: [],
+      macros: { calories: 150, proteinG: 30, carbsG: 5, fatG: 2 },
+    },
+    AFTER_LUNCH,
+  );
+  const day = rebalanceDay(store, AFTER_LUNCH);
+  assert.deepEqual(day.open, [3]);
+  assert.equal(day.left.calories, 2100 - 700 - 500 - 600 - 150);
+});
+
+test("a rebalance says when the meals the person chose keep the day off its targets", () => {
+  const big = withOwnMeal({ calories: 1200, proteinG: 20, carbsG: 150, fatG: 58 });
+  const over = rebalanceDay(big.store, AFTER_LUNCH);
+  assert.equal(over.aim.calories, 100, "the snack is held at its minimum");
+  assert.match(over.note, /the meal you chose \(Homemade lasagna\) are already 300 kcal over/);
+  assert.match(over.note, /about 400 kcal over target/);
+  assert.match(over.note, /With Homemade lasagna kept, today ends about .* over its fat target/);
+
+  // Room for calories, but too little for the protein the meal lacks.
+  const low = withOwnMeal({ calories: 750, proteinG: 0, carbsG: 100, fatG: 20 });
+  const short = rebalanceDay(low.store, AFTER_LUNCH);
+  assert.equal(short.left.calories, 150);
+  assert.match(short.note, /^With Homemade lasagna kept, .* g short of its protein target/);
+  const kidneys = withOwnMeal(
+    { calories: 750, proteinG: 0, carbsG: 100, fatG: 20 },
+    {
+      conditions: ["kidney_disease"],
+    },
+  );
+  assert.doesNotMatch(rebalanceDay(kidneys.store, AFTER_LUNCH).note, /short of its protein/);
+});
+
+test("with only chosen meals left there is nothing to rebalance, and it says why", () => {
+  const { store, swapIn } = withOwnMeal();
+  swapIn("Apple", 3);
+  assert.equal(rebalanceOffer(store, AFTER_LUNCH), null);
+  assert.throws(() => rebalanceDay(store, AFTER_LUNCH), /ones you chose/);
+});
+
+test("a replanned meal at the time of a chosen one is sent back", () => {
+  const { store } = withOwnMeal();
+  const day = rebalanceDay(store, AFTER_LUNCH);
+  const at = (suggestedTime: string) =>
+    checkRebalance({ meals: [dinner({ ...day.aim, slot: "Snack", suggestedTime })] }, day, [])
+      .problems;
+  assert.match(at("18:35").join(), /overlaps Homemade lasagna at 18:30/);
+  assert.deepEqual(at("20:30"), []);
+});
+
+test("a plan saved with no swap on its meals is rebalanced as before", () => {
+  const store = storeWith(planFor(TODAY));
+  store.saveMealLog(logged({ replaces: { slot: "Lunch", title: "Lunch bowl" } }));
+  const day = rebalanceDay(store, AFTER_LUNCH);
+  assert.deepEqual(day.open, [2]);
+  assert.doesNotMatch(rebalancePrompt(day, store), /chosenByUser/);
 });
