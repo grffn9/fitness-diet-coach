@@ -24,13 +24,16 @@ const squat = (intensity: string) => ({
 /** The pain and soreness flags after 100 kg squats on Dec 7, and what stops the next squats. */
 function after(checkIns: CheckIn[], next = "105 kg @ RPE 7") {
   const flags = recoveryFlags(checkIns, TODAY);
-  const recent = checkIns.map((checkIn) => ({
-    date: checkIn.date,
-    checkIn,
-    ...(checkIn.date === PAIN.date
-      ? { plan: { date: checkIn.date, workout: squat("100 kg @ RPE 7") } as unknown as DayPlan }
-      : {}),
-  }));
+  const plan = (date: string) => ({ date, workout: squat("100 kg @ RPE 7") }) as unknown as DayPlan;
+  const recent = [
+    // The same squats a few days before, for when those on Dec 7 were skipped.
+    { date: "2026-12-04", plan: plan("2026-12-04") },
+    ...checkIns.map((checkIn) => ({
+      date: checkIn.date,
+      checkIn,
+      ...(checkIn.date === PAIN.date ? { plan: plan(checkIn.date) } : {}),
+    })),
+  ];
   return {
     flags: flags.filter((f) => f.startsWith("reported_pain") || f === "severe_soreness"),
     problems: checkWorkoutSafety(profile(), squat(next), { trainingDay: true, flags, recent }),
