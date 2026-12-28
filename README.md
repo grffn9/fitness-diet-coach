@@ -90,7 +90,7 @@ The container runs `src/main.ts` directly on Node 24+ as an unprivileged user, b
 
 Compose passes on every setting in `.env.example` except `HOST` and `APP_DATA_DIR`, which it sets itself. After changing `.env`, run `docker compose up -d` again to apply it.
 
-If one account's `users/<id>/coach.json` can't be read, only that account stops working: everyone else keeps their pages and nightly plans, and the log names the file, at most once an hour. Once the file is fixed the account works again without a restart. The server won't start without a readable `auth.json`, since nobody could sign in.
+If one account's `users/<id>/coach.json` can't be read, only that account stops working: everyone else keeps their pages and nightly plans, and the log names the file, at most once an hour. Once the file is fixed the account works again without a restart. The server won't start without a readable `auth.json`, since nobody could sign in. A file that is valid JSON but the wrong shape, such as a list where the plans by date belong, counts as unreadable too, and is left as it is.
 
 Or build and run with `docker` directly:
 
