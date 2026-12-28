@@ -24,6 +24,7 @@ import {
   cookingRules,
   dietRules,
   drinkingAllowance,
+  meatWithDairy,
   mentionsAlcohol,
   plannedDietStyle,
 } from "./nutrition.ts";
@@ -565,6 +566,14 @@ function inspectItemRules(
       if (label.startsWith("dislike:")) softWarnings.add(`${text} (${label})`);
       else hardReasons.add(label);
     }
+  }
+
+  const mixed = meatWithDairy(profile, dish, item.modifications);
+  if (mixed) {
+    problems.push(
+      `breaks the user's rules: '${mixed.foods.join("' with '")}' (${mixed.label}). Replace or fix it.`,
+    );
+    hardReasons.add(mixed.label);
   }
 
   // The reason can name an allergen that the dish's own words leave out.

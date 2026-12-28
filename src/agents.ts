@@ -634,8 +634,10 @@ export const CONSTRAINT_TEXT: Record<string, string> = {
   pork_free: "no pork",
   low_sodium: "low sodium",
   low_fodmap: "low FODMAP",
-  halal: "halal",
-  kosher: "kosher (no pork or shellfish, never meat with dairy)",
+  halal:
+    "halal (no pork or anything made from it, such as bacon, ham, lard, pepperoni or chorizo, unless it's made from another meat or labelled halal; no alcohol in drinks or cooking, wine and mirin included; no blood; only halal meat and gelatin)",
+  kosher:
+    "kosher (no pork, rabbit or shellfish, no fish without fins and scales such as catfish or eel, never meat or poultry with dairy in one meal)",
 };
 
 /**
