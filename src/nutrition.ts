@@ -226,7 +226,9 @@ export function dailyTargets(
     if (profile.goal === "lose_fat" || profile.goal === "recomposition") {
       if (rate > -0.1 && profile.goal === "lose_fat" && mayCut) {
         calories -= 150;
-        why.push(`Weight is flat (${rate} kg/week) over recent weeks: −150 kcal.`);
+        why.push(
+          `Weight is ${rate > 0 ? "rising" : "flat"} (${rate} kg/week) over recent weeks: −150 kcal.`,
+        );
       } else if (pct < -1) {
         calories += 150;
         why.push(`Losing over 1% a week (${rate} kg/week): +150 kcal to protect muscle.`);
@@ -234,7 +236,7 @@ export function dailyTargets(
     } else if (profile.goal === "build_muscle" || profile.goal === "strength") {
       if (rate < 0.05) {
         calories += 150;
-        why.push(`Weight isn't rising (${rate} kg/week): +150 kcal.`);
+        why.push(`Weight ${rate > 0 ? "is barely" : "isn't"} rising (${rate} kg/week): +150 kcal.`);
       } else if (pct > 0.5 && mayCut) {
         calories -= 100;
         why.push(`Gaining over 0.5% a week (${rate} kg/week): −100 kcal to limit fat gain.`);

@@ -868,7 +868,9 @@ export function createServer(deps: ServerDeps): http.Server {
         }
         case "POST /api/checkin": {
           const { store } = requireUserContext(req);
-          const checkIn = store.saveCheckIn(parseCheckIn(await readJson(req)));
+          const checkIn = store.saveCheckIn(
+            parseCheckIn(await readJson(req), store.profile?.units),
+          );
           return sendJson(res, 200, checkIn, cors);
         }
         case "GET /api/readiness": {
