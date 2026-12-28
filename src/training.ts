@@ -267,7 +267,7 @@ export const FLAG_RULES: Record<string, string> = {
   ot_pt:
     "Active OT/PT: incorporate the user's prescribed OT/PT exercises/routines into the session and strictly obey all clinician restrictions.",
   needs_clearance:
-    "Clinician-clearance hold: keep intensity at RPE 6 or below, avoid heavy axial loading, maximal lifts, and plyometrics until a clinician clears harder training.",
+    "Clinician-clearance hold: keep intensity at RPE 6 or below, avoid heavy axial loading, maximal lifts, and plyometrics (jumps, hops, bounds, skipping) until a clinician clears harder training.",
 };
 
 /** The highest RPE each condition allows, cleared or not. Keep in step with FLAG_RULES. */
@@ -2300,15 +2300,28 @@ const EXERCISE_EQUIPMENT_PATTERNS: [EquipmentCategory, RegExp][] = [
 ];
 
 /**
- * Hops, bounds, drops and rope skipping: jumping under other names. "Bike, skip if sore", "no
- * hopping", hip-hop and yoga's bound angle pose aren't.
+ * Hops, bounds, leaps, drops and rope skipping: jumping under other names. "Bike, skip if sore",
+ * "skip the last set", "no hopping", "hop on the bike", hip-hop and yoga's bound angle pose aren't.
  */
 const HOPPING = new RegExp(
-  String.raw`(?<!\b(?:no|not|without|avoid) )\b(?:(?<!\bhip[- ])hop(?:s|ping)?` +
-    String.raw`|bounding|bounds?(?! (?:\w+ ){0,2}(?:angle|pose|lotus)\b)` +
-    String.raw`|depth[- ]?drops?|double[- ]?unders?` +
-    String.raw`|(?:skipping|skips|(?<=^\s*|\b(?:rope|power|high|[ab])[- ])skip|skip(?=[- ]rope))` +
-    String.raw`(?! (?:if|when|the|any|this|that|it)\b))\b`,
+  String.raw`(?<!\b(?:no|non|not|don['’]?t|never|without|avoid(?:ing)?|instead of|rather than)[- ](?:(?:[\w-]+,? ){1,3}or )?)\b(?:` +
+    [
+      String.raw`(?<!\bhip[- ])hop(?:s|ping)?(?![- ]free\b)` +
+        String.raw`(?! (?:back )?(?:on|onto|off|in|into) (?:(?:the|a|an|your) )?(?:[\w-]+ )?(?:bike|cycle|treadmill|rower|elliptical|cross[- ]?trainer|machine|stepper|pool|shower|scales?)\b)`,
+      String.raw`hopscotch|pogos?|leap(?:s|ing)?|bounding`,
+      String.raw`(?<!\btime[- ])bounds?(?! (?:\w+ ){0,2}(?:angle|pose|lotus)\b)`,
+      String.raw`depth[- ]?drops?|(?:single|double|triple)[- ]?unders?|speed[- ]ropes?`,
+      String.raw`(?:jump|skip)rop(?:es?|ing)|skip(?=[- ]rop(?:e|ing)\b)`,
+      // The movement, not leaving something out: "rope skipping", "skipping 2 min", "A-skips".
+      String.raw`(?:skipping|skips)(?! (?:the|any|this|that|it)\b)(?!(?<=, \w+) (?:if|when)\b)`,
+      String.raw`(?<=\b(?:rope|power|high|knees?|[abc])[- ])skip`,
+      // "Skip" alone may be either, so it has to start the text, maybe after "3 x 5", or come with
+      // how to do it.
+      String.raw`(?<=^[\s\d.)x×*•-]{0,12}|\b(?:light|easy|gentle|slow|fast|quick|forward|backward|lateral|side|min|mins|minutes?|s|secs?|seconds?|and|or|then)[- ])skip` +
+        String.raw`(?! (?:if|when|unless|the|any|all|this|that|these|those|it|your|today|as|entirely|to (?:the|step|next))\b| (?:(?:a|an|one|last|next|first|final|second|third|extra) )+(?:\w+ )?(?:sets?|rounds?|reps?|exercises?|days?|sessions?)\b)`,
+      String.raw`skip(?= (?:for (?:\d|an?\b|one\b)|in place\b|on the spot\b|(?:for|back)wards?\b))`,
+    ].join("|") +
+    String.raw`)\b`,
   "i",
 );
 
@@ -2480,6 +2493,7 @@ export function inspectWorkout(
     if (
       guardrails.clearanceHold &&
       (isHeavyAxialLift(name) ||
+        HOPPING.test(name) ||
         /\b(jumps?|jumping|plyo|plyometrics?|burpees?|box jumps?|sprints?|hiit|1rm|cleans?|snatch(es)?)\b/i.test(
           name,
         ))

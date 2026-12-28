@@ -1098,6 +1098,54 @@ test("a knee or ankle injury blocks jumping under its other names", () => {
   assert.deepEqual(problemsFor({}, { name: "Skater hops" }), []);
 });
 
+test("a clearance hold and a knee or ankle rule block hopping and skipping alike", () => {
+  const broken = [
+    ...["Hop", "Hops", "Single-leg hops", "Single leg hop", "Hopping in place", "Hop on one leg"],
+    ...["Hop onto a low box", "Hop on the spot", "Bunny hops", "Hopscotch", "Pogos", "Pogo hops"],
+    ...["Bounding", "Lateral bounds", "Alternating leg bounds", "Skater leaps", "Leaping lunge"],
+    ...["Skip", "Skips", "Skipping", "Skipping if pain-free", "Skip for 60 seconds", "Skip, 2 min"],
+    ...["Skip one minute", "5 min light skipping", "2 min easy skip", "1 min skip", "Light skip"],
+    ...["March and skip", "Jog, skip in place", "Marching skip for 1 min", "High-knee skips"],
+    ...["A-skip", "A-skips", "A skips", "B-skips", "C-skip", "Power skip", "High knee skip"],
+    ...["Skip rope", "Skip-rope", "Skiprope", "Skipping rope", "Rope skipping", "Rope skip"],
+    ...["Jump rope", "Jump-rope", "Jumprope", "Jumping rope", "Speed rope", "Skip roping"],
+    ...["Double-unders", "Single unders", "Depth drops", "No-equipment hops"],
+  ];
+  const fine = [
+    ...["Goblet squat", "Step-ups", "Marching in place", "Hip-hop dance", "Hip hop cardio"],
+    ...["Easy bike, skip if sore", "Easy bike, skipping if sore", "Leg press, skip the last set"],
+    ...["Skip the last set", "Skip last set", "Skip this if it hurts", "Skip if it hurts"],
+    ...["Skip a set if tired", "Skip the last set if sore", "Skip to the next exercise"],
+    ...["Marching, no hopping", "Step touch without hopping", "March instead of skipping"],
+    ...["Side steps, no running or hopping", "Don't hop", "Hop-free step touch"],
+    ...["Hop on the bike for 5 minutes", "Hop on a stationary bike", "Hop off the treadmill"],
+    ...["Reclined bound angle pose", "Time-bound plank", "Battle ropes", "Hopeful stretch"],
+  ];
+  for (const condition of [
+    { conditions: ["heart_condition"] },
+    { conditions: ["pregnancy"] },
+    { medicalNotes: "8 weeks postpartum" },
+  ]) {
+    const held = { ...condition, doctorCleared: false };
+    assertChecked(held, /clinician-clearance hold/, broken, fine);
+    for (const name of broken) {
+      assert.deepEqual(problemsFor({ ...held, doctorCleared: true }, { name }), [], name);
+    }
+  }
+  assertChecked({ injuries: "torn meniscus" }, /knee restriction/, broken, fine);
+  assertChecked({ injuries: "ankle sprain" }, /ankle restriction/, broken, fine);
+});
+
+test("a clearance hold checks the warm-up and cool-down for hopping and skipping", () => {
+  const p = profile({ conditions: ["heart_condition"], doctorCleared: false });
+  const ctx = { trainingDay: true, flags: medicalFlags(p), recent: [] };
+  const plan = { ...WORKOUT, exercises: [], warmup: ["2 min easy skip"], cooldown: ["Pogos"] };
+  assert.deepEqual(
+    checkWorkoutSafety(p, plan, ctx).map((problem) => problem.split(": ")[1]),
+    ['"2 min easy skip"', '"Pogos"'],
+  );
+});
+
 test("a shoulder injury blocks a behind-neck press without the word 'the'", () => {
   assertChecked(
     { injuries: "rotator cuff tear" },
