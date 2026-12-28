@@ -823,6 +823,7 @@ interface Load {
 }
 
 export interface RecentLoad extends Load {
+  /** The sets done with this load. `recentSets` has the latest number, with a load or without. */
   sets: number;
 }
 
@@ -854,15 +855,73 @@ export interface WorkoutGuardrails {
   maxSetsPerExercise: number;
   maxTotalSets: number;
   recentLoads: Map<string, RecentLoad>;
+  /** The sets of each exercise the last time it was done, whether or not it had a load. */
+  recentSets: Map<string, number>;
+  /** Every load of an exercise in the history window, from sessions like the one that set its last. */
+  windowLoads: Map<string, Load[]>;
   rules: string[];
 }
 
+/** The singular of an English word, so "rows" and "row", "raises" and "raise" meet. */
+function singular(word: string): string {
+  if (/^fl(?:ye|ie)s?$/.test(word)) return "fly";
+  if (/^[a-z]{2,}ies$/.test(word)) return `${word.slice(0, -3)}y`;
+  if (/^[a-z]+(?:ch|sh|ss|x)es$/.test(word)) return word.slice(0, -2);
+  return /^[a-z]+[^\Ws]s$/.test(word) ? word.slice(0, -1) : word;
+}
+
+/** Other spellings of the same words, after the words are singular. */
+const SPELLINGS: [RegExp, string][] = [
+  [/\bdbs?\b|\bdumb bell\b/g, "dumbbell"],
+  [/\bkbs?\b|\bkettle bell\b/g, "kettlebell"],
+  [/\bbb\b|\bbar bell\b/g, "barbell"],
+  [/\brdl\b/g, "romanian deadlift"],
+  [/\bohp\b/g, "overhead press"],
+  [/\b(push|pull|chin|sit|step) up\b/g, "$1up"],
+  [/\b(push|pull) down\b/g, "$1down"],
+  [/\b(bent|pull) over\b/g, "$1over"],
+  [/\bdead lift\b/g, "deadlift"],
+  [/\bkick back\b/g, "kickback"],
+  [/\bskull crusher\b/g, "skullcrusher"],
+  [/\bbody weight\b/g, "bodyweight"],
+  [/\b(?:one|single|1) (arm|leg)(?:ed|ged)?\b/g, "single $1"],
+  [/\b(?:resistance band|banded)\b/g, "band"],
+];
+
+/** Words about equipment, angle, position or grip, which people put before or after the lift. */
+const QUALIFIERS =
+  /(?<!\S)(?:barbell|dumbbell|kettlebell|(?:ez|trap|hex) bar|cable|smith|machine|band|bodyweight|incline|decline|seated|standing|lying|single (?:arm|leg)|(?:close|wide|narrow|medium|neutral|reverse|mixed|overhand|underhand|supinated|pronated|hammer|snatch) grip)(?!\S)/g;
+
+/**
+ * The key that one exercise has under small changes of its name: case, accents, plurals, hyphens
+ * and word order, as in "Barbell bench press" and "Bench press (barbell)". Every word that could
+ * make it another lift stays, so an incline, dumbbell or close-grip press keeps its own key.
+ */
 function normalizeExerciseName(name: string): string {
-  return name
+  const plain = name
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f\ufe0e\ufe0f]/g, "")
+    .normalize("NFC")
     .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+    .replace(/['’](?=s\b)|(?<=s)['’]/g, "");
+  // What stands in brackets, or after a comma or a dash, describes the lift: "Press, incline".
+  const inBrackets: string[] = [];
+  const outside = plain.replace(/\(([^()]*)\)/g, (_, inside: string) => {
+    inBrackets.push(inside);
+    return " ";
+  });
+  const [lift = "", ...described] = outside.split(/,\s|\s[-–—]\s/);
+  const words = [...inBrackets, ...described, lift]
+    .join(" ")
+    .split(/[^\p{L}\p{M}\p{N}]+/u)
+    // A flat bench is the usual one, so naming it changes nothing.
+    .filter((word) => word && !/^(?:with|using|the|flat)$/.test(word))
+    .map(singular)
+    .join(" ");
+  const spelled = SPELLINGS.reduce((text, [from, to]) => text.replace(from, to), words);
+  const qualifiers = [...new Set(spelled.match(QUALIFIERS))].sort();
+  const rest = spelled.replace(QUALIFIERS, " ").split(" ").filter(Boolean);
+  return [...qualifiers, ...rest].join(" ") || plain.trim();
 }
 
 const LB_PER_KG = 2.20462;
@@ -988,26 +1047,18 @@ function progressionLimit(prev: Load, unit: LoadUnit): number {
 }
 
 /**
- * The load that caps `unit` during a hold: `prev`, or a recent load that `prev` only restates in
- * the other unit. Without the second, rounding up at each change of unit would add weight: 2 kg,
- * 5 lb, 2.5 kg and so on.
+ * The load that caps `unit` during a hold: `prev`, or one of `windowLoads` that `prev` only
+ * restates in the other unit. Without the second, rounding up at each change of unit would add
+ * weight: 2 kg, 5 lb, 2.5 kg and so on.
  */
-function holdBaseline(name: string, prev: Load, unit: LoadUnit, recent: RecentDay[]): Load {
+function holdBaseline(prev: Load, unit: LoadUnit, windowLoads: Load[]): Load {
   if (unit === prev.unit) return prev;
-  const key = normalizeExerciseName(name);
-  const restated = recent
-    .flatMap(({ plan }) => [
-      ...(plan?.workout.exercises ?? []),
-      ...(plan?.workout.extraSessions ?? []).flatMap((s) => s.exercises),
-    ])
-    .filter((ex) => normalizeExerciseName(ex.name) === key)
-    .flatMap((ex) => parseLoad(ex.intensity) ?? [])
-    .filter(
-      (load) =>
-        load.unit === unit &&
-        load.value <= loadInUnit(prev.value, prev.unit, unit) &&
-        prev.value <= loadInUnit(load.value, unit, prev.unit),
-    );
+  const restated = windowLoads.filter(
+    (load) =>
+      load.unit === unit &&
+      load.value <= loadInUnit(prev.value, prev.unit, unit) &&
+      prev.value <= loadInUnit(load.value, unit, prev.unit),
+  );
   return restated.sort((a, b) => a.value - b.value)[0] ?? prev;
 }
 
@@ -1102,14 +1153,32 @@ const isLightDay = ({
 }: Pick<DayPlan, "workout"> & Partial<Pick<DayPlan, "flags">>): boolean =>
   workout.rest || flags.some((f) => f.startsWith("deload") || f.startsWith("readiness"));
 
+/** The most sets of each exercise in the first of `days` that has it. */
+function lastSets(days: ExerciseItem[][]): Map<string, number> {
+  const last = new Map<string, number>();
+  for (const exercises of days) {
+    const sets = new Map<string, number>();
+    for (const ex of exercises) {
+      const key = normalizeExerciseName(ex.name);
+      if (key) sets.set(key, Math.max(ex.sets, sets.get(key) ?? 0));
+    }
+    for (const [key, most] of sets) if (!last.has(key)) last.set(key, most);
+  }
+  return last;
+}
+
 /**
- * The load of each exercise that the next one is measured from: the latest from a session that
- * wasn't reported skipped. A session with no answer counts as done, as in the rotation. Loads from
+ * The load and sets of each exercise that the next ones are measured from: the latest from a
+ * session that wasn't reported skipped. A session with no answer counts as done, as in the rotation. Loads from
  * light days count only for exercises no normal day had, so a deload never lowers the usual load.
  * Main sessions come before extra ones, so a lighter evening variation doesn't cap the next
- * workout, and days in `recent` come before `older` ones.
+ * workout, and days in `recent` come before `older` ones. Sets take the higher of the two, so an
+ * exercise in both can be repeated as it was.
  */
-function lastLoads(recent: RecentDay[], older: RecentDay[]): Map<string, RecentLoad> {
+function lastDone(
+  recent: RecentDay[],
+  older: RecentDay[],
+): Pick<WorkoutGuardrails, "recentLoads" | "recentSets" | "windowLoads"> {
   const sessionsOf = (days: RecentDay[], light: boolean) => {
     const planned = [...days]
       .sort((a, b) => b.date.localeCompare(a.date))
@@ -1125,23 +1194,42 @@ function lastLoads(recent: RecentDay[], older: RecentDay[]): Map<string, RecentL
       const skipped = new Set(
         checkIn?.extraSessions?.filter((s) => s.status === "skipped").map((s) => s.key),
       );
-      return extraSessions.filter((_, i) => !skipped.has(keys[i] ?? "")).map((s) => s.exercises);
+      return [
+        extraSessions.filter((_, i) => !skipped.has(keys[i] ?? "")).flatMap((s) => s.exercises),
+      ];
     });
-    return [...main, ...extra];
+    return { main, extra };
   };
-  const loads = new Map<string, RecentLoad>();
-  for (const exercises of [false, true].flatMap((light) => [
-    ...sessionsOf(recent, light),
-    ...sessionsOf(older, light),
-  ])) {
-    for (const ex of exercises) {
-      const key = normalizeExerciseName(ex.name);
-      if (!key || loads.has(key)) continue;
-      const load = parseLoad(ex.intensity);
-      if (load) loads.set(key, { value: load.value, unit: load.unit, sets: ex.sets });
+  const recentLoads = new Map<string, RecentLoad>();
+  const recentSets = new Map<string, number>();
+  const windowLoads = new Map<string, Load[]>();
+  const fromLight = new Map<string, boolean>();
+  for (const light of [false, true]) {
+    for (const days of [recent, older]) {
+      const { main, extra } = sessionsOf(days, light);
+      const sets = [lastSets(main), lastSets(extra)];
+      for (const key of sets.flatMap((last) => [...last.keys()])) {
+        if (recentSets.has(key)) continue;
+        recentSets.set(key, Math.max(...sets.map((last) => last.get(key) ?? 0)));
+      }
+      for (const ex of [...main, ...extra].flat()) {
+        const key = normalizeExerciseName(ex.name);
+        if (!key) continue;
+        const load = parseLoad(ex.intensity);
+        if (!load) continue;
+        if (!recentLoads.has(key)) {
+          recentLoads.set(key, { ...load, sets: ex.sets });
+          fromLight.set(key, light);
+        }
+        if (days === recent && fromLight.get(key) === light) {
+          const loads = windowLoads.get(key);
+          if (loads) loads.push(load);
+          else windowLoads.set(key, [load]);
+        }
+      }
     }
   }
-  return loads;
+  return { recentLoads, recentSets, windowLoads };
 }
 
 /**
@@ -1207,7 +1295,7 @@ export function workoutGuardrails(
 
   const inRecent = new Set(recent.map((day) => day.date));
   const older = past?.days.filter((day) => day.date < past.date && !inRecent.has(day.date)) ?? [];
-  const recentLoads = lastLoads(recent, older);
+  const done = lastDone(recent, older);
   const timeOff = past !== undefined && hadTimeOff(past);
 
   const rules: string[] = [];
@@ -1232,7 +1320,7 @@ export function workoutGuardrails(
     );
   } else if (holdOrReduce && !recovery) {
     rules.push(
-      `Hold or reduce progression due to recent pain, fatigue, or missed sessions (RPE <= ${maxRpe}, no load increases).`,
+      `Hold or reduce progression due to recent pain, fatigue, or missed sessions (RPE <= ${maxRpe}, no load increases, no added sets).`,
     );
   } else if (!holdOrReduce && timeOff) {
     rules.push(
@@ -1246,12 +1334,12 @@ export function workoutGuardrails(
   if (restDay) {
     const { kg, lb } = REST_DAY_LIGHT_LOAD;
     rules.push(
-      `Rest day: no lifting, only easy recovery and prescribed OT/PT work. RPE <= ${maxRpe}, max ${maxSetsPerExercise} sets/exercise${recovery ? ", no load increases" : ""}. Include an RPE in the intensity of any exercise using more than ${kg} kg (${lb} lb). Follow clinician restrictions in all cases.`,
+      `Rest day: no lifting, only easy recovery and prescribed OT/PT work. RPE <= ${maxRpe}, max ${maxSetsPerExercise} sets/exercise${recovery ? ", no load increases, no added sets" : ""}. Include an RPE in the intensity of any exercise using more than ${kg} kg (${lb} lb). Follow clinician restrictions in all cases.`,
     );
   } else if (recovery) {
     const { kg, lb } = REST_DAY_LIGHT_LOAD;
     rules.push(
-      `Readiness limit: RPE <= ${maxRpe}, max ${maxSetsPerExercise} sets/exercise, no load increases. Use lighter loads and include an RPE in each working exercise's intensity, and in an extra session's for any lift or weight over ${kg} kg (${lb} lb). Follow clinician restrictions in all cases.`,
+      `Readiness limit: RPE <= ${maxRpe}, max ${maxSetsPerExercise} sets/exercise, no load increases, no added sets. Use lighter loads and include an RPE in each working exercise's intensity, and in an extra session's for any lift or weight over ${kg} kg (${lb} lb). Follow clinician restrictions in all cases.`,
     );
   }
   rules.push(`Time bound: fit within ${minutes} minutes (max ${maxTotalSets} total working sets).`);
@@ -1267,7 +1355,7 @@ export function workoutGuardrails(
     maxRpe,
     maxSetsPerExercise,
     maxTotalSets,
-    recentLoads,
+    ...done,
     rules,
   };
 }
@@ -2329,7 +2417,8 @@ export function inspectWorkout(
         );
       }
     }
-    const prev = guardrails.recentLoads.get(normalizeExerciseName(ex.name));
+    const key = normalizeExerciseName(ex.name);
+    const prev = guardrails.recentLoads.get(key);
     const load = parseLoad(ex.intensity, prev);
     if (guardrails.restDay && rpe === null && load && load.value > REST_DAY_LIGHT_LOAD[load.unit]) {
       breaksLimit(`"${ex.name}" (${ex.intensity}) needs an RPE to check the rest-day limit`);
@@ -2361,29 +2450,30 @@ export function inspectWorkout(
         `"${ex.name}" sets (${ex.sets}) exceeds limit (${guardrails.maxSetsPerExercise} sets)`,
       );
     }
-    if (prev) {
-      if (load) {
-        const held = holdBaseline(ex.name, prev, load.unit, ctx.recent);
-        const noIncrease = guardrails.holdOrReduce || guardrails.timeOff;
-        if (noIncrease && load.value > loadInUnit(held.value, held.unit, load.unit)) {
-          breaksLimit(
-            `"${ex.name}" load (${load.value} ${load.unit}) increases over recent (${held.value} ${held.unit}) ${guardrails.holdOrReduce ? "during hold/deload" : "after two weeks or more without training"}`,
-          );
-        } else if (!noIncrease && load.value > progressionLimit(prev, load.unit)) {
-          breaksLimit(
-            `"${ex.name}" load (${load.value} ${load.unit}) exceeds progression bound from ${prev.value} ${prev.unit}`,
-          );
-        }
-      }
-      if (guardrails.holdOrReduce && ex.sets > prev.sets) {
-        problems.push(
-          `"${ex.name}" sets (${ex.sets}) increases over recent (${prev.sets}) during hold/deload`,
+    if (prev && load) {
+      const held = holdBaseline(prev, load.unit, guardrails.windowLoads.get(key) ?? []);
+      const noIncrease = guardrails.holdOrReduce || guardrails.timeOff;
+      if (noIncrease && load.value > loadInUnit(held.value, held.unit, load.unit)) {
+        breaksLimit(
+          `"${ex.name}" load (${load.value} ${load.unit}) increases over recent (${held.value} ${held.unit}) ${guardrails.holdOrReduce ? "during hold/deload" : "after two weeks or more without training"}`,
         );
-      } else if (ex.sets > prev.sets + 2) {
-        problems.push(
-          `"${ex.name}" sets (${ex.sets}) exceeds progression bound from ${prev.sets} sets`,
+      } else if (!noIncrease && load.value > progressionLimit(prev, load.unit)) {
+        breaksLimit(
+          `"${ex.name}" load (${load.value} ${load.unit}) exceeds progression bound from ${prev.value} ${prev.unit}`,
         );
       }
+    }
+    // Sets are limited without a load too, as for push-ups, planks and runs.
+    const setsBefore = guardrails.recentSets.get(key);
+    if (setsBefore === undefined) continue;
+    if (guardrails.holdOrReduce && ex.sets > setsBefore) {
+      problems.push(
+        `"${ex.name}" sets (${ex.sets}) increases over recent (${setsBefore}) during hold/deload`,
+      );
+    } else if (ex.sets > setsBefore + 2) {
+      problems.push(
+        `"${ex.name}" sets (${ex.sets}) exceeds progression bound from ${setsBefore} sets`,
+      );
     }
   }
 
