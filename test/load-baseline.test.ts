@@ -76,7 +76,7 @@ const accepts = (load: string, days: RecentDay[], why: string) =>
 const refuses = (load: string, days: RecentDay[], from: string) => {
   const found = problems(load, days);
   assert.equal(found.length, 1, `${load}: ${found.join("; ")}`);
-  assert.ok(found[0]?.includes(from), found[0]);
+  assert.ok(found.join().includes(from), found.join());
 };
 
 test("a skipped session never sets the last load", () => {
