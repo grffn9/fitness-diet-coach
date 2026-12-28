@@ -2,6 +2,7 @@ import type {
   CheckIn,
   DayPlan,
   Equipment,
+  ExerciseItem,
   ExtraSession,
   HistoryDay,
   Profile,
@@ -589,23 +590,60 @@ export function recoverySessionReason(session: string, readiness: Readiness): st
   return overlappingLoad >= 50 ? "Recent external workouts loaded the same muscles." : null;
 }
 
+/**
+ * How far back sessions count toward a deload or the adherence flag. Ten days hold the last three
+ * sessions of someone who trains twice a week; longer ago, the time off has been rest enough.
+ */
+const RECENT_SESSION_DAYS = 10;
+
+/** The effort (RPE) from which a session counts as hard. */
+const HARD_RPE = 9;
+
+/** Whether the day's main session was trained. A day saved with only an effort was. */
+const trainedMain = ({ workout, rpe }: CheckIn): boolean =>
+  workout === "done" || workout === "partial" || (!workout && rpe !== undefined);
+
+/** How many of the day's extra sessions were trained at RPE 9 or above. */
+const hardExtras = ({ extraSessions = [] }: CheckIn): number =>
+  extraSessions.filter((s) => s.status !== "skipped" && (s.rpe ?? 0) >= HARD_RPE).length;
+
+/**
+ * Whether two or more of the last three sessions in newest-first check-ins were hard. Easier extra
+ * sessions are left out, so a nightly stretch never hides the hard sessions before it.
+ */
+function needsDeload(newestFirst: CheckIn[]): boolean {
+  const lastThree = newestFirst
+    .flatMap((c) => [
+      ...Array.from({ length: hardExtras(c) }, () => true),
+      ...(trainedMain(c) ? [(c.rpe ?? 0) >= HARD_RPE] : []),
+    ])
+    .slice(0, 3);
+  return lastThree.filter(Boolean).length >= 2;
+}
+
+/** The skipped main sessions in newest-first check-ins since the third-last one trained. */
+function recentSkips(newestFirst: CheckIn[]): number {
+  const thirdLast = newestFirst.filter(trainedMain)[2];
+  const since = thirdLast ? newestFirst.slice(0, newestFirst.indexOf(thirdLast)) : newestFirst;
+  return since.filter((c) => c.workout === "skipped").length;
+}
+
 /** Recovery signals from recent check-ins that should lighten the next session. */
 export function recoveryFlags(checkIns: CheckIn[], today: string): string[] {
-  const recent = checkIns
+  const newestFirst = checkIns
     .filter((c) => c.date <= today)
-    .sort((a, b) => b.date.localeCompare(a.date))
-    .slice(0, 7);
+    .sort((a, b) => b.date.localeCompare(a.date));
+  const recent = newestFirst.slice(0, 7);
+  const sessionsFrom = addDays(today, -RECENT_SESSION_DAYS);
   const flags: string[] = [];
   const open = sinceLastSession(recent);
   // Oldest first, so a later "easing off" reads as an update to the pain before it.
   const pain = [...new Set(open.map(reportedPain).filter(Boolean).reverse())].join("; ");
   if (pain) flags.push(`reported_pain: ${pain}`);
   if (latestSoreness(open) >= 3) flags.push("severe_soreness");
-  const hard = recent
-    .filter((c) => c.rpe !== undefined)
-    .slice(0, 3)
-    .filter((c) => (c.rpe ?? 0) >= 9).length;
-  if (hard >= 2) flags.push("deload: two or more of the last three sessions at RPE 9+");
+  if (needsDeload(newestFirst.filter((c) => c.date >= sessionsFrom))) {
+    flags.push("deload: two or more of the last three sessions at RPE 9+");
+  }
   const sleepFrom = addDays(today, -2);
   const sleep = recent.flatMap((c) =>
     c.date >= sleepFrom && c.sleepHours !== undefined ? [c.sleepHours] : [],
@@ -613,7 +651,7 @@ export function recoveryFlags(checkIns: CheckIn[], today: string): string[] {
   if (sleep.length >= 2 && sleep.reduce((a, b) => a + b, 0) / sleep.length < 6) {
     flags.push("low_sleep: under 6 hours on average lately");
   }
-  const skipped = recent.filter((c) => c.workout === "skipped").length;
+  const skipped = recentSkips(recent.filter((c) => c.date >= sessionsFrom));
   if (skipped >= 3) flags.push("adherence: several skipped sessions, keep it short and doable");
   return flags;
 }
@@ -625,10 +663,7 @@ export function recoveryFlags(checkIns: CheckIn[], today: string): string[] {
  * before it.
  */
 function sinceLastSession(newestFirst: CheckIn[]): CheckIn[] {
-  const last = newestFirst.findIndex(
-    ({ workout, rpe }) =>
-      workout === "done" || workout === "partial" || (!workout && rpe !== undefined),
-  );
+  const last = newestFirst.findIndex(trainedMain);
   return last < 0 ? newestFirst : newestFirst.slice(0, last + 1);
 }
 
@@ -787,7 +822,10 @@ export interface RecentLoad {
  */
 const REST_DAY = { maxRpe: 4, maxSetsPerExercise: 3, maxTotalSets: 18 };
 
-/** The heaviest weight a rest day's exercise may use without an RPE to show that it is easy. */
+/**
+ * The heaviest weight an exercise may use without an RPE to show that it is easy, on a rest day or
+ * in an extra session on a reduced day.
+ */
 const REST_DAY_LIGHT_LOAD = { kg: 5, lb: 10 };
 
 export interface WorkoutGuardrails {
@@ -889,7 +927,8 @@ export function workoutGuardrails(
       (c) =>
         c.workout === "skipped" ||
         c.workout === "partial" ||
-        (c.rpe ?? 0) >= 9 ||
+        (c.rpe ?? 0) >= HARD_RPE ||
+        hardExtras(c) > 0 ||
         reportedPain(c) !== "",
     );
   const holdOrReduce =
@@ -954,7 +993,7 @@ export function workoutGuardrails(
   }
   if (deload) {
     rules.push(
-      `Deload active: reduce volume (max ${maxSetsPerExercise} sets/exercise, <= ${maxTotalSets} total sets) and keep RPE <= ${maxRpe}.`,
+      `Deload active: reduce volume (max ${maxSetsPerExercise} sets/exercise, <= ${maxTotalSets} total sets in the main session) and keep RPE <= ${maxRpe}, in extra sessions too.`,
     );
   } else if (holdOrReduce && !recovery) {
     rules.push(
@@ -971,8 +1010,9 @@ export function workoutGuardrails(
       `Rest day: no lifting, only easy recovery and prescribed OT/PT work. RPE <= ${maxRpe}, max ${maxSetsPerExercise} sets/exercise${recovery ? ", no load increases" : ""}. Include an RPE in the intensity of any exercise using more than ${kg} kg (${lb} lb). Follow clinician restrictions in all cases.`,
     );
   } else if (recovery) {
+    const { kg, lb } = REST_DAY_LIGHT_LOAD;
     rules.push(
-      `Readiness limit: RPE <= ${maxRpe}, max ${maxSetsPerExercise} sets/exercise, no load increases. Use lighter loads and include an RPE in each working exercise's intensity. Follow clinician restrictions in all cases.`,
+      `Readiness limit: RPE <= ${maxRpe}, max ${maxSetsPerExercise} sets/exercise, no load increases. Use lighter loads and include an RPE in each working exercise's intensity, and in an extra session's for any lift or weight over ${kg} kg (${lb} lb). Follow clinician restrictions in all cases.`,
     );
   }
   rules.push(`Time bound: fit within ${minutes} minutes (max ${maxTotalSets} total working sets).`);
@@ -1845,6 +1885,19 @@ const FLAG_FORBIDDEN_EXERCISES: [string, RegExp, string][] = [
   ["pregnancy", /\bkick[- ]?boxing\b/i, "pregnancy restriction (no contact or fall risk)"],
 ];
 
+/**
+ * Whether an exercise lifts more than a light weight: one its text gives, or an unstated one on a
+ * barbell, dumbbell, cable or machine. Bodyweight, band and light therapy work isn't loaded.
+ */
+function isLoaded({ name, reps, intensity }: ExerciseItem): boolean {
+  const loads = [name, reps, intensity].flatMap((text) => parseLoad(text) ?? []);
+  if (loads.length) return loads.some(({ value, unit }) => value > REST_DAY_LIGHT_LOAD[unit]);
+  return (
+    isHeavyAxialLift(name) ||
+    EXERCISE_EQUIPMENT_PATTERNS.some(([kind, pattern]) => kind !== "band" && pattern.test(name))
+  );
+}
+
 interface SafetyContext {
   trainingDay: boolean;
   flags: string[];
@@ -2017,7 +2070,8 @@ export function inspectWorkout(
   const main = new Set(plan.exercises);
   for (const ex of allExercises) {
     const rpe = parseRpe(ex.intensity);
-    if (ctx.recovery === "reduced" && ctx.trainingDay && main.has(ex) && rpe === null) {
+    const needsRpe = main.has(ex) || isLoaded(ex);
+    if (ctx.recovery === "reduced" && ctx.trainingDay && needsRpe && rpe === null) {
       breaksLimit(`"${ex.name}" needs an RPE to check the readiness limit`);
     }
     if (guardrails.vigorousHold && rpe === null && !VIGOROUS.test(ex.name)) {
