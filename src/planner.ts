@@ -7,9 +7,11 @@ import {
   dailyTargets,
   DRINKING_AGE,
   drinkingAllowance,
+  MACRO_MISS,
   MEAL_COOLDOWN_DAYS,
   mealGuidance,
   mealLimits,
+  plannedDietStyle,
   weightTrend,
 } from "./nutrition.ts";
 import { dayIntake } from "./intake.ts";
@@ -172,9 +174,15 @@ export function trainingForDay(
  * check-ins and earlier plans in the day's own history window. The dashboard, plan builds and
  * dining all get their targets here, so they agree. The last weigh-in sets the weight even when it
  * is older than that window, but only those in the window make the trend. `profile` is the saved
- * one: a trip, place or gym-or-home choice changes none of this.
+ * one: a trip, place or gym-or-home choice changes none of this. `trainingDay` is set for a day
+ * already planned, whose workout decides whether it is one.
  */
-export function dayTargets(store: StoreReads, profile: Profile, date: string) {
+export function dayTargets(
+  store: StoreReads,
+  profile: Profile,
+  date: string,
+  trainingDay?: boolean,
+) {
   const from = addDays(date, -profile.historyDays);
   const checkIns = store.checkIns(from, date);
   const lastWeightKg = store.checkInsUpTo(date).findLast((c) => c.weightKg)?.weightKg;
@@ -184,7 +192,7 @@ export function dayTargets(store: StoreReads, profile: Profile, date: string) {
   const training = trainingForDay(profile, date, split, checkIns, plans);
   const targets = dailyTargets(profile, checkIns, {
     date,
-    trainingDay: training.trainingDay,
+    trainingDay: trainingDay ?? training.trainingDay,
     deferredRecovery: training.scheduled && training.recovery === "recovery",
     pregnancy: medical.includes("pregnancy"),
     lastWeightKg,
@@ -275,6 +283,93 @@ function keepMeals(
   };
 }
 
+/**
+ * What a day's targets were worked out from, kept on its plan. The numbers are there so a change to
+ * the app's own rules counts too, not only one to the profile. Check-ins are left out: a new one
+ * counts from the next build.
+ */
+function targetsFor(
+  profile: Profile,
+  date: string,
+  trainingDay: boolean,
+  weightKg: number,
+): { weightKg: number; key: string } {
+  const { calories, proteinG, carbsG, fatG } = dailyTargets(profile, [], {
+    date,
+    trainingDay,
+    pregnancy: medicalFlags(profile).includes("pregnancy"),
+    lastWeightKg: weightKg,
+  });
+  const settings = { ...profile, planMode: null, planTime: null };
+  const from = JSON.stringify([settings, calories, proteinG, carbsG, fatG]);
+  return { weightKg, key: createHash("sha256").update(from).digest("hex").slice(0, 16) };
+}
+
+/** Whether a plan's targets came from another profile, or from older rules. */
+function targetsChanged(plan: DayPlan, profile: Profile): boolean {
+  const saved = plan.targetsFor;
+  if (saved) {
+    return targetsFor(profile, plan.date, !plan.workout.rest, saved.weightKg).key !== saved.key;
+  }
+  // Older plans don't say. The diet rules cover the diet style and conditions, but not the app's
+  // own numbers for a pregnancy, so those are always worked out again.
+  const pregnancy = medicalFlags(profile).includes("pregnancy");
+  if (pregnancy) return true;
+  if (plan.dietRules && plan.dietRules !== dietRulesKey(profile, pregnancy)) return true;
+  const { carbsG, calories } = plan.meals.targets;
+  const wasKeto = carbsG * 4 < calories * 0.1;
+  return wasKeto !== (plannedDietStyle(profile) === "keto");
+}
+
+/** Says that the day's meals were sized to other targets, when it makes a real difference. */
+function targetsNote(meals: MealPlan, targets: Targets): string | undefined {
+  const old = meals.targets;
+  const far = (["calories", "proteinG", "carbsG", "fatG"] as const).some(
+    (key) => Math.abs(targets[key] - old[key]) > old[key] * 0.05,
+  );
+  if (!meals.meals.length || !far) return undefined;
+  const line = (t: Targets) =>
+    `${t.calories} kcal, ${t.proteinG} g protein, ${t.carbsG} g carbs and ${t.fatG} g fat`;
+  const next = meals.open
+    ? "The meals you've already chosen were sized to the old ones."
+    : "The meals below were sized to the old ones, so rebuild the day to fit the new ones.";
+  return `Your targets have changed since this day was planned, from ${line(old)} to ${line(targets)}. ${next}`;
+}
+
+/**
+ * A plan for `today` or later with the targets the profile and the app's rules give now, when
+ * either has changed since it was made, and a note that its meals were sized to other ones. The
+ * same plan otherwise, and for a day before `today`. The stored plan isn't changed: `keepMeals`
+ * needs the targets its meals were planned for.
+ */
+export function withCurrentTargets(
+  plan: DayPlan,
+  store: StoreReads,
+  profile: Profile,
+  today: string,
+): DayPlan {
+  if (plan.date < today || !targetsChanged(plan, profile)) return plan;
+  const trainingDay = !plan.workout.rest;
+  const { targets, trend } = dayTargets(store, profile, plan.date, trainingDay);
+  const { meals, issues, guidance } = plan.meals;
+  const limits = guidance ?? mealLimits(profile);
+  const misses = checkMealLimits(profile, meals, targets, limits);
+  const note = targetsNote(plan.meals, targets);
+  return {
+    ...plan,
+    meals: {
+      ...plan.meals,
+      targets,
+      // A miss of the old targets says nothing about these.
+      ...(issues
+        ? { issues: issues.filter((issue) => !MACRO_MISS.test(issue) || misses.includes(issue)) }
+        : {}),
+      ...(note ? { targetsNote: note } : {}),
+    },
+    targetsFor: targetsFor(profile, plan.date, trainingDay, trend.latestKg),
+  };
+}
+
 /** A day's meals with nothing chosen yet: its targets and limits, and the slots to ask about. */
 function askMeals(profile: Profile, targets: Targets, limits: MealLimits): MealPlan {
   return {
@@ -308,6 +403,20 @@ export function withCurrentWarnings(
     meals.guidance = { ...meals.guidance, maxDrinks, drinkingNote: note };
   }
   return { ...plan, meals };
+}
+
+/** A saved plan to show: its targets and its diet warnings as they are now. */
+export function currentPlan(
+  plan: DayPlan | null,
+  store: StoreReads,
+  profile: Profile,
+  today: string,
+): DayPlan | null {
+  return withCurrentWarnings(
+    plan && withCurrentTargets(plan, store, profile, today),
+    profile,
+    today,
+  );
 }
 
 /** Raised when a day's settings changed during every try at its plan, so none was saved. */
@@ -534,6 +643,7 @@ export class Planner {
       ...(place ? { place } : {}),
       ...(choice ? { trainingChoice: choice } : {}),
       dietRules,
+      targetsFor: targetsFor(homeProfile, date, trainingDay, trend.latestKg),
     };
   }
 }

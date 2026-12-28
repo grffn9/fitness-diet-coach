@@ -482,11 +482,16 @@ export interface MealPlan {
   guidance?: MealGuidance;
   /** Budget, time, drinking, timing or recipe problems the model didn't fix, from the app's check. */
   issues?: string[];
+  /**
+   * Says that the targets have changed since the meals were sized to them. Worked out when the plan
+   * is shown, never saved.
+   */
+  targetsNote?: string;
   /** Set once the person accepted a rebalance of the meals still to come after logging a meal. */
   rebalanced?: MealRebalance;
 }
 
-/** What an accepted rebalance changed in a day's meals. The targets are never changed. */
+/** What an accepted rebalance changed in a day's meals. */
 export interface MealRebalance {
   at: string;
   /** The model that wrote the rebalanced meals. */
@@ -570,6 +575,11 @@ export interface DayPlan {
   trainingChoice?: TrainingChoice;
   /** A hash of the diet rules its meals were planned for, to tell when they have changed. */
   dietRules?: string;
+  /**
+   * The weight its targets were worked out with, and a hash of the profile and the numbers it gives
+   * at that weight, to tell when either has changed. Missing on older plans.
+   */
+  targetsFor?: { weightKg: number; key: string };
 }
 
 /** One earlier day's main meals and workout, kept to avoid repeating them. */

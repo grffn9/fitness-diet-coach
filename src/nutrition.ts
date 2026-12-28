@@ -1550,6 +1550,9 @@ export function mealGuidance(meals: Meal[], limits: MealLimits): MealGuidance {
   };
 }
 
+/** The problems from `checkMealLimits` that are about the day's calorie and macro targets. */
+export const MACRO_MISS = /^meals (add up to \d+ kcal|have \d+ g )/;
+
 /**
  * Checks a day's meals against the calorie and macro targets and the user's budget, cooking and
  * eating time, drinking limit, eating times and recipes. Returns one line per problem, worded
