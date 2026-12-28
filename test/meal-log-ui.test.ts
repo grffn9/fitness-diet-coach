@@ -945,6 +945,54 @@ test("a photo and what's in it fill in tomorrow's swapped meal, saved only on Sa
   });
 });
 
+test("an estimate whose numbers don't add up warns before it's logged or saved as a swap", async () => {
+  const doubt = "The calories (5000) don't add up with the macros (606 kcal).";
+  const open = async (numberWarnings?: string[]) => {
+    const ui = harness(() => ({
+      body: {
+        ...burritoEstimate({ confidence: "low" }),
+        date: TODAY,
+        replaces: null,
+        warnings: [],
+        numberWarnings,
+        source: "description",
+        model: "Vision model",
+      },
+    }));
+    ui.setState(stateWith(planFor(TODAY)));
+    ui.render();
+    return ui;
+  };
+  const banners = (ui: Awaited<ReturnType<typeof open>>) =>
+    all(ui.card(), (n) => n.className === "banner warn").map(text);
+
+  for (const [warnings, shown] of [
+    [[doubt], 1],
+    [[], 0],
+    [undefined, 0],
+  ] as const) {
+    const log = await open(warnings && [...warnings]);
+    await log.button(/log a meal/i).fire("click");
+    vm.runInContext('mealLog.note = "burrito bowl"', log.context);
+    await vm.runInContext("estimateMealPhoto()", log.context);
+    assert.match(text(log.card()), /low confidence/);
+    assert.equal(banners(log).length, shown);
+
+    const swap = await open(warnings && [...warnings]);
+    await swap.button(/swap in my own meal/i).fire("click");
+    swap.field("own-ingredients").value = "burrito bowl";
+    await swap.field("own-ingredients").fire("input");
+    await swap.button(/estimate calories and macros/i).fire("click");
+    assert.match(text(swap.card()), /low confidence/);
+    assert.equal(banners(swap).length, shown);
+
+    for (const banner of [...banners(log), ...banners(swap)]) {
+      assert.match(banner, /These numbers may be wrong/);
+      assert.ok(banner.includes(doubt));
+    }
+  }
+});
+
 test("a photo alone fills the swap's name and foods, and a typed name is kept", async () => {
   const plan = planFor(TODAY);
   const ui = harness((url) =>

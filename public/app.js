@@ -3028,6 +3028,17 @@ function mealEditForm(log) {
   );
 }
 
+/** Why an estimate's numbers may be wrong, when they still failed the app's checks. */
+function numberWarnings(estimate) {
+  if (!estimate?.numberWarnings?.length) return null;
+  return h(
+    "div",
+    { class: "banner warn" },
+    h("strong", {}, "These numbers may be wrong. Check them before you save:"),
+    list(estimate.numberWarnings, "plain"),
+  );
+}
+
 /**
  * Step two: the estimate, which the person can correct before it is logged. A dish ordered from
  * Going out to eat skips step one, so its review also asks which planned meal it replaced.
@@ -3059,6 +3070,7 @@ function mealReview(log, intake) {
           { class: "muted small" },
           `${estimate.confidence} confidence, from ${estimate.source === "photo" ? "the photo" : "your description"} by ${estimate.model}. Change anything that looks wrong.`,
         ),
+    numberWarnings(estimate),
     estimate.warnings.length
       ? h(
           "div",
@@ -3590,6 +3602,7 @@ function ownMealFields(s) {
           `${e.confidence} confidence, from ${from} by ${e.model}. Check the numbers below, then save the ${s.slot ? "meal" : "swap"}.`,
         )
       : null,
+    numberWarnings(e),
     e?.warnings.length
       ? h(
           "div",
@@ -3698,6 +3711,7 @@ async function estimateOwnMeal() {
       source: estimate.source,
       listed: Boolean(listed),
       warnings: estimate.warnings ?? [],
+      numberWarnings: estimate.numberWarnings ?? [],
       notes: estimate.notes ?? "",
     };
     if (!named) draft.title = estimate.title;
