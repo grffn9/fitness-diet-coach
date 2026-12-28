@@ -242,6 +242,8 @@ export interface ExerciseContext {
   date: string;
   weekday: string;
   trainingDay: boolean;
+  /** The latest weigh-in. Defaults to the profile's weight. */
+  weightKg?: number;
   split: Split;
   sessionType: string;
   flags: string[];
@@ -338,7 +340,7 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
         age: profile.age,
         sex: profile.sex,
         heightCm: round1(profile.heightCm),
-        weightKg: round1(profile.weightKg),
+        weightKg: round1(ctx.weightKg ?? profile.weightKg),
         goal: profile.goal,
         targetWeightKg: profile.targetWeightKg && round1(profile.targetWeightKg),
         goalNotes: profile.goalNotes,

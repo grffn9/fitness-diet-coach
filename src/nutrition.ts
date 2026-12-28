@@ -103,12 +103,19 @@ export interface WeightTrend {
   points: { date: string; kg: number }[];
 }
 
-/** Least-squares slope of the weigh-ins, needing 3+ of them over 7+ days. */
-export function weightTrend(profile: Profile, checkIns: CheckIn[]): WeightTrend {
+/**
+ * Least-squares slope of the weigh-ins, needing 3+ of them over 7+ days. With none in `checkIns`,
+ * the latest weight is `lastWeightKg`, from an older weigh-in, or else the profile's.
+ */
+export function weightTrend(
+  profile: Profile,
+  checkIns: CheckIn[],
+  lastWeightKg: number = profile.weightKg,
+): WeightTrend {
   const points = checkIns
     .flatMap((c) => (c.weightKg ? [{ date: c.date, kg: c.weightKg }] : []))
     .sort((a, b) => a.date.localeCompare(b.date));
-  const latestKg = points.at(-1)?.kg ?? profile.weightKg;
+  const latestKg = points.at(-1)?.kg ?? lastWeightKg;
   if (points.length < 3) return { kgPerWeek: null, latestKg, points };
   const day = (iso: string) => Date.parse(`${iso}T00:00:00Z`) / 86_400_000;
   const xs = points.map((p) => day(p.date));
@@ -180,9 +187,11 @@ export function dailyTargets(
     deferredRecovery?: boolean;
     pregnancy?: boolean;
     date?: string;
+    /** The last weigh-in, for when it is older than every one of `checkIns`. */
+    lastWeightKg?: number;
   } = { trainingDay: true },
 ): Targets {
-  const trend = weightTrend(profile, checkIns);
+  const trend = weightTrend(profile, checkIns, options.lastWeightKg);
   const weight = trend.latestKg;
   const why: string[] = [];
   const keto = plannedDietStyle(profile) === "keto";
