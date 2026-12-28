@@ -92,6 +92,8 @@ Compose passes on every setting in `.env.example` except `HOST` and `APP_DATA_DI
 
 If one account's `users/<id>/coach.json` can't be read, only that account stops working: everyone else keeps their pages and nightly plans, and the log names the file, at most once an hour. Once the file is fixed the account works again without a restart. The server won't start without a readable `auth.json`, since nobody could sign in. A file that is valid JSON but the wrong shape, such as a list where the plans by date belong, counts as unreadable too, and is left as it is.
 
+The first account made with a password takes over the data from before there were accounts, `coach.json` right in the data folder, and that file is then deleted. If it can't be, the account works anyway. The log says why, and the next start or sign-in to that account brings over anything new in the file and tries again. The file stays if it holds something that differs from the account: delete it yourself once you don't need it.
+
 Or build and run with `docker` directly:
 
 ```bash

@@ -2,7 +2,8 @@ import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "no
 import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { READ_PATIENCE_MS, removeFile, whenFree } from "./data-file.ts";
+import { DataFileError, READ_PATIENCE_MS, removeFile, whenFree } from "./data-file.ts";
+import { bringOver, type Brought, marksOf } from "./first-signup.ts";
 import { ValidationError } from "./profile.ts";
 import { SignInLimiter, SignUpLimiter } from "./sign-in-limits.ts";
 import {
@@ -63,6 +64,8 @@ function refuseLimited(waitMs: number, tooMany: string): void {
 export interface AuthStoreOptions {
   now?: () => number;
   sessionTtlMs?: number;
+  /** For whoever runs the server. Gets nothing private. */
+  log?: (message: string) => void;
 }
 
 function hashToken(token: string): string {
@@ -143,6 +146,7 @@ export class AuthStore {
   private readonly file: string | null;
   private readonly now: () => number;
   private readonly sessionTtlMs: number;
+  private readonly log: (message: string) => void;
   private readonly signInLimiter: SignInLimiter;
   private readonly signUpLimiter: SignUpLimiter;
   private memory: AuthData = emptyAuth();
@@ -153,6 +157,7 @@ export class AuthStore {
     this.file = dataDir === ":memory:" ? null : path.join(dataDir, "auth.json");
     this.now = options.now ?? Date.now;
     this.sessionTtlMs = options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
+    this.log = options.log ?? ((message) => console.log(message));
     this.signInLimiter = new SignInLimiter({ now: this.now });
     this.signUpLimiter = new SignUpLimiter({ now: this.now });
     if (this.file) this.load();
@@ -262,26 +267,81 @@ export class AuthStore {
       throw error;
     }
     const { user, token, adopted } = saved;
-    if (adopted && legacyFile) this.finishAdopting(legacyFile, user.id, adopted);
+    if (adopted) this.finishFirstSignUp(marksOf(adopted));
     return { user, token };
   }
 
   /**
-   * Deletes the single-user file, now that the account with its data is saved. From then on the
-   * store of `legacyStore` saves to the account, but a plan could still reach the old file between
-   * the copy and that moment, so what is new there is brought over first.
+   * Deletes the single-user file once the account that took over its data is saved. From then on
+   * the store of `legacyStore` saves to the account, but a plan could still reach the old file
+   * between the copy and that moment, so what is new there is brought over first.
+   *
+   * It never throws, because the account works without this. The file then stays, and the next
+   * start or sign-in to that account tries again. `copied` marks what the sign-up just copied.
    */
-  private finishAdopting(legacyFile: string, id: string, copied: CoachData): void {
-    removeFile(legacyFile, () => {
+  finishFirstSignUp(copied?: Brought): void {
+    if (!this.file) return;
+    const legacyFile = path.join(this.dataDir, "coach.json");
+    try {
+      const id = this.adopter()?.id;
+      if (!id) return;
+      if (existsSync(legacyFile)) this.removeAdopted(legacyFile, id, copied);
+      // A file put here later is another one, so what was brought over from this one is forgotten.
+      this.rememberBrought(id, undefined);
+    } catch (error) {
       if (!existsSync(legacyFile)) return;
-      const latest = loadCoachData(legacyFile);
-      if (JSON.stringify(latest) === JSON.stringify(copied)) return;
-      const file = path.join(this.userFolder(id), "coach.json");
-      updateJsonFile(file, () => ({
-        ...latest,
-        // Another plan can already have been saved to the account.
-        plans: { ...latest.plans, ...loadCoachData(file).plans },
-      }));
+      const why =
+        error instanceof DataFileError
+          ? error.message
+          : ((error as NodeJS.ErrnoException).code ?? "unknown error");
+      this.log(
+        `the move of ${legacyFile} to the first account isn't finished (${why}). ` +
+          "The next start or sign-in to that account tries again.",
+      );
+    }
+  }
+
+  private removeAdopted(legacyFile: string, id: string, copied?: Brought): void {
+    let brought = copied;
+    try {
+      removeFile(legacyFile, () => {
+        if (!existsSync(legacyFile)) return;
+        const old = loadCoachData(legacyFile);
+        const file = path.join(this.userFolder(id), "coach.json");
+        // Once the account's file is gone, nothing in the old one counts as brought over.
+        const before = existsSync(file)
+          ? (copied ?? this.load().users[id]?.broughtFromSingleUser ?? null)
+          : null;
+        let result = bringOver(old, loadCoachData(file), before);
+        if (result.changed) {
+          updateJsonFile(file, () => {
+            result = bringOver(old, loadCoachData(file), before);
+            return result.data;
+          });
+        }
+        brought = result.brought;
+        if (!result.complete) {
+          throw new DataFileError(
+            legacyFile,
+            "holds something that differs from the account. Remove it if it isn't needed.",
+          );
+        }
+      });
+    } catch (error) {
+      if (brought) this.rememberBrought(id, brought);
+      throw error;
+    }
+  }
+
+  /** Keeps, or without `brought` forgets, what the account got from a file that is still there. */
+  private rememberBrought(id: string, brought: Brought | undefined): void {
+    const saved = this.load().users[id]?.broughtFromSingleUser;
+    if (JSON.stringify(saved) === JSON.stringify(brought)) return;
+    this.update((data) => {
+      const account = data.users[id];
+      if (!account) return;
+      if (brought) account.broughtFromSingleUser = brought;
+      else delete account.broughtFromSingleUser;
     });
   }
 
@@ -324,10 +384,12 @@ export class AuthStore {
     }
     this.signInLimiter.succeed(address, key);
 
-    return this.update((data) => {
+    const signedIn = this.update((data) => {
       const token = this.createSession(data, account.id, options.previousToken);
       return { user: toPublicUser(account), token };
     });
+    if (account.adoptedSingleUserData) this.finishFirstSignUp();
+    return signedIn;
   }
 
   /**
@@ -403,8 +465,12 @@ export class AuthStore {
 
   /** The folder of the account that took over the single-user data, or null while none has. */
   private adoptedFolder(): string | null {
-    const account = Object.values(this.load().users).find((user) => user.adoptedSingleUserData);
+    const account = this.adopter();
     return account ? this.userFolder(account.id) : null;
+  }
+
+  private adopter(): UserAccount | undefined {
+    return Object.values(this.load().users).find((user) => user.adoptedSingleUserData);
   }
 
   storeFor(userId: string): Store {

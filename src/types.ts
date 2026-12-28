@@ -538,6 +538,11 @@ export interface UserAccount {
   createdAt: string;
   /** Set on the first account when it took over the data from before there were accounts. */
   adoptedSingleUserData?: true;
+  /**
+   * Set while the old file of that data couldn't be removed: a hash of each item the account was
+   * given from it, so what is added there later can be told from what was changed here.
+   */
+  broughtFromSingleUser?: Record<string, string>;
 }
 
 export interface PublicUser {
