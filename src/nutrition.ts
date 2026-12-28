@@ -328,6 +328,8 @@ interface Rule {
   /** Phrases that look forbidden but aren't, removed before forbid is tested. */
   allow?: RegExp;
   forbid: RegExp;
+  /** Used in place of `allow` and `forbid`, for a check with its own way of reading a food. */
+  isBroken?: (food: string) => boolean;
 }
 
 const MEAT =
@@ -404,6 +406,66 @@ const VEGAN_EGG_DISHES = `\\b(?:vegan|plant[- ]based|chickpea flour) (?:${EGG_DI
 const PLANT_ALLOW =
   /\b(vegan|plant[- ]based|meatless|vegetarian|beyond|impossible|veggie|mushroom|jackfruit|cauliflower|tofu)[- ]\w+|\b(vegetable|veggie|mushroom) (broth|stock)\b/g;
 
+const PORK = /\b(pork|bacon|hams?|prosciuttos?|pancettas?|salamis?|pepperonis?|chorizos?|lard)\b/;
+const CURED = "bacon|hams?|sausages?|pepperonis?|salamis?|chorizos?|prosciuttos?|pancettas?";
+/** A plant version of one of `foods`, as in "vegan smoked ham". "Vegan cheese and ham" isn't one. */
+const plantVersion = (foods: string) =>
+  "\\b(?:vegan|plant[- ]based|meatless|meat[- ]free|vegetarian|beyond|impossible|mock|faux)[- ]" +
+  `(?:(?:smoked|smoky|crispy|streaky|spicy|italian|breakfast|ground|minced|pulled|shredded|grilled|fried) ){0,2}(?:${foods})`;
+/** Cured meats made from another animal or from plants. */
+const NOT_PORK = [
+  plantVersion(PORK.source),
+  `\\b(?:beef|lamb|duck|soy|seitan|tempeh|coconut|rice paper|veggie)[- ](?:${CURED})\\b`,
+  // A turkey club, and a chicken dish such as "chicken bacon ranch", usually has pork bacon.
+  `\\bturkey[- ](?:${CURED})\\b(?! club)|\\bchicken[- ](?:hams?|sausages?|pepperonis?)\\b`,
+  "\\bchicken[- ](?:bacon|salamis?|chorizos?)\\b(?=\\s*(?:$|[^\\w\\s]|(?:slices?|strips?|rashers?|links?|sausages?|crumbles?|bits|and|or|with|in|on|for)\\b))",
+  freeOf("pork"),
+].join("|");
+
+/**
+ * A food labelled halal or kosher, up to a "with" or "and": "halal beef pepperoni", "chorizo
+ * (halal)", but not "non-halal chorizo". No label makes pork either one, and kosher salt says nothing about what it's put on.
+ */
+const certified = (label: string) =>
+  `(?<!\\b(?:non|not|never)[- ])\\b${label}\\b(?!(?: [\\w-]+)? salt\\b|[- ]style\\b)(?:[- ](?!(?:with|and|or|but|for|instead|on|in|over|plus|topped|served|has|contains|pork)\\b)[\\w-]+){0,5}|` +
+  `\\b(?!pork\\b)[\\w-]+(?: (?!pork\\b)[\\w-]+){0,2}${labelAfter(label)}`;
+const labelAfter = (label: string) =>
+  `(?:, | ?\\()(?:certified )?${label}(?:[- ]certified)?(?=\\s*(?:$|[),.;]))`;
+
+const SHELLFISH_ALLOW = `${freeOf("shellfish")}|\\boyster (?:mushrooms?|crackers?)\\b`;
+/** Fish without fins and scales, and animals that are never kosher. */
+const NEVER_KOSHER =
+  /\b(catfish|eels?|unagi|sharks?|swordfish|monkfish|sturgeons?|rabbits?|hares?|wild boars?|kangaroo|frogs?['’]? legs?)\b/;
+
+/** What counts as meat, poultry included, when it's eaten with dairy. Fish doesn't. */
+const KOSHER_MEAT: Rule = {
+  label: "meat",
+  forbid: new RegExp(
+    `${MEAT.source}|\\b(?:(?:ham|cheese)?burgers?|cheesesteaks?|steaks|meatloaf|brisket|pastrami|sirloin|rib[- ]?eye|(?:short|spare) ?ribs?|hot dogs?|mutton|poultry|cold cuts|(?<!\\b(?:coconut|crab|lobster|clam|nut) )meats?)\\b`,
+  ),
+};
+KOSHER_MEAT.allow = new RegExp(
+  [
+    plantVersion(KOSHER_MEAT.forbid.source),
+    freeOf("meat"),
+    `\\b(?:soy|seitan|tempeh|coconut|rice paper|veggie)[- ](?:${CURED}|jerky|mince|hot dogs?)\\b`,
+    "\\b(?:veggie|garden|black bean|bean) cheeseburgers?\\b",
+    "\\b(?:veggie|garden|bean|lentil|chickpea|falafel|quinoa|beet|jackfruit|tofu|tempeh|mushroom|portobello|halloumi|salmon|tuna|cod|fish) (?:burgers?|meatballs?|meatloaf|jerky|sausages?(?! (?:soup|stew|pasta)))\\b",
+    "\\b(?:cauliflower|mushroom|portobello|cabbage|eggplant|aubergine|tofu|salmon|tuna|halibut|cod|fish) steaks?\\b",
+    "\\b\\w+[- ]style (?:seitan|tofu|tempeh|soya?|vegan|plant)\\b",
+    // Foods with an animal in their name, and gelatin, which counts as neither when it's kosher.
+    "\\bgoat(?:['’]?s)?[- ](?:cheese|milk|butter|yogh?urt|feta|gouda|cheddar|kefir)\\b",
+    "\\bduck (?:eggs?|sauce)\\b|\\bbeef tomato(?:es)?\\b|\\blamb['’]?s lettuce\\b|\\bsteak (?:seasoning|spice|rub)\\b|\\bgelatin\\b",
+  ].join("|"),
+  "g",
+);
+/** Lactose-free milk is still dairy here. "Pareve" means without meat or dairy. */
+const KOSHER_DAIRY: Rule = {
+  label: "dairy",
+  allow: new RegExp(`${MILK_ALLERGY_ALLOW.source}|\\bnon[- ]dairy\\b|${certified("pare?ve")}`, "g"),
+  forbid: DAIRY,
+};
+
 const CONSTRAINT_RULES: Record<Constraint, Rule> = {
   gluten_free: {
     label: "gluten",
@@ -441,7 +503,7 @@ const CONSTRAINT_RULES: Record<Constraint, Rule> = {
   },
   shellfish_free: {
     label: "shellfish",
-    allow: new RegExp(`${freeOf("shellfish")}|\\boyster (?:mushrooms?|crackers?)\\b`, "g"),
+    allow: new RegExp(SHELLFISH_ALLOW, "g"),
     forbid: SHELLFISH,
   },
   fish_free: {
@@ -454,8 +516,8 @@ const CONSTRAINT_RULES: Record<Constraint, Rule> = {
   },
   pork_free: {
     label: "pork",
-    allow: /\b(turkey|chicken|beef|veggie|vegan|plant[- ]based) (bacon|ham|sausages?|pepperoni)\b/g,
-    forbid: /\b(pork|bacon|ham|prosciutto|pancetta|salami|pepperoni|chorizo|lard)\b/,
+    allow: new RegExp(NOT_PORK, "g"),
+    forbid: PORK,
   },
   low_sodium: {
     label: "high sodium",
@@ -469,18 +531,24 @@ const CONSTRAINT_RULES: Record<Constraint, Rule> = {
     forbid:
       /\b(garlic|onions?|shallots?|apples?|pears?|mango|watermelon|honey|beans|lentils|chickpeas|cauliflower|mushrooms?|cashews?|pistachios?|inulin|agave)\b/,
   },
+  // Alcohol is HALAL_ALCOHOL, which dietRules adds.
   halal: {
     label: "not halal",
-    allow:
-      /\b(turkey|chicken|beef|veggie|vegan) (bacon|ham|sausages?)\b|\bhalal [\w ]+|\b(ginger|root) beer\b/g,
-    forbid:
-      /\b(pork|bacon|ham|prosciutto|pancetta|salami|pepperoni|lard|gelatin|wine|beer|rum|bourbon|sake|mirin)\b/,
+    allow: new RegExp(
+      `${certified("halal")}|${NOT_PORK}|${freeOf("gelatine?")}|\\b(?:fish|vegan|plant[- ]based) gelatine?\\b`,
+      "g",
+    ),
+    forbid: new RegExp(`${PORK.source}|\\bgelatine?\\b`),
   },
+  // Meat with dairy takes the whole meal to see: `meatWithDairy`.
   kosher: {
     label: "not kosher",
-    allow: /\b(turkey|chicken|beef|veggie|vegan) (bacon|ham|sausages?)\b|\bkosher [\w ]+/g,
-    forbid:
-      /\b(pork|bacon|ham|prosciutto|pancetta|salami|lard|shrimp|prawns?|crab|lobster|scallops?|clams?|mussels?|oysters?)\b/,
+    allow: new RegExp(
+      `${certified("kosher")}|${NOT_PORK}|${SHELLFISH_ALLOW}|${plantVersion(`${SHELLFISH.source}|${NEVER_KOSHER.source}`)}|` +
+        "\\bmushroom oyster sauce\\b|\\blobster mushrooms?\\b|\\bcrab ?apples?\\b|\\bseafood seasoning\\b|\\bwelsh rabbit\\b",
+      "g",
+    ),
+    forbid: new RegExp(`${PORK.source}|${SHELLFISH.source}|${NEVER_KOSHER.source}`),
   },
 };
 
@@ -703,6 +771,7 @@ function allergyMatchers(written: string): Matcher[] {
 /** Rules for the user's constraints, diet style, allergies, dislikes and, if it's flagged, pregnancy. */
 export function dietRules(profile: Profile): Rule[] {
   const rules: Rule[] = profile.constraints.map((c) => CONSTRAINT_RULES[c]);
+  if (profile.constraints.includes("halal")) rules.push(HALAL_ALCOHOL);
   rules.push(...(STYLE_RULES[plannedDietStyle(profile)] ?? []));
   for (const allergy of terms(profile.allergies, ALLERGY_SEPARATOR)) {
     const label = `allergy: ${allergy}`;
@@ -832,6 +901,7 @@ function isTakenOff(change: string, start: number, end: number): boolean {
 export function brokenRules(rules: Rule[], food: string, isChange = false): string[] {
   const text = food.toLowerCase();
   const broken = rules.filter((rule) => {
+    if (rule.isBroken) return rule.isBroken(text);
     const cleaned = rule.allow ? text.replace(rule.allow, " ") : text;
     return [...cleaned.matchAll(new RegExp(rule.forbid, "g"))].some(({ 0: found, index }) =>
       isChange
@@ -840,6 +910,25 @@ export function brokenRules(rules: Rule[], food: string, isChange = false): stri
     );
   });
   return [...new Set(broken.map((rule) => rule.label))];
+}
+
+/**
+ * For someone who keeps kosher, the foods that put meat and dairy in one meal, or null when none do.
+ * `changes` are changes to order, where a food taken off doesn't count.
+ */
+export function meatWithDairy(
+  profile: Profile,
+  foods: string[],
+  changes: string[] = [],
+): { foods: string[]; label: string } | null {
+  if (!profile.constraints.includes("kosher")) return null;
+  const naming = (rule: Rule) =>
+    foods.find((food) => brokenRules([rule], food).length) ??
+    changes.find((change) => brokenRules([rule], change, true).length);
+  const meat = naming(KOSHER_MEAT);
+  const dairy = naming(KOSHER_DAIRY);
+  if (meat === undefined || dairy === undefined) return null;
+  return { foods: [...new Set([meat, dairy])], label: "not kosher: meat with dairy" };
 }
 
 // Prose, such as a recipe step or the reason for a dish, also warns about foods, compares with other
@@ -1107,6 +1196,8 @@ export function checkMeals(
       for (const label of labels) found.add(label);
       report(item, labels);
     }
+    const mixed = meatWithDairy(profile, foods);
+    if (mixed) report(mixed.foods.join("' with '"), [mixed.label]);
     const unseen = [...alwaysUnseen, ...cooking].filter((rule) => !found.has(rule.label));
     for (const step of steps) {
       for (const { text, labels } of allergensInProse(unseen, step, foods)) report(text, labels);
@@ -1332,6 +1423,17 @@ export function addsAlcohol(change: string): boolean {
     ({ 0: found, index }) => !isTakenOff(text, index, index + found.length),
   );
 }
+
+const HALAL_LABELLED = new RegExp(
+  `(?<!\\b(?:non|not|never)[- ])\\bhalal(?:[- ]certified)? (?:(?:red|white|cooking|rice) )*${ALCOHOL.source}|${ALCOHOL.source}${labelAfter("halal")}`,
+  "g",
+);
+/** Alcohol in a food or drink, for halal. Vinegar and alcohol-free drinks pass. */
+const HALAL_ALCOHOL: Rule = {
+  label: "not halal",
+  forbid: ALCOHOL,
+  isBroken: (food) => addsAlcohol(drinkText(food).replace(HALAL_LABELLED, " ")),
+};
 
 /** Standard drinks a meal counts for: its own count, or 1 when its drink is alcoholic. */
 export function mealDrinks(meal: Pick<Meal, "alcoholDrinks" | "drink">): number {
