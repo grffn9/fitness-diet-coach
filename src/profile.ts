@@ -44,6 +44,29 @@ export class ValidationError extends Error {
 
 type Input = Record<string, unknown>;
 
+/** A body measurement: the limits it is held to, and the unit the imperial forms ask for it in. */
+interface Measure {
+  unit: string;
+  min: number;
+  max: number;
+  imperialUnit: string;
+  perImperialUnit: number;
+}
+const HEIGHT: Measure = {
+  unit: "cm",
+  min: 100,
+  max: 250,
+  imperialUnit: "in",
+  perImperialUnit: 2.54,
+};
+const WEIGHT: Measure = {
+  unit: "kg",
+  min: 30,
+  max: 350,
+  imperialUnit: "lb",
+  perImperialUnit: 0.45359237,
+};
+
 export class Reader {
   readonly problems: string[] = [];
   private readonly input: Input;
@@ -86,6 +109,26 @@ export class Reader {
     const raw = this.input[key];
     if (raw === undefined || raw === null || raw === "") return null;
     return this.number(key, label, min, max);
+  }
+
+  /** A height or weight sent in cm or kg. Its problem gives the limits in the person's own units. */
+  measure(key: string, name: string, of: Measure, units: Profile["units"]): number {
+    const before = this.problems.length;
+    const value = this.number(key, `${name} (${of.unit})`, of.min, of.max);
+    if (units === "imperial" && this.problems.length > before) {
+      // Rounded inward to the 0.1 the boxes step by, so both limits given are accepted.
+      const min = Math.ceil((of.min / of.perImperialUnit) * 10) / 10;
+      const max = Math.floor((of.max / of.perImperialUnit) * 10) / 10;
+      this.problems[this.problems.length - 1] =
+        `${name} (${of.imperialUnit}) must be a number from ${min} to ${max}`;
+    }
+    return value;
+  }
+
+  optionalMeasure(key: string, name: string, of: Measure, units: Profile["units"]): number | null {
+    const raw = this.input[key];
+    if (raw === undefined || raw === null || raw === "") return null;
+    return this.measure(key, name, of, units);
   }
 
   text(key: string, max = 4000): string {
@@ -274,16 +317,17 @@ export function parseProfile(input: unknown): Profile {
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(planTime)) r.problems.push("Plan time must be HH:MM");
 
   const therapies = parseTherapies(input as Input, r.problems);
+  const units = r.choice("units", "Units", ["metric", "imperial"] as const, "metric");
 
   const profile: Profile = {
     name: r.text("name", 80),
     age: r.number("age", "Age", 13, 100),
     sex: r.choice("sex", "Sex", ["male", "female", "other"] as const),
-    heightCm: r.number("heightCm", "Height (cm)", 100, 250),
-    weightKg: r.number("weightKg", "Weight (kg)", 30, 350),
-    units: r.choice("units", "Units", ["metric", "imperial"] as const, "metric"),
+    heightCm: r.measure("heightCm", "Height", HEIGHT, units),
+    weightKg: r.measure("weightKg", "Weight", WEIGHT, units),
+    units,
     goal: r.choice("goal", "Goal", GOALS),
-    targetWeightKg: r.optionalNumber("targetWeightKg", "Target weight (kg)", 30, 350),
+    targetWeightKg: r.optionalMeasure("targetWeightKg", "Target weight", WEIGHT, units),
     goalNotes: r.text("goalNotes"),
     experience: r.choice("experience", "Experience", [
       "beginner",
@@ -356,9 +400,10 @@ const CHECK_IN_ANSWERS = [
 
 /**
  * Checks and normalizes a daily check-in. An answer sent as null or blank text comes back as null,
- * which clears it; one the request leaves out is left out here too.
+ * which clears it; one the request leaves out is left out here too. The weight comes in kg whatever
+ * the `units`, which only word its limits.
  */
-export function parseCheckIn(input: unknown): CheckInUpdate {
+export function parseCheckIn(input: unknown, units: Profile["units"] = "metric"): CheckInUpdate {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new ValidationError(["Check-in must be an object"]);
   }
@@ -366,7 +411,7 @@ export function parseCheckIn(input: unknown): CheckInUpdate {
   const date = r.text("date");
   if (!isCalendarDate(date)) r.problems.push(calendarDateProblem("Date"));
   const checkIn: CheckInUpdate = { date };
-  const weight = r.optionalNumber("weightKg", "Weight (kg)", 30, 350);
+  const weight = r.optionalMeasure("weightKg", "Weight", WEIGHT, units);
   if (weight !== null) checkIn.weightKg = weight;
   const raw = input as Input;
   if (raw.workout) {
