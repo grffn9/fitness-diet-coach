@@ -105,9 +105,10 @@ export const TEXT_ONLY_REJECTION =
 /**
  * A backend's rejection of the image itself (corrupt, undecodable, wrong format or too large).
  * The model could read images, so this is a bad request, not a reason to ask for menu text.
+ * Includes wordings people have reported from Anthropic, OpenAI and Gemini.
  */
 export const INVALID_IMAGE =
-  /\bcorrupt(?:ed)?\b|\bmalformed\b|\btruncated\b|\bdamaged\b|\b(?:could ?n[o']t|cannot|can't|unable to|failed to) (?:decode|parse|process|load|open|read) (?:the |this |your )?(?:provided |uploaded |input )?image\b|\binvalid (?:base64|image (?:data|file|format|content|encoding))\b|\bimage (?:data |file )?(?:is )?(?:invalid|not valid|too large|exceeds)\b/i;
+  /\bcorrupt(?:ed)?\b|\bmalformed\b|\btruncated\b|\bdamaged\b|\b(?:could ?n[o']t|cannot|can't|unable to|failed to) (?:decode|parse|process|load|open|read) (?:the |this |your )?(?:provided |uploaded |input )?image\b|\binvalid (?:base64|image (?:data|file|format|content|encoding))\b|\bimage (?:data |file )?(?:is )?(?:invalid|not valid|too large|exceeds)\b|\binvalid image(?=\s*(?:[.:,;]|$))|\binvalid_image(?:_format)?\b|\bunsupported image(?=\s*(?:[.:,;]|$|(?:file )?(?:type|format)\b))|\bunsupported mime ?type:? *\W?image\/|\bnot (?:represent )?a valid image\b|\bimage does ?n[o']t match\b|\bimage appears to be an? \W?image\/|\bimage dimensions exceed/i;
 
 /**
  * True when a backend error means the model cannot take image attachments at all, so the user

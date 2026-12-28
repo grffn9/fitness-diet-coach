@@ -32,6 +32,7 @@ import {
   sessionsPerWeek,
   workoutGuardrails,
   type EquipmentContext,
+  type LoadHistory,
   type WorkoutGuardrails,
 } from "./training.ts";
 import { COACH_DECIDES } from "./types.ts";
@@ -221,7 +222,7 @@ medical.therapies lists every physical (PT) and occupational therapy (OT) progra
 Each program's recommendedExercises is the user's note from their clinician, in whatever form they entered it. Infer from it what you can about what belongs in today's sessions, using recentHistory when that depends on earlier days, and include it. Where the note is unclear or says nothing, go on with what it does tell you. When you leave out something the note asks for today, say which and why in cautions; a restriction or injury rule always wins over a recommendation.
 athlete.maxSessionsPerDay is the most sessions the day may hold, this main session included. Below that limit you may add sessions at other times of day in extraSessions. Use one when a program's clinician restrictions keep its exercises apart from the workout (for example OT exercises that must not be part of a workout), or when the goal is better served by a second short session, such as a nightly stretch or an easy run for someone training for a marathon or another endurance event. Most days need no extra session, so never add one just to fill the limit. Every extra session follows the same medical, injury, equipment, time and intensity rules as the main one. When maxSessionsPerDay is 1 there is no room for another session: if a program forbids its exercises in the workout, leave them out and say so in cautions.
 In recentHistory, "planned" and "reported" are about the main session; a day's "extraSessions" lists each extra session's exercises and what the user "reported" for it: its status (done, partial or skipped) and, when they gave them, its rpe, any pain and notes ("reported" is missing when they said nothing). Use it to see whether those sessions are getting done and how they went, and treat pain reported in an extra session as you would pain in the main one.
-Enforce safety guardrails: respect clinician-clearance holds (keep RPE 6 or below, no high-impact or heavy axial lifts), respect deloads (reduce sets and keep RPE 7 or below), and keep progression bounded (small increments only when recent sessions went well; hold or reduce after pain, high RPE, or skipped sessions). Mention loads from the notes when you have them.
+Enforce safety guardrails: respect clinician-clearance holds (keep RPE 6 or below, no high-impact or heavy axial lifts), respect deloads (reduce sets and keep RPE 7 or below), and keep progression bounded (small increments only when recent sessions went well; hold or reduce after pain, high RPE, or skipped sessions). The load and set limits are measured from each exercise's entry in guardrails.lastLoads, not from recentHistory: it leaves out skipped sessions, prefers normal days to light ones and can be older than recentHistory. Mention loads from the notes when you have them.
 When athlete.trainingChoice is present, the user chose between going to the gym and staying home today; follow its rule.
 When the prompt has a travel section, the user is away from home: use only the travel equipment it lists, suited to a hotel room, hotel gym or park, and still obey every medical, injury and OT/PT rule.
 On a rest day, give a short recovery routine (walking, mobility, stretching, and any gentle OT/PT work if enrolled) and no lifting.
@@ -260,6 +261,8 @@ export interface ExerciseContext {
   sessionType: string;
   flags: string[];
   recent: { date: string; plan?: DayPlan; checkIn?: CheckIn }[];
+  /** Every earlier day, for last loads older than `recent`. */
+  past?: LoadHistory;
   equipment?: EquipmentContext;
   guardrails?: WorkoutGuardrails;
   readiness?: Readiness;
@@ -301,6 +304,9 @@ function homeGymRule({ location, tier, notes }: EquipmentContext) {
   };
 }
 
+/** The most last loads one prompt lists, the latest sessions' first. */
+const MAX_LAST_LOADS = 60;
+
 /** The profile fields and history the exercise agent needs, as a prompt. */
 export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
   const equip = ctx.equipment ?? availableEquipment(profile);
@@ -311,7 +317,7 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
   const perDay = sessionsPerDay(profile);
   const guardrails =
     ctx.guardrails ??
-    workoutGuardrails(profile, ctx.flags, ctx.recent, ctx.recovery, ctx.trainingDay);
+    workoutGuardrails(profile, ctx.flags, ctx.recent, ctx.recovery, ctx.trainingDay, ctx.past);
   const rules = ctx.flags.flatMap((flag) => {
     const key = flag.split(":")[0] ?? flag;
     return FLAG_RULES[key] ? [FLAG_RULES[key]] : flag.includes(":") ? [flag] : [];
@@ -419,6 +425,9 @@ export function exercisePrompt(profile: Profile, ctx: ExerciseContext): string {
         maxSetsPerExercise: guardrails.maxSetsPerExercise,
         maxTotalSets: guardrails.maxTotalSets,
         rules: guardrails.rules,
+        lastLoads: [...guardrails.recentLoads]
+          .slice(0, MAX_LAST_LOADS)
+          .map(([name, { value, unit, sets }]) => `${name}: ${value} ${unit}, ${sets} sets`),
       },
       ...(ctx.readiness ? { readiness: ctx.readiness, rotationNote: ctx.rotationNote } : {}),
       ...(ctx.trip ? { travel: exerciseTravelPrompt(ctx.trip) } : {}),
@@ -504,6 +513,7 @@ export function checkWorkout(
     flags?: string[];
     recent?: { date: string; plan?: DayPlan; checkIn?: CheckIn }[];
     recovery?: "reduced" | "recovery";
+    past?: LoadHistory;
     date?: string;
     history?: HistoryDay[];
   },
@@ -557,6 +567,7 @@ export function checkWorkout(
       flags: ctx.flags ?? [],
       recent: ctx.recent ?? [],
       recovery: ctx.recovery,
+      past: ctx.past,
     });
     problems.push(...inspected.problems);
     plan.cautions.push(...inspected.cautions.filter((c) => !plan.cautions.includes(c)));
@@ -585,6 +596,7 @@ export async function runExerciseAgent(
         flags: ctx.flags,
         recent: ctx.recent,
         recovery: ctx.recovery,
+        past: ctx.past,
         date: ctx.date,
         history: ctx.history,
       });
@@ -632,8 +644,10 @@ export const CONSTRAINT_TEXT: Record<string, string> = {
   shellfish_free: "no shellfish",
   fish_free: "no fish",
   pork_free: "no pork",
-  low_sodium: "low sodium",
-  low_fodmap: "low FODMAP",
+  low_sodium:
+    "low sodium (no cured or processed meat, canned soup, ramen, soy or fish sauce, miso, olives, pickles or salty cheese such as cheddar, feta or cottage cheese, unless it's a low-sodium version named as one)",
+  low_fodmap:
+    "low FODMAP (no garlic, onion, wheat, rye, barley, beans, milk, yogurt, or fruit such as apples and peaches; name swaps in full, such as gluten-free bread, spelt sourdough, lactose-free milk or garlic-infused oil)",
   halal:
     "halal (no pork or anything made from it, such as bacon, ham, lard, pepperoni or chorizo, unless it's made from another meat or labelled halal; no alcohol in drinks or cooking, wine and mirin included; no blood; only halal meat and gelatin)",
   kosher:

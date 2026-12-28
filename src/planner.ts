@@ -34,6 +34,7 @@ import {
   recoverySessionReason,
   sessionsPerWeek,
   trainedDates,
+  type RecentDay,
   workoutGuardrails,
 } from "./training.ts";
 import type { CheckIn, DayPlan, MealLimits, MealPlan, Profile, Split, Targets } from "./types.ts";
@@ -190,6 +191,17 @@ export function dayTargets(store: StoreReads, profile: Profile, date: string) {
   });
   const trend = weightTrend(profile, checkIns, lastWeightKg);
   return { checkIns, plans, medical, split, training, targets, trend };
+}
+
+/** Each day that has a plan or a check-in, with both, oldest first. */
+function daysOf(plans: DayPlan[], checkIns: CheckIn[]): RecentDay[] {
+  const planned = new Map(plans.map((plan) => [plan.date, plan]));
+  const reports = new Map(checkIns.map((checkIn) => [checkIn.date, checkIn]));
+  return [...new Set([...reports.keys(), ...planned.keys()])].sort().map((day) => ({
+    date: day,
+    plan: planned.get(day),
+    checkIn: reports.get(day),
+  }));
 }
 
 /** The most times one request writes a plan, when the day's settings keep changing under it. */
@@ -412,13 +424,13 @@ export class Planner {
     flags.push(...readiness.reasons.map((reason) => `readiness: ${reason}`));
     if (rotationNote) flags.push(`rotation: ${rotationNote}`);
 
-    const pastPlans = new Map(plans.map((plan) => [plan.date, plan]));
-    const reports = new Map(checkIns.map((checkIn) => [checkIn.date, checkIn]));
-    const recent = [...new Set([...reports.keys(), ...pastPlans.keys()])].sort().map((day) => ({
-      date: day,
-      plan: pastPlans.get(day),
-      checkIn: reports.get(day),
-    }));
+    const recent = daysOf(plans, checkIns);
+    // The last load of an exercise counts however old it is.
+    const dayBefore = addDays(date, -1);
+    const past = {
+      date,
+      days: daysOf(this.store.plans("", dayBefore), this.store.checkInsUpTo(dayBefore)),
+    };
     const weekday = WEEKDAYS[parseDate(date).getDay()] ?? "";
 
     const pregnancy = medical.includes("pregnancy");
@@ -427,7 +439,7 @@ export class Planner {
     const recentDrinks = drinksBetween(this.store, addDays(date, -6), addDays(date, -1));
     const limits = mealLimits(profile, { pregnancy, recentDrinks });
     const equipment = availableEquipment(profile);
-    const guardrails = workoutGuardrails(profile, flags, recent, recovery, trainingDay);
+    const guardrails = workoutGuardrails(profile, flags, recent, recovery, trainingDay, past);
 
     // Going to the gym or staying home changes only the workout, so the day keeps its meals, as
     // long as it is still at the same place, still a training day (or still a rest day), and the
@@ -474,6 +486,7 @@ export class Planner {
           sessionType,
           flags,
           recent,
+          past,
           equipment,
           guardrails,
           readiness,

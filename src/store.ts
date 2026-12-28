@@ -452,16 +452,27 @@ export class Store {
       .flatMap(([, logs]) => logs);
   }
 
-  /** Logs an approved meal on its date. A day holds at most MAX_MEAL_LOGS_PER_DAY. */
+  /**
+   * Logs an approved meal on its date. A day holds at most MAX_MEAL_LOGS_PER_DAY. A meal whose id
+   * is already logged that day was sent again, so it's saved over the first copy, in its place.
+   */
   saveMealLog(meal: LoggedMeal): LoggedMeal {
+    let saved = meal;
     this.update((data) => {
       const day = data.mealLogs[meal.date] ?? [];
+      const first = day.find((m) => m.id === meal.id);
+      if (first) {
+        const again = { ...meal, createdAt: first.createdAt };
+        saved = again;
+        data.mealLogs[meal.date] = day.map((m) => (m.id === meal.id ? again : m));
+        return;
+      }
       if (day.length >= MAX_MEAL_LOGS_PER_DAY) {
         throw new ValidationError([`A day can hold at most ${MAX_MEAL_LOGS_PER_DAY} logged meals`]);
       }
       data.mealLogs[meal.date] = [...day, meal];
     });
-    return meal;
+    return saved;
   }
 
   /**

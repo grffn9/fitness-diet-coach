@@ -426,9 +426,11 @@ export function chooseSplit(profile: Profile, flags = medicalFlags(profile)): Sp
   }
   if (days <= 3 || flags.includes("older_adult") || flags.includes("osteoporosis")) {
     const why =
-      days <= 3
-        ? `${days} training days a week: full-body sessions hit each muscle 2-3 times a week.`
-        : "Full-body sessions with balance work suit your age or bone density best.";
+      days === 1
+        ? "1 training day a week: a full-body session hits each muscle once a week."
+        : days <= 3
+          ? `${days} training days a week: full-body sessions hit each muscle 2-3 times a week.`
+          : "Full-body sessions with balance work suit your age or bone density best.";
     if (days === 3 && profile.experience === "advanced" && profile.goal === "build_muscle") {
       return splitById(
         "ppl",
@@ -807,6 +809,12 @@ export interface RecentDay {
   checkIn?: CheckIn;
 }
 
+/** Every day before `date`, however old, to find the last load of each exercise. */
+export interface LoadHistory {
+  date: string;
+  days: RecentDay[];
+}
+
 type LoadUnit = "kg" | "lb";
 
 interface Load {
@@ -840,6 +848,8 @@ export interface WorkoutGuardrails {
   medicalCap: boolean;
   deload: boolean;
   holdOrReduce: boolean;
+  /** Two weeks or more without training: no load goes above the last one done. */
+  timeOff: boolean;
   maxRpe: number;
   maxSetsPerExercise: number;
   maxTotalSets: number;
@@ -961,6 +971,46 @@ function parseLoad(text: string, base?: Load): Load | null {
 const inUnit = ({ value, unit }: Load, to: LoadUnit): number =>
   unit === to ? value : to === "lb" ? value * LB_PER_KG : value / LB_PER_KG;
 
+/**
+ * One step up where weights come in set sizes: a pair of small plates or the next dumbbell. Under
+ * twice that weight, a step is half the load, but never less than the closest sizes light
+ * dumbbells come in.
+ */
+const SIZE_STEP = { kg: { usual: 2.5, least: 1 }, lb: { usual: 5, least: 2.5 } };
+
+/** The most a load may be, in `unit`, after `prev`: 10% more, or one size up if that is more. */
+function progressionLimit(prev: Load, unit: LoadUnit): number {
+  const last = inUnit(prev, unit);
+  const { usual, least } = SIZE_STEP[unit];
+  const oneSizeUp = last + Math.max(least, Math.min(usual, last / 2));
+  const limit = Math.max(loadInUnit(prev.value * 1.1, prev.unit, unit), oneSizeUp);
+  return Math.round(limit * 100) / 100;
+}
+
+/**
+ * The load that caps `unit` during a hold: `prev`, or a recent load that `prev` only restates in
+ * the other unit. Without the second, rounding up at each change of unit would add weight: 2 kg,
+ * 5 lb, 2.5 kg and so on.
+ */
+function holdBaseline(name: string, prev: Load, unit: LoadUnit, recent: RecentDay[]): Load {
+  if (unit === prev.unit) return prev;
+  const key = normalizeExerciseName(name);
+  const restated = recent
+    .flatMap(({ plan }) => [
+      ...(plan?.workout.exercises ?? []),
+      ...(plan?.workout.extraSessions ?? []).flatMap((s) => s.exercises),
+    ])
+    .filter((ex) => normalizeExerciseName(ex.name) === key)
+    .flatMap((ex) => parseLoad(ex.intensity) ?? [])
+    .filter(
+      (load) =>
+        load.unit === unit &&
+        load.value <= loadInUnit(prev.value, prev.unit, unit) &&
+        prev.value <= loadInUnit(load.value, unit, prev.unit),
+    );
+  return restated.sort((a, b) => a.value - b.value)[0] ?? prev;
+}
+
 const heaviest = (loads: Load[]): Load | undefined =>
   [...loads].sort((a, b) => inUnit(b, "kg") - inUnit(a, "kg"))[0];
 
@@ -1025,9 +1075,79 @@ function effortUnknown({ name, intensity }: Pick<ExerciseItem, "name" | "intensi
   return HARD.test(intensity) || !(EASY.test(intensity) || NOT_WORKING.test(name));
 }
 
+/** The days without training after which loads don't go up. */
+const TIME_OFF_DAYS = 14;
+
+/** Whether the main session wasn't done. "Rest" is the usual answer to a planned rest day. */
+const missedMain = ({ workout }: DayPlan, checkIn?: CheckIn): boolean =>
+  checkIn?.workout === "skipped" || (checkIn?.workout === "rest" && !workout.rest);
+
+/** Whether a day's main session was trained. A planned one with no answer counts as done. */
+function trainedDay({ plan, checkIn }: RecentDay): boolean {
+  if (!plan) return checkIn !== undefined && trainedMain(checkIn);
+  return !plan.workout.rest && !missedMain(plan, checkIn);
+}
+
+/** Whether the last session trained before the history's date was two weeks ago or more. */
+function hadTimeOff({ date, days }: LoadHistory): boolean {
+  const trained = days.filter((day) => day.date < date && trainedDay(day)).map((day) => day.date);
+  const last = trained.sort().at(-1);
+  return last !== undefined && last <= addDays(date, -TIME_OFF_DAYS);
+}
+
+/** Whether a plan was kept light: a rest day, a deload, or a day readiness reduced. */
+const isLightDay = ({
+  workout,
+  flags = [],
+}: Pick<DayPlan, "workout"> & Partial<Pick<DayPlan, "flags">>): boolean =>
+  workout.rest || flags.some((f) => f.startsWith("deload") || f.startsWith("readiness"));
+
+/**
+ * The load of each exercise that the next one is measured from: the latest from a session that
+ * wasn't reported skipped. A session with no answer counts as done, as in the rotation. Loads from
+ * light days count only for exercises no normal day had, so a deload never lowers the usual load.
+ * Main sessions come before extra ones, so a lighter evening variation doesn't cap the next
+ * workout, and days in `recent` come before `older` ones.
+ */
+function lastLoads(recent: RecentDay[], older: RecentDay[]): Map<string, RecentLoad> {
+  const sessionsOf = (days: RecentDay[], light: boolean) => {
+    const planned = [...days]
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .flatMap(({ plan, checkIn }) =>
+        plan && isLightDay(plan) === light ? [{ plan, checkIn }] : [],
+      );
+    const main = planned
+      .filter(({ plan, checkIn }) => !missedMain(plan, checkIn))
+      .map(({ plan }) => plan.workout.exercises);
+    const extra = planned.flatMap(({ plan, checkIn }) => {
+      const extraSessions = plan.workout.extraSessions ?? [];
+      const keys = extraSessionKeys(extraSessions);
+      const skipped = new Set(
+        checkIn?.extraSessions?.filter((s) => s.status === "skipped").map((s) => s.key),
+      );
+      return extraSessions.filter((_, i) => !skipped.has(keys[i] ?? "")).map((s) => s.exercises);
+    });
+    return [...main, ...extra];
+  };
+  const loads = new Map<string, RecentLoad>();
+  for (const exercises of [false, true].flatMap((light) => [
+    ...sessionsOf(recent, light),
+    ...sessionsOf(older, light),
+  ])) {
+    for (const ex of exercises) {
+      const key = normalizeExerciseName(ex.name);
+      if (!key || loads.has(key)) continue;
+      const load = parseLoad(ex.intensity);
+      if (load) loads.set(key, { value: load.value, unit: load.unit, sets: ex.sets });
+    }
+  }
+  return loads;
+}
+
 /**
  * Computes progression bounds, deloads, clinician-clearance holds and rest-day limits from profile
- * and history. A recovery day is always a rest day.
+ * and history. A recovery day is always a rest day. `past` adds the days before the history window,
+ * for the last loads and time off.
  */
 export function workoutGuardrails(
   profile: Profile,
@@ -1035,6 +1155,7 @@ export function workoutGuardrails(
   recent: RecentDay[],
   recovery?: "reduced" | "recovery",
   trainingDay = true,
+  past?: LoadHistory,
 ): WorkoutGuardrails {
   const restDay = !trainingDay || recovery === "recovery";
   const clearanceHold = needsClearance(profile, flags) || flags.includes("needs_clearance");
@@ -1084,23 +1205,10 @@ export function workoutGuardrails(
   const volumeCap = recovery ? 10 : deload ? 12 : timeCapSets;
   const maxTotalSets = restDay ? REST_DAY.maxTotalSets : Math.min(timeCapSets, volumeCap);
 
-  // The latest load of each exercise, from main sessions first. Extra sessions fill in only the
-  // exercises no main session had, so a lighter evening variation doesn't cap the next workout.
-  const recentLoads = new Map<string, RecentLoad>();
-  const sessions = [
-    ...sorted.map((day) => day.plan?.workout.exercises ?? []),
-    ...sorted.flatMap((day) => (day.plan?.workout.extraSessions ?? []).map((s) => s.exercises)),
-  ];
-  for (const exercises of sessions) {
-    for (const ex of exercises) {
-      const key = normalizeExerciseName(ex.name);
-      if (!key || recentLoads.has(key)) continue;
-      const load = parseLoad(ex.intensity);
-      if (load) {
-        recentLoads.set(key, { value: load.value, unit: load.unit, sets: ex.sets });
-      }
-    }
-  }
+  const inRecent = new Set(recent.map((day) => day.date));
+  const older = past?.days.filter((day) => day.date < past.date && !inRecent.has(day.date)) ?? [];
+  const recentLoads = lastLoads(recent, older);
+  const timeOff = past !== undefined && hadTimeOff(past);
 
   const rules: string[] = [];
   if (clearanceHold) {
@@ -1126,9 +1234,13 @@ export function workoutGuardrails(
     rules.push(
       `Hold or reduce progression due to recent pain, fatigue, or missed sessions (RPE <= ${maxRpe}, no load increases).`,
     );
+  } else if (!holdOrReduce && timeOff) {
+    rules.push(
+      "Two weeks or more without training: no load above the last one done, and at most +2 sets.",
+    );
   } else if (!holdOrReduce) {
     rules.push(
-      "Progression bound: increase load by at most 10% (or 5 kg / 10 lb) and sets by at most +2 over recent sessions.",
+      "Progression bound: increase load by at most 10%, or by one size (2.5 kg / 5 lb) where 10% is less than that, and sets by at most +2 over recent sessions. For a load under 5 kg / 10 lb, one size is half the load or 1 kg / 2.5 lb, whichever is more.",
     );
   }
   if (restDay) {
@@ -1151,6 +1263,7 @@ export function workoutGuardrails(
     medicalCap,
     deload,
     holdOrReduce,
+    timeOff,
     maxRpe,
     maxSetsPerExercise,
     maxTotalSets,
@@ -2031,6 +2144,7 @@ interface SafetyContext {
   flags: string[];
   recent: RecentDay[];
   recovery?: "reduced" | "recovery";
+  past?: LoadHistory;
 }
 
 /** Validates a generated workout against OT/PT and injury restrictions, equipment, time, and safety guardrails. */
@@ -2065,6 +2179,7 @@ export function inspectWorkout(
     ctx.recent,
     ctx.recovery,
     ctx.trainingDay,
+    ctx.past,
   );
   const equip = availableEquipment(profile);
   // Extra sessions at other times of day follow the same rules as the main one.
@@ -2248,17 +2363,16 @@ export function inspectWorkout(
     }
     if (prev) {
       if (load) {
-        if (guardrails.holdOrReduce && load.value > loadInUnit(prev.value, prev.unit, load.unit)) {
+        const held = holdBaseline(ex.name, prev, load.unit, ctx.recent);
+        const noIncrease = guardrails.holdOrReduce || guardrails.timeOff;
+        if (noIncrease && load.value > loadInUnit(held.value, held.unit, load.unit)) {
           breaksLimit(
-            `"${ex.name}" load (${load.value} ${load.unit}) increases over recent (${prev.value} ${prev.unit}) during hold/deload`,
+            `"${ex.name}" load (${load.value} ${load.unit}) increases over recent (${held.value} ${held.unit}) ${guardrails.holdOrReduce ? "during hold/deload" : "after two weeks or more without training"}`,
           );
-        } else {
-          const maxJump = Math.max(prev.unit === "kg" ? 5 : 10, prev.value * 0.1);
-          if (load.value > loadInUnit(prev.value + maxJump, prev.unit, load.unit)) {
-            breaksLimit(
-              `"${ex.name}" load (${load.value} ${load.unit}) exceeds progression bound from ${prev.value} ${prev.unit}`,
-            );
-          }
+        } else if (!noIncrease && load.value > progressionLimit(prev, load.unit)) {
+          breaksLimit(
+            `"${ex.name}" load (${load.value} ${load.unit}) exceeds progression bound from ${prev.value} ${prev.unit}`,
+          );
         }
       }
       if (guardrails.holdOrReduce && ex.sets > prev.sets) {

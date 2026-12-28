@@ -743,6 +743,25 @@ function fillTherapies(therapies) {
   syncTherapyButton();
 }
 
+/** Wide on purpose: it only decides whether to offer a field that can be left empty. */
+const PREGNANCY_WORDS =
+  /pregnan|expecting|expectant|trimester|gestation|\b(weeks?|wks?|months?)\s+along\b/i;
+
+/** Whether a ticked condition, or anything written about their health, may mean a pregnancy. */
+function mayBePregnant() {
+  const f = $("#profile-form");
+  const ticked = [...f.querySelectorAll('input[name="conditions"]:checked')];
+  if (ticked.some((box) => box.value === "pregnancy")) return true;
+  const programs = readTherapies().flatMap((t) => [t.condition, t.clinicianRestrictions]);
+  return [f.injuries.value, f.medications.value, f.medicalNotes.value, ...programs].some((text) =>
+    PREGNANCY_WORDS.test(text),
+  );
+}
+
+function syncDueDate() {
+  $("#due-date").hidden = !mayBePregnant();
+}
+
 function readTherapies() {
   return Array.from($("#therapies").children, (row) => {
     const field = (name) => row.querySelector(`[name="${name}"]`);
@@ -863,6 +882,7 @@ function fillProfile(p) {
     setProfileUnitLabels();
     syncCoachChoices();
     syncTrainingDays();
+    syncDueDate();
     return;
   }
   for (const key of [
@@ -911,6 +931,8 @@ function fillProfile(p) {
   fillMeasure(f.targetWeight, p.units, p.targetWeightKg, KG_PER_LB);
   f.foodBudgetAmount.value = p.foodBudgetAmount ?? "";
   f.drinksPerWeek.value = p.drinksPerWeek ?? "";
+  f.pregnancyDueDate.value = p.pregnancyDueDate ?? "";
+  syncDueDate();
   f.doctorCleared.checked = p.doctorCleared;
   syncTrainingDays();
   setProfileUnitLabels();
@@ -961,6 +983,8 @@ function readProfile() {
     injuries: f.injuries.value,
     medications: f.medications.value,
     medicalNotes: f.medicalNotes.value,
+    // Off the form, it is cleared, so an old date can't come back with a later pregnancy.
+    pregnancyDueDate: (mayBePregnant() && f.pregnancyDueDate.value) || null,
     doctorCleared: f.doctorCleared.checked,
     therapies: readTherapies(),
     dietStyle: f.dietStyle.value,
@@ -2482,8 +2506,16 @@ const MEAL_NUMBERS = [
 let mealLog = null;
 let mealLogReadId = 0;
 
+/**
+ * An id for one meal being logged, sent each time it's tried so the server can tell a repeat from
+ * a second meal. crypto.randomUUID is missing on plain-http pages, and this needn't be secret.
+ */
+const newRequestId = () =>
+  `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
+
 function openMealLog(replaces) {
   mealLog = {
+    requestId: newRequestId(),
     date: state.today,
     replaces: replaces ?? "extra",
     photo: null,
@@ -2574,8 +2606,8 @@ async function readMealPhoto(event) {
   setMealLogMessage("");
   renderMeals(currentPlan());
   const { photo, error } = await mealPhotoOf(file);
-  if (error) setMealLogMessage(error, true);
   if (epoch !== sessionEpoch || readId !== mealLogReadId || mealLog !== current) return;
+  if (error) setMealLogMessage(error, true);
   current.reading = false;
   current.photo = photo ? { name: file.name, ...photo } : null;
   current.photoName = photo ? file.name : "";
@@ -2651,6 +2683,7 @@ async function approveMealLog() {
   renderMeals(currentPlan());
   try {
     const next = await saveState("POST", "/api/meal-log", {
+      requestId: sent.requestId,
       date: estimate.date,
       title,
       replaces: estimate.source === "menu" ? (sent.meal ?? null) : estimate.replaces,
@@ -2748,6 +2781,7 @@ function orderDiningItem(item, record) {
     venue: record.venue,
   };
   mealLog = {
+    requestId: newRequestId(),
     date: estimate.date,
     replaces: "extra",
     photo: null,
@@ -2916,7 +2950,10 @@ function replacesField(log, intake) {
     return h("p", {}, log.meal ? `Eaten instead of ${log.meal.title}.` : "An extra meal.");
   }
   const planned = intake?.planned ?? [];
-  const open = planned.map((meal, i) => ({ meal, i })).filter(({ meal }) => !meal.replacedBy);
+  // A meal saved without the page hearing of it may already stand in for its own choice.
+  const open = planned
+    .map((meal, i) => ({ meal, i }))
+    .filter(({ meal }) => !meal.replacedBy || meal.replacedBy === log.requestId);
   if (log.replaces !== "extra" && !open.some(({ i }) => String(i) === String(log.replaces))) {
     log.replaces = "extra";
   }
@@ -4585,6 +4622,8 @@ async function changeTrainingChoice() {
   const epoch = sessionEpoch;
   const choice = $("#training-select").value;
   const msg = $("#place-msg");
+  // The other day may be on show by the time the answer comes.
+  const day = selectedDay;
   try {
     const next = await saveState("PUT", "/api/training-choice", { date: dayDate(), choice });
     if (epoch !== sessionEpoch) return;
@@ -4599,7 +4638,7 @@ async function changeTrainingChoice() {
     renderPlaces();
     return;
   }
-  placeMessage(msg, `Saved: ${CHOICE_WORDS[choice]} ${selectedDay}.`);
+  placeMessage(msg, `Saved: ${CHOICE_WORDS[choice]} ${day}.`);
   renderDashboard();
 }
 
@@ -5498,19 +5537,46 @@ async function buildShopping() {
   loadModels();
 }
 
+/** Ticks being saved. Each notes whether another was on its way too, or came after it for its item. */
+const savingTicks = new Set();
+
+/** Marks one item of the list for `startDate`, unless a new list has replaced it. */
+function markShoppingItem(startDate, key, checked) {
+  if (shopping?.startDate !== startDate) return;
+  const items = shopping.items.map((item) => (item.key === key ? { ...item, checked } : item));
+  shopping = { ...shopping, items };
+}
+
 async function toggleShoppingItem(startDate, key, checked, box) {
   const epoch = sessionEpoch;
+  const tick = { key, crossed: savingTicks.size > 0, replaced: false };
+  for (const other of savingTicks) {
+    other.crossed = true;
+    if (other.key === key) other.replaced = true;
+  }
+  savingTicks.add(tick);
+  // Marked now, so the reply to another tick doesn't show this one undone.
+  markShoppingItem(startDate, key, checked);
   try {
     const saved = await api("PUT", "/api/shopping-list/check", { startDate, key, checked });
     // A new list may have replaced this one meanwhile.
     if (epoch !== sessionEpoch || shopping?.startDate !== startDate) return;
-    shopping = saved;
+    // A reply that crossed another tick's may be from before that one was saved, so it only
+    // counts for its own item.
+    if (!tick.crossed) shopping = saved;
+    else if (!tick.replaced) markShoppingItem(startDate, key, checked);
     renderShopping();
   } catch (error) {
     if (epoch !== sessionEpoch) return;
-    box.checked = !checked;
+    if (!tick.replaced) {
+      markShoppingItem(startDate, key, !checked);
+      box.checked = !checked;
+      renderShopping();
+    }
     $("#shopping-status").textContent = `Couldn't save that: ${error.message}`;
     $("#shopping-status").className = "error small";
+  } finally {
+    savingTicks.delete(tick);
   }
 }
 
@@ -5658,6 +5724,7 @@ async function start() {
   setupProfilePages();
   setupDashTabs();
   $("#profile-form").addEventListener("submit", (event) => saveProfile(event));
+  $("#profile-form").addEventListener("input", syncDueDate);
   $("#profile-back").addEventListener("click", profileBack);
   $("#profile-form").trainingDaysMode.addEventListener("change", syncTrainingDays);
   $("#add-place").addEventListener("click", () => addPlaceRow());
@@ -5689,6 +5756,7 @@ async function start() {
     area.value = [area.value.trim(), `--- ${file.name} ---\n${await file.text()}`]
       .filter(Boolean)
       .join("\n\n");
+    syncDueDate();
   });
   $("#checkin-form").addEventListener("submit", saveCheckIn);
   $("#checkin-form").addEventListener("input", keepCheckIn);

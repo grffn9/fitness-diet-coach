@@ -152,7 +152,7 @@ test("parseDiningRequest validates menu text, image uploads, and macros", () => 
     },
     TODAY,
   );
-  assert.equal(withDataUrl.menuImage?.mime, "image/jpeg");
+  assert.equal(withDataUrl.menuImage?.mime, "image/png", "a PNG renamed to .jpg is still a PNG");
   assert.equal(withDataUrl.menuImage?.data, TINY_PNG_BASE64);
 
   const withDataUrlString = parseDiningRequest(
@@ -169,7 +169,7 @@ test("parseDiningRequest validates menu text, image uploads, and macros", () => 
   assert.throws(
     () =>
       parseDiningRequest(
-        { menuImage: { name: "bad.pdf", mime: "application/pdf", data: TINY_PNG_BASE64 } },
+        { menuImage: { name: "bad.pdf", mime: "application/pdf", data: btoa("%PDF-1.7") } },
         TODAY,
       ),
     ValidationError,
