@@ -53,9 +53,34 @@ export const hasKidneyDisease = (profile: Profile): boolean =>
 
 const isPregnant = (profile: Profile): boolean => medicalFlags(profile).includes("pregnancy");
 
-/** Grams of carbs a day on keto, and the least when keto is off for a pregnancy. */
+/** Grams of carbs a day on keto. */
 const KETO_CARBS_G = 25;
-const PREGNANCY_CARBS_G = 175;
+
+/** The least grams of carbs in any day's target during pregnancy, whatever the diet or goal. */
+export const PREGNANCY_CARBS_G = 175;
+
+/**
+ * The least protein and fat a day in pregnancy that make room for the least carbs: the general
+ * health amount of protein, or the day's own when that's lower, as with kidney disease, and a
+ * fifth of the calories from fat.
+ */
+export function leastBesideCarbs(
+  profile: Profile,
+  weightKg: number,
+  targets: { calories: number; proteinG: number },
+): { proteinG: number; fatG: number } {
+  const general = Math.round(PROTEIN_PER_KG.general_health * proteinBasisKg(profile, weightKg));
+  return {
+    proteinG: Math.min(targets.proteinG, general),
+    fatG: (targets.calories * 0.2) / 9,
+  };
+}
+
+/** Weight above BMI 25 adds no protein, so the target levels off there instead of dropping later. */
+function proteinBasisKg(profile: Profile, weightKg: number): number {
+  const heightM = profile.heightCm / 100;
+  return Math.min(weightKg, 25 * heightM * heightM);
+}
 
 /**
  * The diet style meals are planned and checked by: the one on the profile, except that keto is off
@@ -170,6 +195,8 @@ function neverCutReason(profile: Profile, weightKg: number): string | null {
   return null;
 }
 
+const TRAINING_DAY_CARBS = "Training day: +100 kcal, mostly carbs.";
+
 /**
  * Daily calorie and macro targets from the profile, adjusted by the recent weight trend:
  * a stalled cut or bulk moves 150 kcal, and losing or gaining too fast moves it back.
@@ -177,8 +204,9 @@ function neverCutReason(profile: Profile, weightKg: number): string | null {
  * day takes nothing off. The same goes for anyone under 18, underweight or with an eating disorder
  * in their notes, and for anyone at or below their target weight who isn't trying to gain. Someone
  * trying to gain is kept at maintenance or above until they pass their target weight. With kidney
- * disease the goal doesn't set the protein. Keto during pregnancy gets the usual split instead,
- * with at least PREGNANCY_CARBS_G of carbs. A trimester's extra comes from pregnancyCalories.
+ * disease the goal doesn't set the protein. Keto during pregnancy gets the usual split instead, and
+ * every pregnancy target has at least PREGNANCY_CARBS_G of carbs. A trimester's extra comes from
+ * pregnancyCalories.
  */
 export function dailyTargets(
   profile: Profile,
@@ -254,7 +282,7 @@ export function dailyTargets(
     why.push(
       keto
         ? `Training day: +100 kcal, added as fat (keto carbs stay at ${KETO_CARBS_G} g).`
-        : "Training day: +100 kcal, mostly carbs.",
+        : TRAINING_DAY_CARBS,
     );
   } else if (options.deferredRecovery && estimate > 0) {
     why.push(
@@ -295,9 +323,7 @@ export function dailyTargets(
     );
   }
 
-  const heightM = profile.heightCm / 100;
-  // Weight above BMI 25 adds no protein, so the target levels off there instead of dropping later.
-  const proteinBasis = Math.min(weight, 25 * heightM * heightM);
+  const proteinBasis = proteinBasisKg(profile, weight);
   const kidneyDisease = hasKidneyDisease(profile);
   const proteinPerKg = kidneyDisease ? KIDNEY_PROTEIN_PER_KG : PROTEIN_PER_KG[profile.goal];
   let proteinG = Math.round(proteinPerKg * proteinBasis);
@@ -319,24 +345,33 @@ export function dailyTargets(
   }
   let fatG = Math.round((calories * 0.28) / 9);
   let carbsG = Math.max(0, Math.round((calories - proteinG * 4 - fatG * 9) / 4));
-  if (profile.dietStyle === "keto") {
-    // Keto is off for a pregnancy.
-    let trimmed = "";
-    if (carbsG < PREGNANCY_CARBS_G) {
-      carbsG = PREGNANCY_CARBS_G;
-      const rest = target - carbsG * 4;
-      // Fat makes room first, down to a fifth of the calories, then protein, down to the general
-      // health amount. Kidney disease already sets protein under that, so there it stays put.
-      const leastProtein = Math.round(PROTEIN_PER_KG.general_health * proteinBasis);
-      const room = Math.max(leastProtein, Math.floor((rest - target * 0.2) / 4));
-      if (room < proteinG) {
-        proteinG = room;
-        trimmed = ` Protein is ${proteinG} g to leave room for them.`;
-      }
-      fatG = Math.max(0, Math.round((rest - proteinG * 4) / 9));
+  if (!options.pregnancy) return { calories: target, proteinG, carbsG, fatG, why };
+
+  const raised = carbsG < PREGNANCY_CARBS_G;
+  let trimmed = "";
+  if (raised) {
+    carbsG = PREGNANCY_CARBS_G;
+    const rest = target - carbsG * 4;
+    // Fat makes room first, then protein.
+    const least = leastBesideCarbs(profile, weight, { calories: target, proteinG });
+    const room = Math.max(least.proteinG, Math.floor((rest - least.fatG * 9) / 4));
+    if (room < proteinG) {
+      proteinG = room;
+      trimmed = ` Protein is ${proteinG} g to leave room for them.`;
     }
+    fatG = Math.max(0, Math.round((rest - proteinG * 4) / 9));
+    // With carbs at the minimum either way, a training day's extra doesn't go to them.
+    const training = why.indexOf(TRAINING_DAY_CARBS);
+    if (training >= 0) why[training] = "Training day: +100 kcal.";
+  }
+  if (profile.dietStyle === "keto") {
     const caution = `Keto is off during pregnancy: carbs are ${carbsG} g, and never under ${PREGNANCY_CARBS_G} g, instead of ${KETO_CARBS_G} g.${trimmed} Check with your clinician before eating low-carb.`;
     return { calories: target, proteinG, carbsG, fatG, why: [...why, caution], caution };
+  }
+  if (raised) {
+    why.push(
+      `Carbs are raised to ${carbsG} g, the least a day during pregnancy, and protein and fat share the other calories.${trimmed} If your clinician gave you a number, follow that one.`,
+    );
   }
   return { calories: target, proteinG, carbsG, fatG, why };
 }
@@ -1621,7 +1656,13 @@ export function checkMealLimits(
   const carbs = total("carbsG");
   const keto = plannedDietStyle(profile) === "keto";
   if (carbs > targets.carbsG * 1.2 + (keto ? 10 : 0) || (!keto && carbs < targets.carbsG * 0.8)) {
-    problems.push(`meals have ${carbs} g carbs but the target is ${targets.carbsG} g`);
+    // Diabetes in pregnancy often comes with a clinician's own carb limit, which wins.
+    const flags = medicalFlags(profile);
+    const theirs =
+      carbs < targets.carbsG && flags.includes("pregnancy") && flags.includes("diabetes")
+        ? ", or the clinician's number when the medical notes give one"
+        : "";
+    problems.push(`meals have ${carbs} g carbs but the target is ${targets.carbsG} g${theirs}`);
   }
   const fat = total("fatG");
   if (targets.fatG && Math.abs(fat - targets.fatG) / targets.fatG > 0.2) {
