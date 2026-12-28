@@ -168,14 +168,16 @@ const DELI_ALLOW = [
   `^(?=.*${STATED_HOT}).*$`,
 ].join("|");
 
-const SMOKED_FISH =
-  "salmon|trout|mackerel|whitefish|haddock|tuna|cod|eel|sturgeon|herring|fish|seafood|oysters?|mussels?";
+/** Not oyster mushrooms: cooking those says nothing about the fish beside them. */
+const OYSTERS = "oysters?(?! mushrooms?\\b)";
+const SMOKED_FISH = `salmon|trout|mackerel|whitefish|haddock|tuna|cod|eel|sturgeon|herring|fish|seafood|${OYSTERS}|mussels?`;
 const FISH_NAMES = `${SMOKED_FISH}|lox`;
 const SMOKED = `smoked (?:(?:wild|sockeye|coho|king|atlantic|alaskan|scottish|norwegian|rainbow) ){0,2}(?:${SMOKED_FISH})`;
 
-const COOKED_FISH =
-  /\b(?:cooked|baked|grilled|roasted|poached|canned|tinned|pan-seared|broiled) (?:[\w-]+ ){0,2}(?:fish|salmon|tuna|ahi|shrimp|prawns?|oysters?|clams?)\b|\b(?:tofu|chicken|shrimp|prawn|veggie|vegan|vegetable) poke\b/;
-const cooksFish = stepsHeat("fish|salmon|tuna|ahi|oysters?|clams?");
+const COOKED_FISH = new RegExp(
+  `\\b(?:cooked|baked|grilled|roasted|poached|canned|tinned|pan-seared|broiled) (?:[\\w-]+ ){0,2}(?:fish|salmon|tuna|ahi|shrimp|prawns?|${OYSTERS}|clams?)\\b|\\b(?:tofu|chicken|shrimp|prawn|veggie|vegan|vegetable) poke\\b`,
+);
+const cooksFish = stepsHeat(`fish|salmon|tuna|ahi|${OYSTERS}|clams?`);
 
 const NOT_THIS = "(?:not|never|no longer|isn['’]t|aren['’]t|past) (?:\\w+ )?";
 const EGG_DONE =
@@ -227,8 +229,9 @@ const COOKING_RULES = [
   ),
   {
     label: label("raw fish or shellfish"),
-    forbid:
-      /\b(?:poke bowls?|(?:ahi|tuna|salmon) poke|(?:sushi|sashimi)[- ]grade|raw (?:fish|tuna|oysters?|clams?))\b/,
+    forbid: new RegExp(
+      `\\b(?:poke bowls?|(?:ahi|tuna|salmon) poke|(?:sushi|sashimi)[- ]grade|raw (?:fish|tuna|${OYSTERS}|clams?))\\b`,
+    ),
     isSafe: ({ dish, ingredients, steps }: MealWords) =>
       [...dish, ...ingredients, ...steps].some((text) => COOKED_FISH.test(text)) ||
       cooksFish(steps),
