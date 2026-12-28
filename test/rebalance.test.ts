@@ -142,6 +142,36 @@ test("the aim is what's left of today's unchanged targets, never under the sensi
   assert.equal(roomy.note, "");
 });
 
+test("a rebalance in pregnancy keeps the day at the least carbs, or says it can't", () => {
+  const LOW = { sex: "female", age: 45, heightCm: 160, weightKg: 60, activityLevel: "sedentary" };
+  const day = (conditions: string[], lunch: Record<string, unknown>) => {
+    const plan = planFor(TODAY, (i) =>
+      i === 0 ? { calories: 300, proteinG: 15, carbsG: 40, fatG: 9 } : {},
+    );
+    const store = storeWith(plan, { ...LOW, goal: "lose_fat", conditions });
+    store.saveMealLog(logged({ ...lunch, replaces: { slot: "Lunch", title: "Lunch bowl" } }));
+    return rebalanceDay(store, AFTER_LUNCH);
+  };
+  const energy = ({ aim }: ReturnType<typeof day>) =>
+    aim.proteinG * 4 + aim.carbsG * 4 + aim.fatG * 9;
+
+  // Little protein so far: the protein still to come would crowd out the carbs.
+  const fatty = { calories: 430, proteinG: 10, carbsG: 30, fatG: 30 };
+  const kept = day(["pregnancy"], fatty);
+  assert.ok(40 + 30 + kept.aim.carbsG >= 174, `dinner aims at ${kept.aim.carbsG} g carbs`);
+  assert.ok(15 + 10 + kept.aim.proteinG >= 71, `and at ${kept.aim.proteinG} g protein`);
+  assert.equal(kept.aim.calories, kept.left.calories);
+  assert.ok(Math.abs(energy(kept) - kept.aim.calories) <= 10);
+  assert.equal(kept.note, "");
+
+  // A lunch that uses up the calories leaves no room, and the note says so.
+  const big = day(["pregnancy"], { calories: 1100, proteinG: 60, carbsG: 30, fatG: 80 });
+  assert.equal(big.aim.calories, MIN_MEAL_CALORIES);
+  assert.match(big.note, /about \d+ g short of 175 g of carbs.*clinician/);
+  assert.ok(Math.abs(energy(big) - big.aim.calories) <= 10);
+  assert.doesNotMatch(day([], fatty).note, /pregnancy/);
+});
+
 test("nothing can be rebalanced with no plan, no logged meal or no meal still to come", () => {
   const store = new Store(":memory:");
   store.saveProfile(profile());

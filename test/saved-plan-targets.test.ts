@@ -117,6 +117,21 @@ test("an old plan made for a pregnancy gets the numbers the rules give now", () 
   assert.deepEqual(shown.meals.targets, targets);
 });
 
+test("a saved pregnancy plan under the least carbs now shows at least 175 g", async () => {
+  const person = {
+    ...{ sex: "female", age: 45, heightCm: 145, weightKg: 45, activityLevel: "sedentary" },
+    ...{ goal: "lose_fat", conditions: ["pregnancy"] },
+  };
+  const { store, shown } = await planned(person, [TODAY]);
+  const plan = store.plan(TODAY)!;
+  // What the same person got before the minimum counted on every diet.
+  const targets = { calories: 1200, proteinG: 90, carbsG: 126, fatG: 37, why: [] };
+  const targetsFor = { ...plan.targetsFor!, key: "from older rules" };
+  store.savePlan({ ...plan, meals: { ...plan.meals, targets }, targetsFor });
+  assert.equal(shown(TODAY).meals.targets.carbsG, 175);
+  assert.match(shown(TODAY).meals.targetsNote ?? "", /126 g carbs .* to .* 175 g carbs/);
+});
+
 test("targets made by other rules than the app's now are worked out again", async () => {
   const { store, shown } = await planned(KETO, [TODAY]);
   const plan = store.plan(TODAY)!;
