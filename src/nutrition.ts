@@ -287,8 +287,8 @@ export function dailyTargets(
   }
 
   const heightM = profile.heightCm / 100;
-  const bmi = weight / (heightM * heightM);
-  const proteinBasis = bmi > 30 ? 25 * heightM * heightM : weight;
+  // Weight above BMI 25 adds no protein, so the target levels off there instead of dropping later.
+  const proteinBasis = Math.min(weight, 25 * heightM * heightM);
   const kidneyDisease = hasKidneyDisease(profile);
   const proteinPerKg = kidneyDisease ? KIDNEY_PROTEIN_PER_KG : PROTEIN_PER_KG[profile.goal];
   let proteinG = Math.round(proteinPerKg * proteinBasis);

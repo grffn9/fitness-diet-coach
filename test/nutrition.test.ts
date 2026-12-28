@@ -132,10 +132,10 @@ test("keto macros add up to the calories across goals and body sizes", () => {
     ["endurance", 1.4],
     ["general_health", 1.2],
   ] as const;
-  // The last is over BMI 30, so protein goes by 25 × 1.6² = 64 kg.
+  // The last two are over BMI 25, so protein goes by 25 × 1.8² = 81 kg and 25 × 1.6² = 64 kg.
   const bodies = [
     { sex: "female", age: 70, heightCm: 150, weightKg: 45, proteinKg: 45 },
-    { sex: "male", age: 30, heightCm: 180, weightKg: 95, proteinKg: 95 },
+    { sex: "male", age: 30, heightCm: 180, weightKg: 95, proteinKg: 81 },
     { sex: "female", age: 45, heightCm: 160, weightKg: 140, proteinKg: 64 },
   ];
   for (const [goal, perKg] of goals) {
