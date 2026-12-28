@@ -1,6 +1,6 @@
 // Rebalancing the rest of today after a logged meal: only the coach's meals still to come are
-// replanned, aimed at what's left of today's unchanged targets. A meal the person swapped in is
-// theirs, so it stays. Nothing is saved until it's accepted.
+// replanned, aimed at what's left of today's targets. A meal the person swapped in is theirs, so it
+// stays. Nothing is saved until it's accepted.
 import { randomUUID } from "node:crypto";
 import {
   askChecked,
@@ -16,6 +16,7 @@ import { drinksLeftToday } from "./dining.ts";
 import { dayIntake } from "./intake.ts";
 import {
   hasKidneyDisease,
+  MACRO_MISS,
   MEAL_COOLDOWN_DAYS,
   mealDrinks,
   mealGuidance,
@@ -25,7 +26,7 @@ import {
   weightTrend,
 } from "./nutrition.ts";
 import { isSnack } from "./meal-slots.ts";
-import { dayProfile, type Planner } from "./planner.ts";
+import { dayProfile, type Planner, withCurrentTargets } from "./planner.ts";
 import { planWarnings } from "./shopping.ts";
 import type { Store, StoreReads } from "./store.ts";
 import { addDays, isoDate, medicalFlags, parseDate } from "./training.ts";
@@ -87,11 +88,18 @@ interface TodaysMeals {
   open: number[];
 }
 
+/** Today's plan, with its targets as they are now. */
+function planNow(store: StoreReads, date: string): DayPlan | null {
+  const { profile } = store;
+  const plan = store.plan(date);
+  return plan && profile ? withCurrentTargets(plan, store, profile, date) : plan;
+}
+
 /** Which of today's planned meals are settled and which are still to come. */
 function todaysMeals(store: StoreReads, now: Date): TodaysMeals {
   const date = isoDate(now);
   const time = clock(now);
-  const plan = store.plan(date);
+  const plan = planNow(store, date);
   if (!plan) throw new RebalanceError("There's no plan for today to rebalance.");
   if (plan.meals.open) {
     throw new RebalanceError(
@@ -461,8 +469,6 @@ export function checkRebalance(
   return { ...result, problems };
 }
 
-/** Macro misses show in the preview's totals and the day's bars, so they aren't listed again. */
-const MACRO_MISS = /^meals (add up to \d+ kcal|have \d+ g )/;
 const RULE_BREAK = /^breaks the user's rules: /;
 
 interface Pending {
@@ -488,9 +494,10 @@ const countedMeal = (log: LoggedMeal): CountedMeal => ({
 });
 
 function fingerprint(store: Store, date: string): string {
-  const plan = store.plan(date);
+  const plan = planNow(store, date);
   return JSON.stringify([
     plan?.createdAt,
+    plan ? macrosOf(plan.meals.targets) : null,
     // When a meal was swapped in tells it from one of the same name.
     plan?.meals.meals.map((meal) => [meal.title, meal.swap?.at]),
     store.mealLogs(date).map(countedMeal),
@@ -539,6 +546,7 @@ export async function proposeRebalance(
     meals: value.meals,
     rationale: value.rationale,
     warnings: planWarnings(day.profile, value),
+    // Macro misses show in the preview's totals and the day's bars, so they aren't listed again.
     issues: problems.filter((p) => !MACRO_MISS.test(p) && !RULE_BREAK.test(p)),
   };
   PENDING.set(planner, {
@@ -568,7 +576,8 @@ export const limitsOf = (g: MealLimits): MealLimits => ({
 
 /**
  * Saves an accepted rebalance: the rebalanced meals take the place of the meals still to come.
- * The logged and eaten meals, the ones the person chose and the day's targets stay as they were.
+ * The logged and eaten meals and the ones the person chose stay as they were, and so do the day's
+ * targets, unless the profile has changed them: then the day keeps the ones these meals were aimed at.
  */
 export function acceptRebalance(planner: Planner, store: Store, id: string, now: Date): DayPlan {
   const pending = PENDING.get(planner);
@@ -576,7 +585,7 @@ export function acceptRebalance(planner: Planner, store: Store, id: string, now:
     throw new RebalanceError("Those rebalanced meals are no longer available. Rebalance again.");
   }
   const { proposal } = pending;
-  const plan = store.plan(proposal.date);
+  const plan = planNow(store, proposal.date);
   const profile = store.profile;
   if (
     !plan ||
@@ -586,7 +595,7 @@ export function acceptRebalance(planner: Planner, store: Store, id: string, now:
   ) {
     PENDING.delete(planner);
     throw new RebalanceError(
-      "Today has changed since these meals were rebalanced: a meal was logged, corrected or removed, a planned meal was changed, the plan was rebuilt, or the day is over. Rebalance again.",
+      "Today has changed since these meals were rebalanced: a meal was logged, corrected or removed, a planned meal was changed, the plan was rebuilt, your targets changed, or the day is over. Rebalance again.",
     );
   }
   const open = new Set(pending.open);
@@ -617,6 +626,7 @@ export function acceptRebalance(planner: Planner, store: Store, id: string, now:
       },
     },
   };
+  delete saved.meals.targetsNote;
   store.savePlan(saved);
   PENDING.delete(planner);
   return saved;

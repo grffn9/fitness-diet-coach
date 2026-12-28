@@ -29,13 +29,13 @@ import {
 } from "./meal-log.ts";
 import { currentStays, parseStay, parseTrainingChoice, placeIdOn, placeList } from "./places.ts";
 import {
+  currentPlan,
   dayTargets,
   nextScheduledPlan,
   planDue,
   Planner,
   SettingsChangedError,
   targetDate,
-  withCurrentWarnings,
 } from "./planner.ts";
 import {
   calendarDateProblem,
@@ -353,8 +353,8 @@ export function dashboardState(deps: DashboardDeps) {
     tomorrow,
     next,
     plans: {
-      [today]: withCurrentWarnings(store.plan(today), profile, today),
-      [tomorrow]: withCurrentWarnings(store.plan(tomorrow), profile, today),
+      [today]: currentPlan(store.plan(today), store, profile, today),
+      [tomorrow]: currentPlan(store.plan(tomorrow), store, profile, today),
     },
     planning: [today, tomorrow].filter((d) => planner.isPlanning(d)),
     // The day the scheduler next builds a plan, skipping runs whose day already has one.
@@ -419,7 +419,7 @@ export function dashboardState(deps: DashboardDeps) {
 
 /** What was saved for one day: its plan, check-in and meals. Null when nothing was. */
 function dayRecord(store: Store, profile: Profile, date: string, today: string) {
-  const plan = withCurrentWarnings(store.plan(date), profile, today);
+  const plan = currentPlan(store.plan(date), store, profile, today);
   const checkIn = store.checkIn(date);
   const logs = store.mealLogs(date);
   if (!plan && !checkIn && !logs.length) return null;

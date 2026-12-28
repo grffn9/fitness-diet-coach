@@ -8,7 +8,7 @@ import { App, mealPlanLines, resolveDataDir, ROOT } from "./app.ts";
 import type { AccountStatus } from "./app.ts";
 import { type Asker, collectText } from "./agents.ts";
 import { AuthStore } from "./auth.ts";
-import { Planner, targetDate, withCurrentWarnings } from "./planner.ts";
+import { currentPlan, Planner, targetDate } from "./planner.ts";
 import { calendarDateProblem, isCalendarDate } from "./profile.ts";
 import { askerFor, createServer, parseAllowedOrigins, startScheduler } from "./server.ts";
 import { Store } from "./store.ts";
@@ -109,6 +109,7 @@ export function formatPlan(plan: DayPlan): string {
     `## Meals · target ${m.targets.calories} kcal, ${m.targets.proteinG} g protein, ` +
       `${m.targets.carbsG} g carbs, ${m.targets.fatG} g fat`,
     ...(m.targets.caution ? [`! ${m.targets.caution}`] : []),
+    ...(m.targetsNote ? [`! ${m.targetsNote}`] : []),
     ...mealPlanLines(m),
     m.rationale,
     "",
@@ -173,7 +174,7 @@ export async function buildOrLoadPlan(
         ? addDays(today, 1)
         : targetDate(profile, new Date()));
   if (!isCalendarDate(date)) return { error: calendarDateProblem("--date") };
-  const existing = withCurrentWarnings(store.plan(date), profile, today);
+  const existing = currentPlan(store.plan(date), store, profile, today);
   const plan =
     existing && !options.force
       ? existing

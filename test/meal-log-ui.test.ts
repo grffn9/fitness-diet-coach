@@ -345,6 +345,10 @@ test("a caution on the day's targets shows above the meals, outside the folded r
   ui.setState(stateWith(plan));
   ui.render();
   assert.deepEqual(banners(), [caution]);
+  const targetsNote = "Your targets have changed since this day was planned.";
+  ui.setState(stateWith({ ...plan, meals: { ...plan.meals, targetsNote } }));
+  ui.render();
+  assert.deepEqual(banners(), [caution, targetsNote]);
 });
 
 /** A saved Going out to eat record with one recommended dish and one beer. */

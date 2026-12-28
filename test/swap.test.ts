@@ -389,7 +389,8 @@ test("an extra pantry meal on keto gets no more carbs than the day has left", ()
   const carbsLeft = targets.carbsG - 78 - meals.reduce((sum, meal) => sum + meal.carbsG, 0);
   assert.ok(carbsLeft < 15, "less than a usual snack's carbs");
   assert.ok(day.aim.carbsG <= Math.max(0, carbsLeft));
-  assert.equal(day.aim.calories, 400);
+  // The plan's targets aren't keto ones, so the day uses the profile's own.
+  assert.equal(day.aim.calories, targets.calories - 300 - 3 * 700);
   assertMacrosFit(day.aim);
 });
 
