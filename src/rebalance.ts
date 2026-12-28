@@ -16,6 +16,7 @@ import { drinksLeftToday } from "./dining.ts";
 import { dayIntake } from "./intake.ts";
 import {
   hasKidneyDisease,
+  leastBesideCarbs,
   MACRO_MISS,
   MEAL_COOLDOWN_DAYS,
   mealDrinks,
@@ -23,6 +24,7 @@ import {
   mealLimits,
   minutesOfDay,
   plannedDietStyle,
+  PREGNANCY_CARBS_G,
   weightTrend,
 } from "./nutrition.ts";
 import { isSnack } from "./meal-slots.ts";
@@ -167,7 +169,24 @@ export function rebalanceDay(store: Store, now: Date): RebalanceDay {
   }
   const toCome = open.map((i) => plan.meals.meals[i]!);
   const keto = plannedDietStyle(profile) === "keto";
-  const { aim, floored } = aimFor(left, targets, toCome, keto);
+  const fitted = aimFor(left, targets, toCome, keto);
+  const { floored } = fitted;
+  let { aim } = fitted;
+  let carbNote = "";
+  if (medicalFlags(profile).includes("pregnancy")) {
+    const weightKg =
+      store.checkInsUpTo(date).findLast((c) => c.weightKg)?.weightKg ?? profile.weightKg;
+    const day = leastBesideCarbs(profile, weightKg, targets);
+    const meals = leastFor(toCome, keto);
+    aim = raiseCarbs(aim, PREGNANCY_CARBS_G - used.carbsG, {
+      proteinG: Math.max(meals.proteinG, day.proteinG - used.proteinG),
+      fatG: Math.max(meals.fatG, day.fatG - used.fatG),
+    });
+    const short = Math.round(PREGNANCY_CARBS_G - used.carbsG - aim.carbsG);
+    if (short >= 10) {
+      carbNote = `Today ends about ${short} g short of ${PREGNANCY_CARBS_G} g of carbs, the least a day during pregnancy. If your clinician gave you a number, follow that one.`;
+    }
+  }
   const names = toCome.map((meal) => meal.slot.toLowerCase()).join(" and ");
   const yours = chosen.map((meal) => meal.title).join(" and ");
   const had = yours
@@ -191,7 +210,7 @@ export function rebalanceDay(store: Store, now: Date): RebalanceDay {
     place,
     left,
     aim,
-    note: [sizeNote, missNote].filter(Boolean).join(" "),
+    note: [sizeNote, missNote, carbNote].filter(Boolean).join(" "),
     limits: limitsLeft(store, profile, date, intake.logged, eaten, chosen),
   };
 }
@@ -238,12 +257,34 @@ function aimFor(
   meals: Meal[],
   keto: boolean,
 ): { aim: Macros; floored: boolean } {
+  return fitMacros(left, targets, leastFor(meals, keto), keto);
+}
+
+/** The sensible minimums of some meals together. */
+function leastFor(meals: Meal[], keto: boolean): Macros {
   const floor = { calories: 0, proteinG: 0, carbsG: 0, fatG: 0 };
   for (const meal of meals) {
     const min = isSnack(meal.slot) ? MINIMUMS.snack : MINIMUMS.meal;
     for (const key of MACROS) floor[key] += key === "carbsG" && keto ? 0 : min[key];
   }
-  return fitMacros(left, targets, floor, keto);
+  return floor;
+}
+
+/**
+ * The aim with carbs brought up towards `carbsG` for the same calories: fat makes room first, then
+ * protein, neither going under `least`.
+ */
+function raiseCarbs(aim: Macros, carbsG: number, least: Pick<Macros, "proteinG" | "fatG">): Macros {
+  const need = 4 * (carbsG - aim.carbsG);
+  if (need <= 0) return aim;
+  const fromFat = Math.min(need, Math.max(0, 9 * (aim.fatG - least.fatG)));
+  const fromProtein = Math.min(need - fromFat, Math.max(0, 4 * (aim.proteinG - least.proteinG)));
+  return {
+    calories: aim.calories,
+    proteinG: Math.round(aim.proteinG - fromProtein / 4),
+    carbsG: Math.round(aim.carbsG + (fromFat + fromProtein) / 4),
+    fatG: Math.round(aim.fatG - fromFat / 9),
+  };
 }
 
 /**

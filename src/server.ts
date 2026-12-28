@@ -940,6 +940,21 @@ export function createServer(deps: ServerDeps): http.Server {
           store.saveShoppingList(list);
           return sendJson(res, 200, shownList(store, list), cors);
         }
+        case "POST /api/shopping-list/update": {
+          // The same list from its days' plans as they are now. Nothing is planned, so it asks no model.
+          const { store } = requireUserContext(req);
+          const profile = store.profile;
+          if (!profile) throw new HttpError(409, "Fill in your profile first");
+          const body = (await readJson(req)) as { startDate?: unknown };
+          const startDate = requestDate(body?.startDate, "startDate");
+          const saved = store.shoppingList(startDate);
+          if (!saved) throw new HttpError(404, "No such shopping list");
+          const now = (deps.now ?? (() => new Date()))();
+          const plans = store.plans(startDate, saved.endDate);
+          const list = buildShoppingList(profile, plans, startDate, saved.days, saved, now);
+          store.saveShoppingList(list);
+          return sendJson(res, 200, shownList(store, list), cors);
+        }
         case "PUT /api/shopping-list/check": {
           const { store } = requireUserContext(req);
           const body = (await readJson(req)) as {
