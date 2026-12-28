@@ -169,12 +169,14 @@ export function trainingForDay(
 /**
  * A day's training and its calorie and macro targets, with what they were worked out from: the
  * check-ins and earlier plans in the day's own history window. The dashboard, plan builds and
- * dining all get their targets here, so they agree. `profile` is the saved one: a trip, place or
- * gym-or-home choice changes none of this.
+ * dining all get their targets here, so they agree. The last weigh-in sets the weight even when it
+ * is older than that window, but only those in the window make the trend. `profile` is the saved
+ * one: a trip, place or gym-or-home choice changes none of this.
  */
 export function dayTargets(store: StoreReads, profile: Profile, date: string) {
   const from = addDays(date, -profile.historyDays);
   const checkIns = store.checkIns(from, date);
+  const lastWeightKg = store.checkInsUpTo(date).findLast((c) => c.weightKg)?.weightKg;
   const plans = store.plans(from, addDays(date, -1));
   const medical = medicalFlags(profile);
   const split = chooseSplit(profile, medical);
@@ -184,8 +186,10 @@ export function dayTargets(store: StoreReads, profile: Profile, date: string) {
     trainingDay: training.trainingDay,
     deferredRecovery: training.scheduled && training.recovery === "recovery",
     pregnancy: medical.includes("pregnancy"),
+    lastWeightKg,
   });
-  return { checkIns, plans, medical, split, training, targets };
+  const trend = weightTrend(profile, checkIns, lastWeightKg);
+  return { checkIns, plans, medical, split, training, targets, trend };
 }
 
 /** The most times one request writes a plan, when the day's settings keep changing under it. */
@@ -394,7 +398,7 @@ export class Planner {
     { ask = false }: PlanOptions,
   ): Promise<DayPlan> {
     const { homeProfile, profile, trip, place, choice } = dayProfile(this.store, date, today);
-    const { checkIns, plans, medical, split, training, targets } = dayTargets(
+    const { checkIns, plans, medical, split, training, targets, trend } = dayTargets(
       this.store,
       homeProfile,
       date,
@@ -418,7 +422,6 @@ export class Planner {
     const weekday = WEEKDAYS[parseDate(date).getDay()] ?? "";
 
     const pregnancy = medical.includes("pregnancy");
-    const trend = weightTrend(profile, checkIns);
     // Drinks this week count toward the weekly drinking amount: those in the plans, with logged
     // meals in place of the planned meals they replaced.
     const recentDrinks = drinksBetween(this.store, addDays(date, -6), addDays(date, -1));
@@ -466,6 +469,7 @@ export class Planner {
           date,
           weekday,
           trainingDay,
+          weightKg: trend.latestKg,
           split,
           sessionType,
           flags,

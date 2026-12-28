@@ -88,6 +88,7 @@ export type StoreReads = Pick<
   | "plans"
   | "checkIn"
   | "checkIns"
+  | "checkInsUpTo"
   | "mealLogs"
 >;
 
@@ -431,6 +432,11 @@ export class Store {
     return Object.values(this.data.checkIns)
       .filter((c) => c.date >= from && c.date <= to)
       .sort((a, b) => a.date.localeCompare(b.date));
+  }
+
+  /** Every check-in up to `date`, inclusive, however old, oldest first. */
+  checkInsUpTo(date: string): CheckIn[] {
+    return this.checkIns("", date);
   }
 
   /** The meals logged on `date`, in the order they were logged. */
