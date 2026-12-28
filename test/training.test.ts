@@ -1542,8 +1542,9 @@ test("the same load rounded into the other unit is not an increase", () => {
   ] as const) {
     assert.deepEqual(loadProblems(last, next, true), [], `${last} to ${next}`);
   }
-  // 40 kg may rise by 5 kg, which is 99.2 lb.
-  assert.deepEqual(loadProblems("40 kg", "100 lb"), []);
+  // 40 kg may rise by 10% to 44 kg, which is 97 lb.
+  assert.deepEqual(loadProblems("40 kg", "97.5 lb"), []);
+  assert.equal(loadProblems("40 kg", "100 lb").length, 1);
   // In one unit there is nothing to round.
   assert.equal(loadProblems("60 kg", "60.5 kg", true).length, 1);
 });

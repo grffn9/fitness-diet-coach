@@ -174,7 +174,8 @@ function isDoubtful(denial: string, answer: boolean, before: string, after: stri
     NEXT_SENTENCE.test(next.replace(/^[.;!]+/, "")) ||
     RUNS_ON.test(before.slice(-30).replace(/, and $| and $/i, "")) ||
     TURNED_HEADING.test(before.slice(-300)) ||
-    (WRAPPED.test(before) && /^[a-z]/.test(denial)) ||
+    // The first test only saves time: WRAPPED is slow to rule out in a long line.
+    (before.endsWith("\n") && WRAPPED.test(before) && /^[a-z]/.test(denial)) ||
     // An answer belongs to all the words before it: "Cleared after stroke, surgery: no".
     (answer &&
       /,(?: and)? ?$|[^\s] (?:[–—-]|and) $/.test(before) &&

@@ -971,6 +971,46 @@ function parseLoad(text: string, base?: Load): Load | null {
 const inUnit = ({ value, unit }: Load, to: LoadUnit): number =>
   unit === to ? value : to === "lb" ? value * LB_PER_KG : value / LB_PER_KG;
 
+/**
+ * One step up where weights come in set sizes: a pair of small plates or the next dumbbell. Under
+ * twice that weight, a step is half the load, but never less than the closest sizes light
+ * dumbbells come in.
+ */
+const SIZE_STEP = { kg: { usual: 2.5, least: 1 }, lb: { usual: 5, least: 2.5 } };
+
+/** The most a load may be, in `unit`, after `prev`: 10% more, or one size up if that is more. */
+function progressionLimit(prev: Load, unit: LoadUnit): number {
+  const last = inUnit(prev, unit);
+  const { usual, least } = SIZE_STEP[unit];
+  const oneSizeUp = last + Math.max(least, Math.min(usual, last / 2));
+  const limit = Math.max(loadInUnit(prev.value * 1.1, prev.unit, unit), oneSizeUp);
+  return Math.round(limit * 100) / 100;
+}
+
+/**
+ * The load that caps `unit` during a hold: `prev`, or a recent load that `prev` only restates in
+ * the other unit. Without the second, rounding up at each change of unit would add weight: 2 kg,
+ * 5 lb, 2.5 kg and so on.
+ */
+function holdBaseline(name: string, prev: Load, unit: LoadUnit, recent: RecentDay[]): Load {
+  if (unit === prev.unit) return prev;
+  const key = normalizeExerciseName(name);
+  const restated = recent
+    .flatMap(({ plan }) => [
+      ...(plan?.workout.exercises ?? []),
+      ...(plan?.workout.extraSessions ?? []).flatMap((s) => s.exercises),
+    ])
+    .filter((ex) => normalizeExerciseName(ex.name) === key)
+    .flatMap((ex) => parseLoad(ex.intensity) ?? [])
+    .filter(
+      (load) =>
+        load.unit === unit &&
+        load.value <= loadInUnit(prev.value, prev.unit, unit) &&
+        prev.value <= loadInUnit(load.value, unit, prev.unit),
+    );
+  return restated.sort((a, b) => a.value - b.value)[0] ?? prev;
+}
+
 const heaviest = (loads: Load[]): Load | undefined =>
   [...loads].sort((a, b) => inUnit(b, "kg") - inUnit(a, "kg"))[0];
 
@@ -1200,7 +1240,7 @@ export function workoutGuardrails(
     );
   } else if (!holdOrReduce) {
     rules.push(
-      "Progression bound: increase load by at most 10% (or 5 kg / 10 lb) and sets by at most +2 over recent sessions.",
+      "Progression bound: increase load by at most 10%, or by one size (2.5 kg / 5 lb) where 10% is less than that, and sets by at most +2 over recent sessions. For a load under 5 kg / 10 lb, one size is half the load or 1 kg / 2.5 lb, whichever is more.",
     );
   }
   if (restDay) {
@@ -2323,18 +2363,16 @@ export function inspectWorkout(
     }
     if (prev) {
       if (load) {
+        const held = holdBaseline(ex.name, prev, load.unit, ctx.recent);
         const noIncrease = guardrails.holdOrReduce || guardrails.timeOff;
-        if (noIncrease && load.value > loadInUnit(prev.value, prev.unit, load.unit)) {
+        if (noIncrease && load.value > loadInUnit(held.value, held.unit, load.unit)) {
           breaksLimit(
-            `"${ex.name}" load (${load.value} ${load.unit}) increases over recent (${prev.value} ${prev.unit}) ${guardrails.holdOrReduce ? "during hold/deload" : "after two weeks or more without training"}`,
+            `"${ex.name}" load (${load.value} ${load.unit}) increases over recent (${held.value} ${held.unit}) ${guardrails.holdOrReduce ? "during hold/deload" : "after two weeks or more without training"}`,
           );
-        } else {
-          const maxJump = Math.max(prev.unit === "kg" ? 5 : 10, prev.value * 0.1);
-          if (load.value > loadInUnit(prev.value + maxJump, prev.unit, load.unit)) {
-            breaksLimit(
-              `"${ex.name}" load (${load.value} ${load.unit}) exceeds progression bound from ${prev.value} ${prev.unit}`,
-            );
-          }
+        } else if (!noIncrease && load.value > progressionLimit(prev, load.unit)) {
+          breaksLimit(
+            `"${ex.name}" load (${load.value} ${load.unit}) exceeds progression bound from ${prev.value} ${prev.unit}`,
+          );
         }
       }
       if (guardrails.holdOrReduce && ex.sets > prev.sets) {
