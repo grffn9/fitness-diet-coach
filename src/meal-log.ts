@@ -387,9 +387,14 @@ export function parseMealEdit(input: unknown, meal: LoggedMeal): LoggedMeal {
   return { ...meal, title, ...nutrition, edited: true };
 }
 
+/** What a page may send as `requestId`: long enough not to repeat by chance, and safe in a URL. */
+const REQUEST_ID = /^[A-Za-z0-9_-]{8,64}$/;
+
 /**
  * Validates a meal the user approved: the estimate, with any numbers they changed. Only known
  * fields are kept, so the photo and the app's warnings are never saved.
+ * An optional `requestId`, the same each time one meal is sent, becomes the meal's id, so sending
+ * it again after a lost reply doesn't log it twice.
  */
 export function parseLoggedMeal(input: unknown, today: string, now: Date): LoggedMeal {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
@@ -404,6 +409,10 @@ export function parseLoggedMeal(input: unknown, today: string, now: Date): Logge
   const source = raw.source ?? "photo";
   if (!(MEAL_SOURCES as readonly unknown[]).includes(source)) {
     r.problems.push("source must be photo, description or menu");
+  }
+  const requestId = raw.requestId ?? randomUUID();
+  if (typeof requestId !== "string" || !REQUEST_ID.test(requestId)) {
+    r.problems.push("requestId must be 8 to 64 letters, digits, - or _");
   }
   const replaces = parseReplaces(raw.replaces, r.problems);
   const items: MealItem[] = (Array.isArray(raw.items) ? raw.items : [])
@@ -423,7 +432,7 @@ export function parseLoggedMeal(input: unknown, today: string, now: Date): Logge
     });
   if (r.problems.length) throw new ValidationError(r.problems);
   return {
-    id: randomUUID(),
+    id: requestId as string,
     date,
     createdAt: now.toISOString(),
     replaces,

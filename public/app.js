@@ -2482,8 +2482,16 @@ const MEAL_NUMBERS = [
 let mealLog = null;
 let mealLogReadId = 0;
 
+/**
+ * An id for one meal being logged, sent each time it's tried so the server can tell a repeat from
+ * a second meal. crypto.randomUUID is missing on plain-http pages, and this needn't be secret.
+ */
+const newRequestId = () =>
+  `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
+
 function openMealLog(replaces) {
   mealLog = {
+    requestId: newRequestId(),
     date: state.today,
     replaces: replaces ?? "extra",
     photo: null,
@@ -2651,6 +2659,7 @@ async function approveMealLog() {
   renderMeals(currentPlan());
   try {
     const next = await saveState("POST", "/api/meal-log", {
+      requestId: sent.requestId,
       date: estimate.date,
       title,
       replaces: estimate.source === "menu" ? (sent.meal ?? null) : estimate.replaces,
@@ -2748,6 +2757,7 @@ function orderDiningItem(item, record) {
     venue: record.venue,
   };
   mealLog = {
+    requestId: newRequestId(),
     date: estimate.date,
     replaces: "extra",
     photo: null,
@@ -2916,7 +2926,10 @@ function replacesField(log, intake) {
     return h("p", {}, log.meal ? `Eaten instead of ${log.meal.title}.` : "An extra meal.");
   }
   const planned = intake?.planned ?? [];
-  const open = planned.map((meal, i) => ({ meal, i })).filter(({ meal }) => !meal.replacedBy);
+  // A meal saved without the page hearing of it may already stand in for its own choice.
+  const open = planned
+    .map((meal, i) => ({ meal, i }))
+    .filter(({ meal }) => !meal.replacedBy || meal.replacedBy === log.requestId);
   if (log.replaces !== "extra" && !open.some(({ i }) => String(i) === String(log.replaces))) {
     log.replaces = "extra";
   }
