@@ -697,3 +697,15 @@ test("the dashboard's Budget & time panel marks only a real limit as over", () =
   assert.equal(panel({ ...coach, estimatedCost: 20 }).over, true, "budget still counts");
   assert.equal(panel({ ...coach, drinks: 3 }).over, true, "drinks still count");
 });
+
+test("the due date is offered when the notes mention gestational diabetes in short", () => {
+  const { client, elements } = profileClient("http://127.0.0.1");
+  for (const [medicalNotes, hidden] of [
+    ["GDM", false],
+    ["gest. diabetes", false],
+    ["type 2 diabetes", true],
+  ] as const) {
+    client.fillProfile(profile({ medicalNotes }));
+    assert.equal(elements.get("#due-date")!.hidden, hidden, medicalNotes);
+  }
+});

@@ -747,7 +747,7 @@ function fillTherapies(therapies) {
 
 /** Wide on purpose: it only decides whether to offer a field that can be left empty. */
 const PREGNANCY_WORDS =
-  /pregnan|expecting|expectant|trimester|gestation|\b(weeks?|wks?|months?)\s+along\b/i;
+  /pregnan|expecting|expectant|trimester|gestation|\b(gdm|g\.d\.m|gest\.?\s+diab|(weeks?|wks?|months?)\s+along\b)/i;
 
 /** Whether a ticked condition, or anything written about their health, may mean a pregnancy. */
 function mayBePregnant() {

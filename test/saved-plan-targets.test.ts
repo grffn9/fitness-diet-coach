@@ -82,6 +82,14 @@ test("a plan made on keto shows the pregnancy's targets once the profile says so
   );
 });
 
+test("a plan made on keto shows the pregnancy's targets once the notes say GDM", async () => {
+  const { store, shown } = await planned(KETO, [TODAY]);
+  store.saveProfile(profile({ ...KETO, medicalNotes: "had GDM in 2019" }), TODAY);
+  assert.equal(shown(TODAY).meals.targets.carbsG, 25);
+  store.saveProfile(profile({ ...KETO, medicalNotes: "GDM" }), TODAY);
+  assert.ok(shown(TODAY).meals.targets.carbsG >= 175);
+});
+
 test("the targets shown are the ones a rebuild gives, on a training and on a rest day", async () => {
   const { store, planner, shown } = await planned(KETO, [TODAY, TOMORROW]);
   store.saveProfile(profile({ ...PREGNANT, pregnancyDueDate: addDays(TODAY, 60) }), TODAY);
