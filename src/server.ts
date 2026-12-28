@@ -585,6 +585,15 @@ function getUserPlanner(
   return planner;
 }
 
+/** The address a request asks for, or null for one that can't be read, such as "//". */
+function requestUrl(req: IncomingMessage): URL | null {
+  try {
+    return new URL(req.url ?? "/", "http://localhost");
+  } catch {
+    return null;
+  }
+}
+
 function clientAddress(req: IncomingMessage, trustProxy: boolean): string | undefined {
   // The nearest proxy adds the address it saw to the end. The rest is whatever the client sent.
   const forwarded = trustProxy ? req.headers["x-forwarded-for"] : undefined;
@@ -681,22 +690,25 @@ export function createServer(deps: ServerDeps): http.Server {
     const requestOrigin = normalizeOrigin(`${https ? "https" : "http"}://${host}`);
     const cors = corsHeadersFor(origin, requestOrigin, allowedOrigins);
     try {
-      if (!isAllowedRequest(host, origin, allowRemote, allowedOrigins, requestOrigin)) {
+      const allowed = isAllowedRequest(host, origin, allowRemote, allowedOrigins, requestOrigin);
+      const url = requestUrl(req);
+      const route = `${req.method} ${url?.pathname}`;
+
+      if (allowed && (route === "GET /health" || route === "GET /api/health")) {
+        return sendJson(res, 200, { ok: true, status: "ok" }, cors);
+      }
+      // Nothing above this line may depend on who is asking, and everything below it needs a token,
+      // refusals too: nothing but the health check is answered first.
+      if (deps.access) {
+        accessEmails.set(req, await deps.access.verify(req.headers[ACCESS_HEADER]));
+      }
+      if (!allowed) {
         throw new HttpError(
           403,
           allowRemote ? "Cross-origin request rejected" : "Only local requests are allowed",
         );
       }
-      const url = new URL(req.url ?? "/", "http://localhost");
-      const route = `${req.method} ${url.pathname}`;
-
-      if (route === "GET /health" || route === "GET /api/health") {
-        return sendJson(res, 200, { ok: true, status: "ok" }, cors);
-      }
-      // Nothing above this line may depend on who is asking, and everything below it needs a token.
-      if (deps.access) {
-        accessEmails.set(req, await deps.access.verify(req.headers[ACCESS_HEADER]));
-      }
+      if (!url) throw new HttpError(400, "That address isn't valid");
 
       if (req.method === "OPTIONS") {
         res.writeHead(204, {
@@ -1029,9 +1041,11 @@ export function createServer(deps: ServerDeps): http.Server {
           const { user, store, planner } = requireUserContext(req);
           const date = requestDate(url.searchParams.get("date"));
           const id = url.searchParams.get("id") ?? "";
+          // Read first: a meal looked up while the body is on its way could miss another edit.
+          const body = await readJson(req);
           const saved = store.mealLogs(date).find((meal) => meal.id === id);
           if (!saved) throw new HttpError(404, "No such logged meal");
-          const logged = parseMealEdit(await readJson(req), saved);
+          const logged = parseMealEdit(body, saved);
           if (!store.replaceMealLog(logged)) throw new HttpError(404, "No such logged meal");
           const state = dashboardState({ store, planner, now: deps.now });
           return sendJson(

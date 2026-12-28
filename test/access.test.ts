@@ -309,7 +309,8 @@ test("other origins are refused, including the phone app's", async () => {
 });
 
 test("a malformed path gets an error, and the server stays up", async () => {
-  assert.ok((await send("GET", "//", null)).status >= 400);
+  assert.equal((await send("GET", "//", null)).status, 403);
+  assert.equal((await send("GET", "//", await token())).status, 400);
   assert.equal((await send("GET", "/health", null)).status, 200);
 });
 
