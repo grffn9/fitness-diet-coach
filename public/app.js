@@ -4267,25 +4267,28 @@ async function saveCheckIn(event) {
   const leftEmpty = finishedLeftEmpty();
   button.disabled = true;
   try {
-    await api("POST", "/api/checkin", body);
+    const saved = await api("POST", "/api/checkin", body);
     if (epoch !== sessionEpoch) return;
+    // It's saved whether or not the refresh works. The state takes the server's answer, so the form
+    // isn't filled in from older answers, and only something typed since then is still unsaved.
+    state = {
+      ...state,
+      checkIns: [...state.checkIns.filter((c) => c.date !== body.date), saved],
+    };
+    if (checkInDraft === draft) checkInDraft = null;
     stopSuggesting(leftEmpty, body.date);
     if (justFinished?.date === body.date) justFinished = null;
     renderFinishedNote();
     const refreshed = await refreshState().catch(() => null);
     if (epoch !== sessionEpoch) return;
-    if (!refreshed) {
-      msg.textContent = "Saved. Readiness will refresh when you reload the page.";
-      msg.className = "small ok";
-      return;
-    }
-    state = refreshed;
-    if (checkInDraft === draft) checkInDraft = null;
+    if (refreshed) state = refreshed;
     renderDashboard();
-    msg.textContent =
+    const notes =
       body.date === state.today
-        ? "Saved. The next plan will use it."
-        : `Saved to ${dayInWords(body.date)}.${checkInDraft ? "" : " The form is now for today."}`;
+        ? ["Saved.", refreshed && "The next plan will use it."]
+        : [`Saved to ${dayInWords(body.date)}.`, !checkInDraft && "The form is now for today."];
+    if (!refreshed) notes.push("Readiness will refresh when you reload the page.");
+    msg.textContent = notes.filter(Boolean).join(" ");
     msg.className = "small ok";
   } catch (error) {
     if (epoch !== sessionEpoch) return;
