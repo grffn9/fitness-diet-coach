@@ -15,6 +15,7 @@ import type {
 import { MAX_SESSIONS_PER_DAY } from "./types.ts";
 import { activeTherapies } from "./profile.ts";
 import { SIGNS_OF, withoutDenials } from "./denials.ts";
+import { withoutOthers } from "./others.ts";
 
 const SPLIT_TABLE: Record<SplitId, Omit<Split, "why">> = {
   full_body: { id: "full_body", label: "Full body", rotation: ["full_body_a", "full_body_b"] },
@@ -43,6 +44,12 @@ export function splitById(id: SplitId, why: string): Split {
 
 /** Words that start like a disc problem but aren't one, such as discontinued and discomfort. */
 const NOT_DISC = "harg|ern|iplin|lo[su]|o[lmnruv]|re[et]|repan|rimin|us";
+
+/** The swimming stroke in two words. "Bad back stroke in 2020" may be two notes, so it still counts. */
+const SWIMS_BACK_STROKE =
+  " strokes?\\b((?<=(^|[.,;:!?(\\n]) ?back strokes?)(?= ?([.,;!)\\n]|$))|" +
+  "(?<=\\b(sw[iau]m(s|ming)?|do(es|ing)?|practi[cs](e|es|ing)|loves?|likes?|enjoys?|learn(s|ing)?|(breast|butterfly|crawl|freestyle)( ?strokes?)?( and| or|,)?) ((the|some|my) )?back strokes?)|" +
+  "(?= (laps?|drills?|technique|sets?|swim(s|ming)?|once|twice|days?)\\b))";
 
 /** High blood pressure in either order: "high BP" or "BP runs high". */
 const HIGH_BP =
@@ -103,16 +110,13 @@ const HEART_EVENTS =
 
 const BABY = "(baby|babies|child|twins|triplets)\\b";
 
-/** Someone else who is expecting, as in "my wife is expecting a baby". */
-const NOT_THEM = "(?<!\\b(wife|partner|girlfriend|sister|daughter|friend)( is|'s|’s)? )";
-
 /** What "weeks along" can count besides a pregnancy, as in "8 weeks along in my program". */
 const PROGRAM =
   "\\b(training|program|programme|plan|block|course|challenge|diet|prep|rehab|recovery|physio|therapy|treatment)\\b";
 
 /** A pregnancy that isn't called one: "expecting a baby", "I'm expecting" or "20 weeks along". */
 const EXPECTING =
-  `${NOT_THEM}expecting ((?!to )\\w+ ){0,3}${BABY}(?! (support|to (?!arrive|be born)))|expecting in ${MONTH}|i( a|['’]?)m expecting\\s*([.,;!)]|$)|` +
+  `expecting ((?!to )\\w+ ){0,3}${BABY}(?! (support|to (?!arrive|be born)))|expecting in ${MONTH}|i( a|['’]?)m expecting\\s*([.,;!)]|$)|` +
   `(?<!${PROGRAM}( is|'s|:)? )\\d+ (weeks?|wks?|months?) along\\b(?! (in|into|on|with|through) [^.,;\\n]{0,25}${PROGRAM})|` +
   "\\d+ (weeks?|wks?)( of)? gestation\\b|expectant m|trimester";
 
@@ -168,7 +172,7 @@ const POSTPARTUM =
 
 /** Words around "stroke" that make it a swimming, rowing, racket or engine stroke, or heat stroke. */
 const NOT_STROKE_BEFORE =
-  "heat|sun|breast|back|(?<!left[ -]|right[ -])side|butterfly|freestyle|crawl|swim|swimming|rowing|paddle|golf|tennis|power";
+  "heat|sun|breast|(?<!\\b(bad|sore|lower|upper|stiff|weak|injured) )back|(?<!left[ -]|right[ -])side|butterfly|freestyle|crawl|swim|swimming|rowing|paddle|golf|tennis|power";
 const NOT_STROKE_AFTER =
   "rate|volume|technique|length|count|play|drill|mechanics|coach|engine|gained|per|a minute|in (rowing|swimming)|of (luck|genius)";
 const STROKE =
@@ -177,7 +181,7 @@ const STROKE =
 
 /** Fits and losses of consciousness. "Faint" alone is left out: "a faint scar". */
 const SEIZURE_OR_FAINTING =
-  "seizures?\\b|epilep|convuls|faint(ed|ing|s)\\b|(feel(s|ing)?|felt) faint\\b|faint (when|if|after|during|easily|at the sight)\\b|" +
+  "seizures?\\b|epilep|convuls|faint(ed|ing|s)\\b|(feel(s|ing)?|felt) faint\\b(?![ -]hearted)|faint (when|if|after|during|easily|at the sight)\\b|" +
   "(pre-?)?syncop(e|al)\\b|vasovagal|pass(es|ed|ing)? out\\b(?! (of|flyers|leaflets))|black(s|ed|ing)? out\\b|" +
   "(loss of|los(t|es|ing)) consciousness";
 
@@ -191,7 +195,7 @@ const TEXT_FLAGS: [RegExp, string][] = [
   [/\b(shoulder|rotator|labrum|impingement)/i, "shoulder"],
   [
     new RegExp(
-      `\\b(back(?!ground|-?up\\b)|spin(e|al)|spondyl|scolio|dis[ck](?!${NOT_DISC})|hernia|sciatica|lumbar)`,
+      `\\b(back(?!ground|-?up\\b|-?strokes?\\b|${SWIMS_BACK_STROKE})|spin(e|al)|spondyl|scolio|dis[ck](?!${NOT_DISC})|hernia|sciatica|lumbar)`,
       "i",
     ),
     "lower_back",
@@ -205,7 +209,13 @@ const TEXT_FLAGS: [RegExp, string][] = [
   [new RegExp(`\\b(${EXPECTING})`, "im"), "pregnancy"],
   [new RegExp(`\\b(${POSTPARTUM})`, "i"), "postpartum"],
   [new RegExp(`\\b(hypertensi|${HIGH_BP})`, "i"), "hypertension"],
-  [new RegExp(`\\b(heart(?!-?burn|break|broken)|${HEART_TERMS})`, "i"), "heart_condition"],
+  [
+    new RegExp(
+      `\\b((?<!\\bfaint of )heart(?!-?burn|break|broken|ed(ly|ness)?\\b|felt\\b|y\\b|ily\\b)|${HEART_TERMS})`,
+      "i",
+    ),
+    "heart_condition",
+  ],
   [HEART_ATTACK, "heart_condition"],
   [new RegExp(`\\b(${HEART_EVENTS})`, "i"), "heart_condition"],
   [new RegExp(`\\b(${STROKE})`, "i"), "stroke_or_aneurysm"],
@@ -301,6 +311,27 @@ function medicalText(profile: Profile): string {
   return [profile.injuries, profile.medications, profile.medicalNotes, ...therapyText].join("\n");
 }
 
+/**
+ * Flags a blood relative's condition still sets, because a family history can matter for training.
+ * Fainting and seizures are here since some inherited heart trouble shows that way.
+ */
+const RUNS_IN_FAMILIES = new Set([
+  "heart_condition",
+  "hypertension",
+  "stroke_or_aneurysm",
+  "seizure_or_fainting",
+  "diabetes",
+  "kidney_disease",
+  "osteoporosis",
+]);
+
+/** Notes as written, and without what they deny. */
+const reading = (written: string) => ({
+  written,
+  pregnancy: withoutDeniedPregnancy(written),
+  undenied: withoutDenials(written),
+});
+
 /** Flags from the profile's conditions and medical free text, deduplicated and sorted. */
 export function medicalFlags(profile: Profile): string[] {
   const flags = new Set<string>();
@@ -309,13 +340,19 @@ export function medicalFlags(profile: Profile): string[] {
   }
   const therapies = activeTherapies(profile);
   const text = medicalText(profile);
-  const pregnancyText = withoutDeniedPregnancy(text);
-  const undenied = withoutDenials(text);
+  const all = reading(text);
+  const ownText = withoutOthers(text);
+  const own = ownText === text ? all : reading(ownText);
+  const ownAndFamily = ownText === text ? all : reading(withoutOthers(text, true));
   for (const [pattern, flag] of TEXT_FLAGS) {
+    // Treatment for it, or a due date, may be theirs whoever the notes say has it.
+    const signs = SIGNS_OF[flag]?.test(text) ?? false;
+    const maybeTheirs = signs || (flag === "pregnancy" && profile.pregnancyDueDate);
+    const notes = maybeTheirs ? all : RUNS_IN_FAMILIES.has(flag) ? ownAndFamily : own;
     // The notes must have it both as written and without their denials, so that taking a denial out
     // can only drop a flag.
-    if (!pattern.test(flag === "pregnancy" ? pregnancyText : text)) continue;
-    if (pattern.test(undenied) || SIGNS_OF[flag]?.test(text)) flags.add(flag);
+    if (!pattern.test(flag === "pregnancy" ? notes.pregnancy : notes.written)) continue;
+    if (signs || pattern.test(notes.undenied)) flags.add(flag);
   }
   if (therapies.length) flags.add("ot_pt");
   if (profile.age >= 65) flags.add("older_adult");

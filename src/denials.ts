@@ -8,13 +8,13 @@
  * mention in the text.
  */
 
-const BODY =
+export const BODY =
   "(?:(?:lower|upper|left|right|low) )?(?:knee|shoulder|back|spine|spinal|hip|wrist|elbow|ankle|foot|hand|neck|joint)s?";
 /** What can be wrong with something. */
 const TROUBLE = "(?:disease|condition|problem|issue|trouble|disorder)s?";
 
 /** How a person feels. An earlier or a recent one is no denial of one now, or the reverse. */
-const SYMPTOMS = [
+export const SYMPTOMS = [
   "(?:chest|heart) (?:pains?|tightness|pressure|discomfort)",
   "pain in (?:my |the )?chest",
   `${BODY} (?:pains?|injur(?:y|ies)|${TROUBLE})`,
@@ -22,7 +22,7 @@ const SYMPTOMS = [
 ];
 
 /** What a person has or once had, so "no previous ..." denies it too. */
-const CONDITIONS = [
+export const CONDITIONS = [
   `(?:heart|cardiac|cardiovascular|coronary(?: artery)?) (?:${TROUBLE}|attacks?|failure|events?)`,
   "angina|arrhythmias?|atrial fibrillation|a-?fib|cardiomyopathy|pacemaker|stents?",
   "high (?:blood[ -]pressure|bp)|hypertension",
@@ -36,7 +36,7 @@ const CONDITIONS = [
   "(?:(?:food|drug) )?allergies|medications?|meds|injur(?:y|ies)|illness(?:es)?|cancer|high cholesterol|blood clots",
   "pregnancy|(?:(?:other|medical|health|chronic) ){1,2}(?:conditions?|problems?|issues?|illness(?:es)?)",
 ];
-const OPERATIONS = `(?:(?:${BODY}|heart|cardiac) )?(?:surger(?:y|ies)|operations?)|c-?[ -]?sections?`;
+export const OPERATIONS = `(?:(?:${BODY}|heart|cardiac) )?(?:surger(?:y|ies)|operations?)|c-?[ -]?sections?`;
 
 const HISTORY_OF = "(?:(?:(?:personal|medical|past|prior|previous) )*(?:history|hx) of )?";
 const ITEM = new RegExp(
