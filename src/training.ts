@@ -1846,6 +1846,146 @@ function spellOutLists(notes: string): string[] {
   });
 }
 
+const SURELY = String.raw`(?:(?:also|still|currently|now|yet|strictly|absolutely|completely|totally|entirely|definitely|generally|really|clearly|medically|therefore|always|best|temporarily|both|all|at all|considered|ever)\s+){0,3}`;
+const NOT_DONE = String.raw`(?:done|performed|attempted|tried|used|included|programmed|prescribed|assigned|given|trained|practi[cs]ed|started|resumed|restarted|continued|allowed|permitted)`;
+const LEFT_OUT = String.raw`(?:avoided|skipped|excluded|omitted|stopped|eliminated|left out|ruled out)`;
+const NOT_ALLOWED = String.raw`(?:contraindicated|off[- ]limits|prohibited|forbidden|banned|(?:not|never)\s+${SURELY}(?:been\s+)?(?:allowed|permitted|cleared|approved|recommended|advis(?:ed|able)|safe|ok(?:ay)?)(?!\s+to\b|\s+for\b(?!\s+(?:now|at|me|my|him|her|them|the|an?other|\d))))`;
+/**
+ * A ban whose movement comes first: "squats should not be done", "deadlifts are to be avoided",
+ * "running is off limits", "overhead pressing: not allowed".
+ */
+const BANNED_BEFORE = new RegExp(
+  [
+    String.raw`\s(?:(?:should|must|can|may|will|is|are)\s+(?:not|never|no longer)|(?:should|must|ca|wo|is|are)n'?t|cannot)\s+${SURELY}(?:to\s+)?be\s+${SURELY}${NOT_DONE}\b`,
+    String.raw`\s(?:should|must|needs?\s+to|ha(?:s|ve)\s+to|ought\s+to|(?:is|are)\s+to|to)\s+${SURELY}be\s+${SURELY}${LEFT_OUT}\b`,
+    String.raw`\s(?:(?:is|are)\s+)?best\s+(?:avoided|left out)\b`,
+    String.raw`(?:\s*[:\u2013\u2014]\s*|\s-+\s+|\s)(?:(?:is|are|was|were|has|have|remains?|stays?|(?:has|have)\s+been|(?:should|must)\s+(?:be|remain|stay))\s+)?${SURELY}${NOT_ALLOWED}(?![\w-])`,
+    String.raw`\s(?:(?:is|are|has|have)n't)\s+${SURELY}(?:been\s+)?(?:allowed|permitted|cleared|approved|recommended|advis(?:ed|able)|safe|ok(?:ay)?)\b(?!\s+(?:to|for)\b(?!\s+(?:now|at|me|my|\d)))`,
+    String.raw`\s(?:is|are|remains?|(?:has|have)\s+been)\s+${SURELY}(?:unsafe|ruled out|excluded|restricted(?!\s+to\b)|a\s+no[- ]go|not\s+an\s+option|out(?:\s+of\s+the\s+question|(?=\s*(?:$|[,(!?]|(?:for|until|till|right now|at the moment|today|this|and|but)\b))))\b`,
+    String.raw`(?:\s*[:\u2013\u2014]\s*|\s-+\s+)avoid(?=\s*(?:$|[,(!]|(?:if|when|whenever|while|for|until|till|unless|below|past|beyond|above|completely|entirely|altogether|at all)\b))`,
+  ].join("|"),
+  "gi",
+);
+// Where another clause ends and the banned movement may start.
+const NEW_CLAUSE =
+  /[:!?\u2013\u2014]|\s-+\s|\b(?:but|so|then|however|although|though|because|while|whereas|since(?=\s+\S+ing\b))\b|(?<!\b(?:such|well) )\bas\b(?! well\b)|\b(?:says?|said|told|advised|thinks?|believes?|recommends?|warned|confirmed|agreed|mentioned|means?|notes?|noted)\b(?:\s+(?:me|us|him|her|them)\b)?(?:\s+that\b)?/gi;
+const REPORTED = /\b(?:says?|said|told|advised|warned|confirmed|agreed|mentioned)\b/i;
+const NOT_REPORTED =
+  /(?:\b(?:not|never|nobody|nothing|none|no one|no longer)|n't)(?:\s+\w+){0,2}\s+(?:says?|said|told|advised|thinks?|believes?|recommends?|warned|confirmed|agreed|mentioned|means?)\b(?!.*,)/i;
+const SUPPOSED = /\b(?:if|whether|unless|in case|suppose)\b[^,]*$/i;
+const ALL_BUT =
+  /\b(?:other than|except|apart from|aside from|besides|(?:every|any|all|no)\w* but)\b/i;
+// What a list of banned movements before the wording doesn't go back past: another statement, what
+// is allowed or prescribed, or leaving a movement out ("skipping squats is not recommended").
+const NOT_LISTED = new RegExp(
+  [
+    SENTENCE.source,
+    PERMITTED.source,
+    INSTRUCTION.source,
+    DOSE.source,
+    String.raw`\b(?:no|not|none|nothing|never|neither|without|formerly|previously|initially|originally|once|used to|instead|only|fine|good|enjoy|prefer)\b|n't\b`,
+    String.raw`^\s*(?:do|use|perform|if|when|until|till|before|after|due|given|with|for|from|in|on|at|during|following|who|which)\b`,
+    String.raw`^\s*(?:avoid\w*|limit\w*|stopping|quitting|missing|neglecting|giving up|cutting|skip(?:ping)?(?=\s+(?!rope|with|and|or)\S))\b`,
+    String.raw`\bthrough (?:the |any )?pain\b|\S\s+your\b`,
+  ].join("|"),
+  "i",
+);
+// Words before the movement that say when, why or that it starts again, not which it is.
+const LEAD_REASON =
+  "(?:surgery|injury|pain|replacement|repair|operation|arthritis|knees?|shoulders?|hips?|ankles?|wrists?|elbows?|neck|spine|back)";
+const LEAD_IN = new RegExp(
+  String.raw`^\s*(?:(?:and|or|also|like|such as|including|especially|please|note|unfortunately|sadly|apparently|obviously|currently|still|today|now|again|for now|right now|at the moment|doing|performing|resuming|starting|trying|(?:returning|going back) to|(?:per|according to)\s+(?:(?:my|the|her|his|their)\s+)?\S+|for \S+ (?:weeks?|months?)|(?:due to|because of|after|since|following|with|given|for|post)\s+(?:\S+\s+){0,4}${LEAD_REASON}(?!\s+${LEAD_REASON}\b))\s+)+`,
+  "i",
+);
+// "For me" and "by my surgeon" leave a ban as it is.
+const WHOSE_BAN =
+  /^(?:for (?:me|him|her|them|us|my|his|their|this|the|people|patients|anyone|someone|everyone)\b|(?:by|per|according to|given)\s+(?!\w+sel(?:f|ves)\b)|as of\b|(?:at|in) this (?:stage|phase|point)\b|(?:ever|again|still|either|too|today|now|here|completely|entirely|altogether|permanently|temporarily|indefinitely|please)\b)/i;
+const HOW_DONE = /^too\b|\b(?:form|technique|posture)\b/i;
+const HOW_OFTEN =
+  /^(?:any )?(?:more|longer|over|every|each|daily|once|twice)\b|\b(?:in a row|consecutive|back[- ]to[- ]back)\b/i;
+
+/** The movements listed at the end of a text, before wording that bans them, or null if it bans none. */
+function bannedBefore(text: string): string | null {
+  if (SUPPOSED.test(text) || NOT_REPORTED.test(text) || ALL_BUT.test(text)) return null;
+  // Commas and "and" inside brackets, or in ", which I love,", separate nothing here.
+  const masked = text
+    .replace(/\([^()]*\)/g, (aside) => "_".repeat(aside.length))
+    .replace(/,\s*which\b[^,]*,/gi, (aside) => "_".repeat(aside.length));
+  const clause = [...masked.matchAll(NEW_CLAUSE)].at(-1);
+  let start = masked.lastIndexOf("(") + 1;
+  if (clause) start = Math.max(start, clause.index + clause[0].length);
+
+  // Back from the last movement for as long as the list goes on.
+  let from: number | null = null;
+  let end = masked.length;
+  const separators = [
+    ...masked.slice(start).matchAll(/,|\b(?:and|or|nor|plus|as well as|along with)\b|[&+]/gi),
+  ];
+  for (let i = separators.length; i >= 0; i--) {
+    const separator = separators[i - 1];
+    const at = separator ? start + separator.index + separator[0].length : start;
+    const lead = LEAD_IN.exec(masked.slice(at, end))?.[0].length ?? 0;
+    const item = masked.slice(at + lead, end);
+    // ", for 6 weeks after surgery," between the movements and the ban names none.
+    const isLimit = from === null && !withoutLimit(item).trim();
+    if (!isLimit && NOT_LISTED.test(item)) {
+      // "No squats or lunges are off limits" bans neither.
+      if (/^n?or$/i.test(separators[i]?.[0] ?? "") && /\b(?:no|none|neither|not)\b/i.test(item)) {
+        return null;
+      }
+      break;
+    }
+    if (!isLimit) from = at + lead;
+    end = separator ? start + separator.index : start;
+  }
+  if (from === null) return null;
+  return text
+    .slice(from)
+    .replace(/,\s*which\b[^,]*,/gi, " ")
+    .replace(/\b(?:as well as|along with)\b/gi, "and")
+    .replace(/[\s,]+$/, "");
+}
+
+/** The restrictions in a sentence that name the movement first. */
+function movementFirstRestrictions(sentence: string): Restriction[] {
+  const bans = [...sentence.matchAll(BANNED_BEFORE)];
+  return bans.flatMap((ban, i) => {
+    const previous = bans[i - 1];
+    const before = sentence.slice(previous ? previous.index + previous[0].length : 0, ban.index);
+    const after = sentence.slice(ban.index + ban[0].length, bans[i + 1]?.index);
+    // "Squats were off limits" is over, unless someone said so.
+    if (/^\s*(?:was|were)\b/i.test(ban[0]) && !REPORTED.test(before)) return [];
+    const subject = bannedBefore(before);
+    if (subject === null) return [];
+
+    const aside = /^\s*\(([^()]*)/.exec(after)?.[1] ?? "";
+    const [rest = ""] = (aside && qualifierStart(aside) === 0 ? aside : after).split(
+      /[,:!?()\u2013\u2014]|\s-+\s|\b(?:and|but|so|or|however|although|though)\b/i,
+    );
+    if (/^[^,:!()]*\?/.test(after) || /^\s*no (?:longer|more)\b/i.test(after)) return [];
+    const limit = withoutLimit(rest).trim();
+    if (TIMING_RESTRICTION.test(limit) || HOW_OFTEN.test(limit)) return [];
+    const isWhole =
+      !limit ||
+      (!HOW_DONE.test(limit) &&
+        qualifierStart(limit) > 0 &&
+        (isReason(limit) || WHOSE_BAN.test(limit)) &&
+        qualifierStart(limit) === limit.length);
+
+    const bare = withoutReasons(subject);
+    const movements = [subject, ...(bare === subject ? [] : [bare])]
+      .flatMap(restrictedMovements)
+      .filter(({ words }) => !words.every((w) => BODY_PARTS.has(w)))
+      // "Squats should not be done to failure" is about each movement named, and only that way.
+      .map(({ words, qualified }) =>
+        isWhole
+          ? { words, ...(qualified ? { qualified } : {}) }
+          : { words: [...words, ...keywords(limit)], qualified: qualified ?? words },
+      );
+    return movements.length ? [{ text: isWhole ? subject : `${subject} ${limit}`, movements }] : [];
+  });
+}
+
 /** The movements that injury and clinician notes forbid. Limits on when to train name none. */
 function parseRestrictions(notes: string): Restriction[] {
   const restrictions: Restriction[] = [];
@@ -1876,6 +2016,7 @@ function parseRestrictions(notes: string): Restriction[] {
       const movements = [text, ...(bare === text ? [] : [bare])].flatMap(restrictedMovements);
       if (movements.length) restrictions.push({ text, movements });
     });
+    restrictions.push(...movementFirstRestrictions(sentence));
   }
   return restrictions;
 }
