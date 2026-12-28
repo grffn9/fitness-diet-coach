@@ -426,9 +426,11 @@ export function chooseSplit(profile: Profile, flags = medicalFlags(profile)): Sp
   }
   if (days <= 3 || flags.includes("older_adult") || flags.includes("osteoporosis")) {
     const why =
-      days <= 3
-        ? `${days} training days a week: full-body sessions hit each muscle 2-3 times a week.`
-        : "Full-body sessions with balance work suit your age or bone density best.";
+      days === 1
+        ? "1 training day a week: a full-body session hits each muscle once a week."
+        : days <= 3
+          ? `${days} training days a week: full-body sessions hit each muscle 2-3 times a week.`
+          : "Full-body sessions with balance work suit your age or bone density best.";
     if (days === 3 && profile.experience === "advanced" && profile.goal === "build_muscle") {
       return splitById(
         "ppl",
