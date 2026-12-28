@@ -48,7 +48,7 @@ const PROTEIN_PER_KG: Record<Profile["goal"], number> = {
  */
 const KIDNEY_PROTEIN_PER_KG = 0.8;
 
-const hasKidneyDisease = (profile: Profile): boolean =>
+export const hasKidneyDisease = (profile: Profile): boolean =>
   medicalFlags(profile).includes("kidney_disease");
 
 const isPregnant = (profile: Profile): boolean => medicalFlags(profile).includes("pregnancy");
@@ -357,7 +357,7 @@ const FISH =
 const CRUSTACEANS =
   /\b(crustaceans?|shrimps?|prawns?|crabs?|crab(?:meat|cakes?)|lobsters?|langoustines?|langostinos?|scampi|crawfish|crayfish|krill)\b/;
 const MOLLUSCS =
-  /\b(mollus[ck]s?|scallops?|clams?|mussels?|oysters?|cockles?|squid|calamari|octopus|cuttlefish|escargots?|abalones?(?! mushrooms?)|conch(?:e?s)?|whelks?)\b/;
+  /\b(mollus[ck]s?|scallops?|clams?|mussels?|oysters?(?: sauces?)?|cockles?|squid|calamari|octopus|cuttlefish|escargots?|abalones?(?! mushrooms?)|conch(?:e?s)?|whelks?)\b/;
 const SHELLFISH = new RegExp(`\\b(shellfish|seafood)\\b|${CRUSTACEANS.source}|${MOLLUSCS.source}`);
 const CHEESE =
   /\b(cheese\w*|parmesan|mozzarella|feta|ricotta|paneer|cheddar|brie|halloumi|gouda|provolone|gruy[eè]re|camembert|mascarpone|pecorino|manchego|burrata|havarti|emmental|queso|asiago|quark|lab[ae]?neh?)\b/;
@@ -450,7 +450,19 @@ const certified = (label: string) =>
 const labelAfter = (label: string) =>
   `(?:, | ?\\()(?:certified )?${label}(?:[- ]certified)?(?=\\s*(?:$|[),.;]))`;
 
-const SHELLFISH_ALLOW = `${freeOf("shellfish")}|\\boyster (?:mushrooms?|crackers?)\\b`;
+/**
+ * Mushrooms, crackers and apples named after shellfish, and oyster sauce made from mushrooms. What
+ * could be read either way is left out, since allergies use this too: "crab apple salad" may have
+ * crab in it, and "beef and mushroom oyster sauce" is usually made with oysters.
+ */
+const NOT_SHELLFISH = [
+  "\\boyster (?:mushrooms?|crackers?)\\b",
+  "\\b(?:lobster mushroom|crab apple)(?:s\\b|(?=\\s*(?:$|[,;.()])))",
+  "\\bcrab apple (?:jelly|jam|butter)\\b",
+  "(?<!\\b(?:non|not)[- ])\\b(?:vegetarian|vegan|plant[- ]based) oyster sauces?\\b",
+  "(?<=^|\\d ?|\\b(?:of|with|in|the|tbsps?|tsps?|tablespoons?|teaspoons?|g|ml|vegetarian|vegan) )mushroom oyster sauces?\\b",
+].join("|");
+const SHELLFISH_ALLOW = `${freeOf("shellfish")}|${NOT_SHELLFISH}`;
 /** Fish without fins and scales, and animals that are never kosher. */
 const NEVER_KOSHER =
   /\b(catfish|eels?|unagi|sharks?|swordfish|monkfish|sturgeons?|rabbits?|hares?|wild boars?|kangaroo|frogs?['’]? legs?)\b/;
@@ -633,11 +645,12 @@ const CONSTRAINT_RULES: Record<Constraint, Rule> = {
 };
 
 const VEG_FORBID = new RegExp(`${MEAT.source}|${FISH.source}|${SHELLFISH.source}`);
+const VEG_ALLOW = new RegExp(`${NOT_SHELLFISH}|${PLANT_ALLOW.source}`, "g");
 
 const STYLE_RULES: Partial<Record<DietStyle, Rule[]>> = {
-  vegetarian: [{ label: "not vegetarian", allow: PLANT_ALLOW, forbid: VEG_FORBID }],
+  vegetarian: [{ label: "not vegetarian", allow: VEG_ALLOW, forbid: VEG_FORBID }],
   vegan: [
-    { label: "not vegan", allow: PLANT_ALLOW, forbid: VEG_FORBID },
+    { label: "not vegan", allow: VEG_ALLOW, forbid: VEG_FORBID },
     { label: "not vegan", allow: DAIRY_ALLOW, forbid: DAIRY },
     {
       label: "not vegan",
@@ -795,6 +808,22 @@ const ALLERGY_GROUPS: (Matcher & { names: RegExp })[] = [
     allow: new RegExp(freeOf("sesame"), "g"),
     forbid:
       /\b(sesame|tahini|h(?:u|ou?)mm?(?:u|ou?)s|halvah?s?|baba gh?an(?:ou|oo|u)(?:sh|j)|gomash?io|benne)\b/,
+  },
+  // One shellfish on its own, whose name mushrooms, crackers or apples share.
+  {
+    names: /^oysters?$/,
+    allow: new RegExp(`${freeOf("oyster")}|${NOT_SHELLFISH}`, "g"),
+    forbid: /\b(oyster\w*(?: sauces?)?)\b/,
+  },
+  {
+    names: /^crabs?$/,
+    allow: new RegExp(`${freeOf("crab")}|${NOT_SHELLFISH}`, "g"),
+    forbid: /\b(crab(?!apple)\w*)\b/,
+  },
+  {
+    names: /^lobsters?$/,
+    allow: new RegExp(`${freeOf("lobster")}|${NOT_SHELLFISH}`, "g"),
+    forbid: /\b(lobster\w*)\b/,
   },
   // Foods that go by more than one name.
   {
@@ -1123,6 +1152,10 @@ const SHORT_NAMES: [name: RegExp, kinds: RegExp][] = [
 const NOT_A_SWAP =
   /\b(?:\w*nut|almond|cashew|pistachio|macadamia|sunflower|seed|apple|cocoa|shea) butter\b|\bbutter (?:beans?|lettuce|squash)\b|\bcream (?:of|soda)\b/;
 
+/** The part of a name that isn't short for the food: "the oysters" aren't oyster mushrooms. */
+const NOT_ITS_NAME =
+  /[\w&]+[- ]free\b|\bgf\b|\b(?:oyster(?= (?:mushroom|cracker))|lobster(?= mushroom)|crab(?= apple))/g;
+
 const all = (text: string, pattern: RegExp) => [
   ...text.matchAll(new RegExp(pattern, pattern.flags.replace("g", "") + "g")),
 ];
@@ -1139,7 +1172,7 @@ function isSafeSwap(rule: Rule, food: string, foods: string[]): boolean {
   const kinds = SHORT_NAMES.find(([name]) => name.test(food))?.[1];
   return foods.some((text) => {
     for (const { 0: allowed } of all(text, allow)) {
-      const swap = allowed.replace(/[\w&]+[- ]free\b|\bgf\b/g, " ");
+      const swap = allowed.replace(NOT_ITS_NAME, " ");
       if (NOT_A_SWAP.test(swap)) continue;
       if (all(swap, rule.forbid).some(({ 0: name }) => endsIn(name))) return true;
     }
@@ -1549,6 +1582,9 @@ export function mealGuidance(meals: Meal[], limits: MealLimits): MealGuidance {
     drinks: meals.reduce((sum, m) => sum + mealDrinks(m), 0),
   };
 }
+
+/** The problems from `checkMealLimits` that are about the day's calorie and macro targets. */
+export const MACRO_MISS = /^meals (add up to \d+ kcal|have \d+ g )/;
 
 /**
  * Checks a day's meals against the calorie and macro targets and the user's budget, cooking and

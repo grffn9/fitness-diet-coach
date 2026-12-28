@@ -22,6 +22,7 @@ import {
   breaksDietRule,
   checkMealCooldown,
   checkMeals,
+  MACRO_MISS,
   MEAL_COOLDOWN_DAYS,
   mealGuidance,
   mealLimits,
@@ -29,7 +30,7 @@ import {
   plannedDietStyle,
 } from "./nutrition.ts";
 import { dietPlacePrompt } from "./places.ts";
-import { dayProfile, type Planner } from "./planner.ts";
+import { dayProfile, type Planner, withCurrentTargets } from "./planner.ts";
 import { calendarDateProblem, isCalendarDate, Reader, ValidationError } from "./profile.ts";
 import { fitMacros, limitsOf, MINIMUMS } from "./rebalance.ts";
 import { planWarnings } from "./shopping.ts";
@@ -469,18 +470,29 @@ function slotAim(
 
 /**
  * What the meal aims at: the coach's meal it replaces (the one the plan was sized with, even if
- * it was already swapped), or for an extra what the logged and still-planned meals leave of the
+ * it was already swapped), scaled from the targets it was sized to, `sizedTo`, when the day's have
+ * changed since, or for an extra what the logged and still-planned meals leave of the
  * day, never under a small snack. Once something is logged, that can be any mix of macros, so they
  * are fitted to the calories.
  */
 function pantryAim(
   plan: DayPlan,
+  sizedTo: Macros,
   target: PantryDay["target"],
   { logged, totals }: DayIntake,
   keto: boolean,
 ): { aim: Macros; note: string } {
-  if (target) return { aim: macrosOf(target.meal.swap?.original ?? target.meal), note: "" };
   const { targets } = plan.meals;
+  if (target) {
+    const meal = macrosOf(target.meal.swap?.original ?? target.meal);
+    if (MACROS.every((key) => targets[key] === sizedTo[key])) return { aim: meal, note: "" };
+    const scaled = {} as Macros;
+    for (const key of MACROS) {
+      scaled[key] = Math.round(meal[key] * (sizedTo[key] ? targets[key] / sizedTo[key] : 1));
+    }
+    const none = { calories: 0, proteinG: 0, carbsG: 0, fatG: 0 };
+    return { aim: fitMacros(scaled, targets, none, keto).aim, note: "" };
+  }
   const left = {} as Macros;
   let aim = {} as Macros;
   for (const key of MACROS) {
@@ -511,8 +523,10 @@ export function pantryDay(
   req: PantryRequest,
   now: Date,
 ): PantryDay {
-  const plan = changeablePlan(planner, store, req.date, now);
-  const { profile, trip, place } = dayProfile(store, req.date, isoDate(now));
+  const saved = changeablePlan(planner, store, req.date, now);
+  const today = isoDate(now);
+  const { homeProfile, profile, trip, place } = dayProfile(store, req.date, today);
+  const plan = withCurrentTargets(saved, store, homeProfile, today);
   const target = req.replaces
     ? { index: req.replaces.index, meal: findMeal(store, plan, req.replaces) }
     : null;
@@ -528,7 +542,7 @@ export function pantryDay(
   const shared = Boolean(filled) || (!target && toChoose.length > 0);
   const { aim, note } = shared
     ? slotAim(plan, filled, target, intake, toChoose, keto)
-    : pantryAim(plan, target, intake, keto);
+    : pantryAim(plan, saved.meals.targets, target, intake, keto);
   const day = planLimits(plan, profile);
   // The meal this one replaces, and any that a logged meal replaced, are never cooked.
   const others = plan.meals.meals.filter(
@@ -640,8 +654,6 @@ interface PantryValue {
   notes: string;
 }
 
-/** Macro misses show beside the aim in the preview, so they aren't listed as issues again. */
-const MACRO_MISS = /^meals (add up to \d+ kcal|have \d+ g )/;
 const RULE_BREAK = /^breaks the user's rules: /;
 
 /** What a proposed meal also needs, as a meal of its own, so the same diet rules can check it. */
@@ -711,14 +723,17 @@ interface Pending {
 const PENDING = new WeakMap<Planner, Pending>();
 
 /**
- * What a pantry meal depends on. Only one sized to what the day leaves (`PantryDay.fromLeft`)
- * counts what the day adds up to, logged meals included.
+ * What a pantry meal depends on, with the day's targets as they are now. Only one sized to what the
+ * day leaves (`PantryDay.fromLeft`) counts what the day adds up to, logged meals included.
  */
-function fingerprint(store: Store, date: string, fromLeft: boolean): string {
-  const plan = store.plan(date);
+function fingerprint(store: Store, date: string, fromLeft: boolean, today: string): string {
+  const saved = store.plan(date);
+  const { profile } = store;
+  const plan = saved && profile ? withCurrentTargets(saved, store, profile, today) : saved;
   const logs = store.mealLogs(date);
   return JSON.stringify([
     plan?.createdAt,
+    plan ? macrosOf(plan.meals.targets) : null,
     plan?.meals.meals.map((meal) => meal.title),
     logs.map((log) => log.id),
     fromLeft ? macrosOf(dayIntake(date, plan, logs).totals) : null,
@@ -739,7 +754,7 @@ export async function proposePantryMeal(
   const progress = options.progress ?? (() => {});
   const day = pantryDay(planner, store, req, now);
   // Taken before asking: a day changed while the model is writing makes the meal out of date.
-  const asked = fingerprint(store, day.date, day.fromLeft);
+  const asked = fingerprint(store, day.date, day.fromLeft, isoDate(now));
   const last = PENDING.get(planner)?.proposal;
   const again =
     day.kind === "coach" &&
@@ -773,6 +788,7 @@ export async function proposePantryMeal(
     alsoNeeds: value.alsoNeeds,
     notes: value.notes,
     warnings: checkMeals(day.profile, [value.meal, needsOf(value.meal, value.alsoNeeds)]),
+    // Macro misses show beside the aim in the preview, so they aren't listed as issues again.
     issues: problems.filter((p) => !MACRO_MISS.test(p) && !RULE_BREAK.test(p)),
   };
   PENDING.set(planner, { proposal, fingerprint: asked, fromLeft: day.fromLeft });
@@ -793,10 +809,10 @@ export function acceptPantryMeal(planner: Planner, store: Store, id: string, now
     throw new SwapError("That meal is no longer available. Ask for it again.");
   }
   const { proposal } = pending;
-  if (fingerprint(store, proposal.date, pending.fromLeft) !== pending.fingerprint) {
+  if (fingerprint(store, proposal.date, pending.fromLeft, isoDate(now)) !== pending.fingerprint) {
     PENDING.delete(planner);
     throw new SwapError(
-      "The day has changed since this meal was written: a meal was swapped, logged, corrected or removed, or the plan was rebuilt. Ask for it again.",
+      "The day has changed since this meal was written: a meal was swapped, logged, corrected or removed, the plan was rebuilt, or your targets changed. Ask for it again.",
     );
   }
   const plan = changeablePlan(planner, store, proposal.date, now);

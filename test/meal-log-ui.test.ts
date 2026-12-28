@@ -345,6 +345,10 @@ test("a caution on the day's targets shows above the meals, outside the folded r
   ui.setState(stateWith(plan));
   ui.render();
   assert.deepEqual(banners(), [caution]);
+  const targetsNote = "Your targets have changed since this day was planned.";
+  ui.setState(stateWith({ ...plan, meals: { ...plan.meals, targetsNote } }));
+  ui.render();
+  assert.deepEqual(banners(), [caution, targetsNote]);
 });
 
 /** A saved Going out to eat record with one recommended dish and one beer. */
@@ -587,6 +591,25 @@ test("after a logged meal the meals card offers a rebalance, shows it, and chang
   assert.doesNotMatch(after, /Check the rebalanced meals/);
   assert.match(after, /Turkey lettuce cups/, "the day now shows the rebalanced dinner");
   assert.doesNotMatch(after, /rebalance the rest of today/i, "and doesn't offer it again");
+});
+
+test("the rebalanced meals say which of the person's own meals were kept", async () => {
+  const offered = {
+    ...stateWith(planFor(TODAY), [logged({ title: "Pizza", calories: 1100 })]),
+    rebalance: { mealsToCome: [{ slot: "Dinner", title: "Dinner bowl" }] },
+  };
+  const proposal = {
+    ...proposalFor(),
+    keeps: [{ slot: "Snack", title: "Homemade flapjack" }],
+    left: { calories: -120, proteinG: 5, carbsG: -10, fatG: -2 },
+  };
+  const ui = harness(() => ({ body: proposal }));
+  ui.setState(offered);
+  ui.render();
+  await ui.button(/rebalance the rest of today/i).fire("click");
+  const shown = text(ui.card());
+  assert.match(shown, /Kept, because you chose it: Homemade flapjack\./);
+  assert.match(shown, /already 120 kcal over its target with what you chose/);
 });
 
 test("rebalanced meals can be discarded, and a refused rebalance says why", async () => {

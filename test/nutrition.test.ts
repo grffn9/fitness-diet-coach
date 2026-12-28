@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  allergenRules,
+  allergensInProse,
   bmr,
   checkMealLimits,
   checkMeals,
@@ -894,6 +896,76 @@ test("foods that only sound like an allergen still pass", () => {
   ];
   for (const [changes, foods] of allowed) {
     assert.deepEqual(reported(profile(changes), foods), [], JSON.stringify(changes));
+  }
+});
+
+const SHELLFISH_SETTINGS: Partial<Profile>[] = [
+  { dietStyle: "vegetarian" },
+  { dietStyle: "vegan" },
+  { constraints: ["kosher"] },
+  { constraints: ["shellfish_free"] },
+  { allergies: "shellfish" },
+];
+
+test("mushrooms and other foods named after shellfish aren't shellfish", () => {
+  const foods = [
+    ...["200 g oyster mushrooms", "Oyster mushroom risotto", "king oyster mushrooms, sliced"],
+    ...["1 tbsp vegetarian oyster sauce", "vegan oyster sauce", "2 tbsp mushroom oyster sauce"],
+    ...["mushroom oyster sauce", "tofu with mushroom oyster sauce", "oyster crackers"],
+    ...["lobster mushrooms", "2 crab apples", "1 crab apple", "crab apple jelly", "crabapples"],
+  ];
+  const others: Partial<Profile>[] = [
+    { dietStyle: "pescatarian" },
+    { constraints: ["halal"] },
+    { allergies: "molluscs, crustaceans" },
+    { allergies: "oysters, crab, lobster" },
+    { allergies: "oyster" },
+  ];
+  for (const changes of [...SHELLFISH_SETTINGS, ...others]) {
+    assert.deepEqual(reported(profile(changes), foods), [], JSON.stringify(changes));
+  }
+});
+
+test("oysters are still reported beside mushrooms and in oyster sauce", () => {
+  const foods = [
+    ...["6 oysters", "1 oyster", "1 tbsp oyster sauce", "oysters and mushrooms"],
+    ...["oyster, mushroom", "mushrooms in oyster sauce", "mushroom and oyster sauce"],
+    ...["oyster mushrooms with oysters", "oyster mushrooms in oyster sauce", "smoked oysters"],
+  ];
+  const settings = [...SHELLFISH_SETTINGS, { allergies: "molluscs" }, { allergies: "oysters" }];
+  for (const changes of settings) {
+    assert.deepEqual(reported(profile(changes), foods), foods, JSON.stringify(changes));
+  }
+});
+
+test("a shellfish allergy still reports names that could be read either way", () => {
+  const foods = [
+    ...["crab apple salad", "lobster mushroom ravioli", "beef and mushroom oyster sauce"],
+    ...["chicken mushroom oyster sauce", "non-vegetarian oyster sauce", "crab and apple salad"],
+  ];
+  for (const changes of [{ allergies: "shellfish" }, { constraints: ["shellfish_free"] }]) {
+    assert.deepEqual(reported(profile(changes as Partial<Profile>), foods), foods);
+  }
+  const crab = ["crab", "crabmeat", "crab cakes", "imitation crab"];
+  assert.deepEqual(reported(profile({ allergies: "crabs" }), crab), crab);
+});
+
+test("an allergy to mushrooms still covers oyster mushrooms", () => {
+  const foods = ["oyster mushrooms", "king oyster mushrooms"];
+  for (const allergies of ["mushrooms", "oyster mushrooms"]) {
+    assert.deepEqual(reported(profile({ allergies }), foods), foods, allergies);
+  }
+});
+
+test("a recipe step with oysters isn't excused by oyster mushrooms or vegetarian oyster sauce", () => {
+  for (const allergies of ["shellfish", "oysters"]) {
+    const rules = allergenRules(profile({ allergies }));
+    const found = (step: string, foods: string[]) => allergensInProse(rules, step, foods).length;
+    assert.equal(found("Fry the oyster mushrooms", ["oyster mushrooms"]), 0);
+    assert.equal(found("Stir in the oyster sauce", ["vegetarian oyster sauce"]), 0);
+    assert.equal(found("Stir in the oyster sauce", ["oyster mushrooms"]), 1);
+    assert.equal(found("Shuck the oysters", ["oyster mushrooms"]), 1);
+    assert.equal(found("Shuck the oysters", ["vegetarian oyster sauce"]), 1);
   }
 });
 

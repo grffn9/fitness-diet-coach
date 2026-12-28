@@ -29,7 +29,7 @@ import {
   plannedDietStyle,
 } from "./nutrition.ts";
 import { dayIntake } from "./intake.ts";
-import { dayTargets, drinksBetween } from "./planner.ts";
+import { dayTargets, drinksBetween, withCurrentTargets } from "./planner.ts";
 import { calendarDateProblem, isCalendarDate, Reader, ValidationError } from "./profile.ts";
 import type { Store } from "./store.ts";
 import { addDays, isoDate, medicalFlags } from "./training.ts";
@@ -284,9 +284,12 @@ export function computeDiningContext(
   profile: Profile,
   store: Store,
   req: Pick<DiningRequest, "date" | "eaten" | "remainingMacros" | "consumedSlots">,
+  /** A plan for an earlier day keeps the targets it had. */
+  today = req.date,
 ): DiningContext {
   const pregnancy = medicalFlags(profile).includes("pregnancy");
-  const plan = store.plan(req.date);
+  const saved = store.plan(req.date);
+  const plan = saved && withCurrentTargets(saved, store, profile, today);
   const baseTargets = plan?.meals.targets ?? dayTargets(store, profile, req.date).targets;
 
   const targets: MacroRemaining = {
@@ -760,7 +763,7 @@ export async function recommendDining(
     throw new TripRequiredError("No trip is active");
   }
   const trip = req.linkTravel === false ? null : activeTrip;
-  const ctx = computeDiningContext(profile, store, req);
+  const ctx = computeDiningContext(profile, store, req, today);
   const prompt = diningPrompt(profile, req, ctx, trip);
   const attachments: Attachment[] = req.menuImage ? [req.menuImage] : [];
   const groundMenuText = !attachments.length && req.menuText ? req.menuText : undefined;

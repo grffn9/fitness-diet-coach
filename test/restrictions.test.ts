@@ -341,6 +341,116 @@ test("a list after a phrase that forbids nothing isn't restricted", () => {
   assertFlags("No more than 3 sets of squats or lunges", [], names);
 });
 
+test("a ban that names the movement first is read as a restriction", () => {
+  for (const ban of [
+    "should not be done",
+    "shouldn\u2019t be performed",
+    "must never be done",
+    "cannot be done",
+    "should no longer be done",
+    "are to be avoided",
+    "must be avoided",
+    "should be avoided!",
+    "need to be avoided",
+    "are best avoided",
+    "are off limits",
+    "are off-limits (knee surgery)",
+    "are contraindicated",
+    "are strictly contraindicated, no exceptions",
+    "are not allowed",
+    "aren't allowed at the moment",
+    "have not been cleared yet",
+    "are not recommended with my bad knee",
+    "are forbidden",
+    "are out for 6 weeks",
+    "not allowed",
+    ": off limits",
+    " - not allowed",
+    ": avoid",
+    "should not be done until cleared by surgeon",
+    "are off limits for me",
+    "are not allowed per my PT",
+    "are not allowed because of my knee",
+    "are off limits, lunges are fine",
+    "cannot be done but lunges are ok",
+  ]) {
+    assertFlags(`Squats ${ban}`, ["Goblet squat"], ["Walking lunges", "Glute bridge"]);
+    assertFlags(`- Easy cycling daily\n- Squats ${ban}`, ["Goblet squat"], ["Stationary cycle"]);
+  }
+  assertFlags("Deadlifts are to be avoided", ["Conventional deadlift"], ["Goblet squat"]);
+  assertFlags("Running is off limits", ["Easy run"], ["Stationary cycle"]);
+  assertFlags("Overhead pressing is contraindicated", ["Overhead press"], ["Bench press"]);
+});
+
+test("a ban covers every movement listed before it, and nothing from another statement", () => {
+  const both = ["Goblet squat", "Easy run"];
+  const fine = ["Stationary cycle", "Knee raise"];
+  for (const list of [
+    "Squats and running",
+    "Squats, lunges, and running",
+    "Squats as well as running",
+    "Movements such as squats and running",
+    "Exercises that load the knee, like squats or running,",
+    "Heavy lifting (squats, deadlifts) and running",
+    "Squats and running, for 6 weeks after surgery,",
+    "Due to knee surgery, squats and running",
+    "Cycling is fine, squats and running",
+    "My doctor said that squats and running",
+  ]) {
+    assertFlags(`${list} are off limits`, both, fine);
+  }
+  for (const before of [
+    "Cycling is fine but",
+    "No swimming,",
+    "Cycling is fine and",
+    "After knee surgery",
+    "PT told me",
+    "I can't swim, and",
+    "Knee:",
+    "Stationary cycle 3x10,",
+  ]) {
+    assertFlags(`${before} running is not allowed`, ["Easy run"], fine);
+  }
+  assertFlags("My PT said squats were off limits", ["Goblet squat"]);
+  assertFlags("Squats are off limits and running should be avoided", both, fine);
+});
+
+test("wording like a ban that forbids nothing isn't restricted", () => {
+  const names = ["Goblet squat", "Easy run", "Knee raise", "Shoulder shrug"];
+  for (const note of [
+    "Squats should not be a problem",
+    "Squats should not hurt",
+    "Squats should not be avoided",
+    "Squats should not be loaded",
+    "Squats are no longer off limits",
+    "Squats are not off limits",
+    "Squats aren't contraindicated",
+    "Squats don't need to be avoided",
+    "Squats do not have to be avoided",
+    "Squats were off limits but are fine now",
+    "Squats used to be off limits",
+    "Not doing squats made my knee worse",
+    "Skipping squats is not recommended",
+    "Neither squats nor running are off limits",
+    "I don't think squats are off limits",
+    "My PT never said squats are off limits",
+    "Are squats off limits?",
+    "If squats are off limits, do lunges",
+    "Everything but squats is off limits",
+    "Pain during squats is not ok",
+    "My knee is not ok",
+    "My shoulder is off limits",
+    "Patient not cleared to work",
+    "Running should not be done on the same day as OT",
+    "Running should not be done within 2 hours of OT",
+    "Running should not be done more than 3 times a week",
+    "Running for more than 20 minutes is not allowed",
+  ]) {
+    assertFlags(note, [], names);
+    assert.deepEqual(cautioned(note, names), [], note);
+  }
+});
+
 /** What the plan's cautions say about restrictions a name can't show were kept. */
 function cautioned(injuries: string, names: string[]): string[] {
   const exercises = names.map((name) => ({ name, sets: 1, reps: "10", intensity: "RPE 5" }));
@@ -364,6 +474,11 @@ test("a condition, depth or surface a name can't show adds a caution instead of 
     ["No squats past 90 degrees", "Goblet squat"],
     ["Avoid if painful:\n- squats", "Goblet squat"],
     ["Restrictions:\n- Squats no deeper than parallel", "Goblet squat"],
+    ["Squats should not be done if painful", "Goblet squat"],
+    ["Squats and lunges must be avoided below parallel", "Goblet squat"],
+    ["Squats should not be done to failure", "Goblet squat"],
+    ["Running on concrete is not allowed", "Easy run"],
+    ["Running: avoid when the knee is swollen", "Easy run"],
   ] as const) {
     const cautions = cautioned(note, [name, "Glute bridge"]);
     assert.equal(cautions.length, 1, note);
@@ -568,6 +683,12 @@ test("a long note is read quickly, whatever it repeats", () => {
     "not cleared ",
     "should not ",
     "stay away from ",
+    "squats are not allowed, ",
+    "squats and ",
+    "off limits ",
+    "is not ",
+    "still now ",
+    " - ",
   ]) {
     const start = performance.now();
     flagged(`No ${words.repeat(3900 / words.length)}x`, ["Easy run"]);

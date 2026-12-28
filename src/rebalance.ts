@@ -1,5 +1,6 @@
-// Rebalancing the rest of today after a logged meal: only the meals still to come are replanned,
-// aimed at what's left of today's unchanged targets, and nothing is saved until it's accepted.
+// Rebalancing the rest of today after a logged meal: only the coach's meals still to come are
+// replanned, aimed at what's left of today's targets. A meal the person swapped in is theirs, so it
+// stays. Nothing is saved until it's accepted.
 import { randomUUID } from "node:crypto";
 import {
   askChecked,
@@ -14,6 +15,8 @@ import {
 import { drinksLeftToday } from "./dining.ts";
 import { dayIntake } from "./intake.ts";
 import {
+  hasKidneyDisease,
+  MACRO_MISS,
   MEAL_COOLDOWN_DAYS,
   mealDrinks,
   mealGuidance,
@@ -23,7 +26,7 @@ import {
   weightTrend,
 } from "./nutrition.ts";
 import { isSnack } from "./meal-slots.ts";
-import { dayProfile, type Planner } from "./planner.ts";
+import { dayProfile, type Planner, withCurrentTargets } from "./planner.ts";
 import { planWarnings } from "./shopping.ts";
 import type { Store, StoreReads } from "./store.ts";
 import { addDays, isoDate, medicalFlags, parseDate } from "./training.ts";
@@ -76,17 +79,27 @@ interface TodaysMeals {
   now: string;
   plan: DayPlan;
   intake: DayIntake;
-  /** Planned meals kept as they are: replaced by a logged meal, or past and eaten as planned. */
-  kept: { index: number; why: "logged" | "eaten" }[];
+  /**
+   * Planned meals kept as they are: replaced by a logged meal, past and eaten as planned, or still
+   * to come but swapped in by the person.
+   */
+  kept: { index: number; why: "logged" | "eaten" | "chosen" }[];
   /** Indexes of the planned meals still to come, which a rebalance replans. */
   open: number[];
+}
+
+/** Today's plan, with its targets as they are now. */
+function planNow(store: StoreReads, date: string): DayPlan | null {
+  const { profile } = store;
+  const plan = store.plan(date);
+  return plan && profile ? withCurrentTargets(plan, store, profile, date) : plan;
 }
 
 /** Which of today's planned meals are settled and which are still to come. */
 function todaysMeals(store: StoreReads, now: Date): TodaysMeals {
   const date = isoDate(now);
   const time = clock(now);
-  const plan = store.plan(date);
+  const plan = planNow(store, date);
   if (!plan) throw new RebalanceError("There's no plan for today to rebalance.");
   if (plan.meals.open) {
     throw new RebalanceError(
@@ -106,9 +119,17 @@ function todaysMeals(store: StoreReads, now: Date): TodaysMeals {
     if (intake.planned[index]?.replacedBy) kept.push({ index, why: "logged" });
     // A meal with no eating time, on plans made before eating times, counts as still to come.
     else if (at !== null && at < nowMinutes) kept.push({ index, why: "eaten" });
+    // The person's own choice, even one with no eating time, such as an extra.
+    else if (meal.swap) kept.push({ index, why: "chosen" });
     else open.push(index);
   });
-  if (!open.length) throw new RebalanceError("There are no meals left to rebalance today.");
+  if (!open.length) {
+    throw new RebalanceError(
+      kept.some((k) => k.why === "chosen")
+        ? "The meals left today are ones you chose, so they're kept and there's nothing to rebalance. Change or undo one to have the coach plan it."
+        : "There are no meals left to rebalance today.",
+    );
+  }
   return { date, now: time, plan, intake, kept, open };
 }
 
@@ -116,38 +137,52 @@ export interface RebalanceDay extends TodaysMeals {
   profile: Profile;
   trip: Trip | null;
   place: PlanPlace | undefined;
-  /** Today's targets less the logged meals and the planned meals already eaten. Can be negative. */
+  /** Today's targets less the logged, eaten and chosen meals. Can be negative. */
   left: Macros;
   /** What the meals still to come aim at: what's left, never under the sensible minimums. */
   aim: Macros;
-  /** Says when the minimums won, and what that does to the day. Empty otherwise. */
+  /**
+   * Says when the minimums won, or the meals the person chose keep the day off its targets, and
+   * what that does to the day. Empty otherwise.
+   */
   note: string;
-  /** Today's limits less what the meals already eaten used. */
+  /** Today's limits less what the meals already eaten or chosen use. */
   limits: MealLimits;
 }
 
 /** Today, ready to rebalance: what's settled, what's left and what the rest of the day aims at. */
 export function rebalanceDay(store: Store, now: Date): RebalanceDay {
   const today = todaysMeals(store, now);
-  const { date, plan, intake, kept, open } = today;
+  const { date, plan, intake, open } = today;
   const { profile, trip, place } = dayProfile(store, date, date);
-  const eaten = kept.filter((k) => k.why === "eaten").map((k) => plan.meals.meals[k.index]!);
+  const eaten = keptMeals(today, "eaten");
+  const chosen = keptMeals(today, "chosen");
+  const settled = [...eaten, ...chosen];
   const targets = plan.meals.targets;
   const used = {} as Macros;
   const left = {} as Macros;
   for (const key of MACROS) {
-    used[key] = intake.loggedTotals[key] + eaten.reduce((sum, meal) => sum + meal[key], 0);
+    used[key] = intake.loggedTotals[key] + settled.reduce((sum, meal) => sum + meal[key], 0);
     left[key] = Math.round(targets[key] - used[key]);
   }
   const toCome = open.map((i) => plan.meals.meals[i]!);
-  const { aim, floored } = aimFor(left, targets, toCome, plannedDietStyle(profile) === "keto");
+  const keto = plannedDietStyle(profile) === "keto";
+  const { aim, floored } = aimFor(left, targets, toCome, keto);
   const names = toCome.map((meal) => meal.slot.toLowerCase()).join(" and ");
-  const note = floored
+  const yours = chosen.map((meal) => meal.title).join(" and ");
+  const had = yours
+    ? `What you've eaten and the ${chosen.length === 1 ? "meal" : "meals"} you chose (${yours})`
+    : "What you've eaten";
+  const sizeNote = floored
     ? `${
         left.calories > 0
-          ? `What you've eaten leaves ${left.calories} kcal of today's ${targets.calories} kcal for ${names}`
-          : `What you've eaten is already ${-left.calories} kcal over today's ${targets.calories} kcal`
+          ? `${had} ${yours ? "leave" : "leaves"} ${left.calories} kcal of today's ${targets.calories} kcal for ${names}`
+          : `${had} ${yours ? "are" : "is"} already ${-left.calories} kcal over today's ${targets.calories} kcal`
       }. That's under a sensible minimum of ${aim.calories} kcal, so the rest of today is planned at that minimum and the day ends about ${Math.round(used.calories + aim.calories - targets.calories)} kcal over target. The targets aren't cut to make up for a big meal: your weight trend already sets them.`
+    : "";
+  const misses = yours ? macroMisses(used, aim, targets, keto, hasKidneyDisease(profile)) : [];
+  const missNote = misses.length
+    ? `With ${yours} kept, today ends about ${misses.join(" and ")}.`
     : "";
   return {
     ...today,
@@ -156,9 +191,41 @@ export function rebalanceDay(store: Store, now: Date): RebalanceDay {
     place,
     left,
     aim,
-    note,
-    limits: limitsLeft(store, profile, date, intake.logged, eaten),
+    note: [sizeNote, missNote].filter(Boolean).join(" "),
+    limits: limitsLeft(store, profile, date, intake.logged, eaten, chosen),
   };
+}
+
+/** The planned meals kept for one reason. */
+const keptMeals = ({ plan, kept }: TodaysMeals, why: "eaten" | "chosen"): Meal[] =>
+  kept.filter((k) => k.why === why).map((k) => plan.meals.meals[k.index]!);
+
+/**
+ * The macros the day would miss even with the replanned meals right on their aim, by the same
+ * margins a day's plan is checked with. Calories over the target are said with the minimums.
+ */
+function macroMisses(
+  used: Macros,
+  aim: Macros,
+  targets: Macros,
+  keto: boolean,
+  kidneyDisease: boolean,
+): string[] {
+  const over = (key: (typeof MACROS)[number]) => Math.round(used[key] + aim[key] - targets[key]);
+  const misses: string[] = [];
+  // With kidney disease the protein target is a level to stay near, never one to make up.
+  if (kidneyDisease) {
+    if (over("proteinG") > Math.max(targets.proteinG * 0.5, 15)) {
+      misses.push(`${over("proteinG")} g over its protein target`);
+    }
+  } else if (over("proteinG") < targets.proteinG * -0.1) {
+    misses.push(`${-over("proteinG")} g short of its protein target`);
+  }
+  if (over("carbsG") > targets.carbsG * 0.2 + (keto ? 10 : 0)) {
+    misses.push(`${over("carbsG")} g over its carb target`);
+  }
+  if (over("fatG") > targets.fatG * 0.2) misses.push(`${over("fatG")} g over its fat target`);
+  return misses;
 }
 
 /**
@@ -225,23 +292,25 @@ export function fitMacros(
   };
 }
 
-/** Today's budget, cooking time and drinks, less what the logged and eaten meals used. */
+/** Today's budget, cooking time and drinks, less what the logged, eaten and chosen meals use. */
 function limitsLeft(
   store: Store,
   profile: Profile,
   date: string,
   logs: LoggedMeal[],
   eaten: Meal[],
+  chosen: Meal[],
 ): MealLimits {
+  const settled = [...eaten, ...chosen];
   const pregnancy = medicalFlags(profile).includes("pregnancy");
   const day = mealLimits(profile, { pregnancy });
   const drinksHad =
     logs.reduce((sum, log) => sum + log.alcoholDrinks, 0) +
-    eaten.reduce((sum, meal) => sum + mealDrinks(meal), 0);
+    settled.reduce((sum, meal) => sum + mealDrinks(meal), 0);
   const drinks = drinksLeftToday(profile, store, date, drinksHad, pregnancy);
-  // A logged meal's cost isn't known, so only the planned meals eaten come off the budget.
-  const spent = eaten.reduce((sum, meal) => sum + (meal.estimatedCost ?? 0), 0);
-  const prep = eaten.reduce((sum, meal) => sum + meal.prepMinutes, 0);
+  // A logged meal's cost isn't known, so only the planned meals come off the budget.
+  const spent = settled.reduce((sum, meal) => sum + (meal.estimatedCost ?? 0), 0);
+  const prep = settled.reduce((sum, meal) => sum + meal.prepMinutes, 0);
   const budget =
     day.dailyBudget === null ? null : Math.round(Math.max(0, day.dailyBudget - spent) * 100) / 100;
   return {
@@ -249,7 +318,7 @@ function limitsLeft(
     dailyBudget: budget,
     budgetNote:
       budget !== null && spent > 0
-        ? `${money(budget)} left of ${day.budgetNote} after the meals already eaten`
+        ? `${money(budget)} left of ${day.budgetNote} after the meals already eaten${chosen.length ? " or chosen" : ""}`
         : day.budgetNote,
     cookingMinutes: day.cookingMinutes === null ? null : Math.max(0, day.cookingMinutes - prep),
     maxDrinks: drinks.maxDrinks,
@@ -258,10 +327,10 @@ function limitsLeft(
 }
 
 export const REBALANCE_INSTRUCTIONS = `${DIET_INSTRUCTIONS}
-This time you are rebalancing a day already under way, not planning a new one. Plan only the meals in today.mealsToReplan: exactly that many, keeping their slots, each with a suggestedTime at or after today.now. The rest of the day is fixed: today.alreadyEaten lists the logged meals and the planned meals already past.
-targets is what is left of today's targets once today.alreadyEaten is counted: aim the replanned meals together at it. The day's own targets, today.dayTargets, are not changed.
-Never plan a main meal under today.minimums.mainMealCalories or a snack under today.minimums.snackCalories to make up for a big meal. Plan sensible meals and say so in the rationale; today.note, when present, explains why the targets were held at the minimums.
-The limits are what is left of today's: the cooking time, budget and drinks the eaten meals used are already taken off. Every allergy, constraint, diet style and medical rule still applies.
+This time you are rebalancing a day already under way, not planning a new one. Plan only the meals in today.mealsToReplan: exactly that many, keeping their slots, each with a suggestedTime at or after today.now. The rest of the day is fixed: today.alreadyEaten lists the logged meals and the planned meals already past, and today.chosenByUser, when present, lists meals the user picked for today themselves. Never replan, replace or repeat one of those: plan round them, clear of their times.
+targets is what is left of today's targets once today.alreadyEaten and today.chosenByUser are counted: aim the replanned meals together at it. The day's own targets, today.dayTargets, are not changed.
+Never plan a main meal under today.minimums.mainMealCalories or a snack under today.minimums.snackCalories to make up for a big meal. Plan sensible meals and say so in the rationale; today.note, when present, explains why the day misses its targets.
+The limits are what is left of today's: the cooking time, budget and drinks the eaten and chosen meals use are already taken off. Every allergy, constraint, diet style and medical rule still applies.
 Reply in the same JSON shape, with only the replanned meals in "meals".`;
 
 const macrosOf = (m: Macros) => ({
@@ -302,6 +371,7 @@ export function rebalancePrompt(day: RebalanceDay, store: Store): string {
   const replaced = new Map(
     day.intake.planned.filter((m) => m.replacedBy).map((m) => [m.replacedBy, m.title]),
   );
+  const chosen = keptMeals(day, "chosen");
   return JSON.stringify(
     {
       ...fields,
@@ -311,24 +381,29 @@ export function rebalancePrompt(day: RebalanceDay, store: Store): string {
         now: day.now,
         dayTargets: macrosOf(plan.meals.targets),
         alreadyEaten: [
-          ...day.kept
-            .filter((k) => k.why === "eaten")
-            .map((k) => {
-              const meal = plan.meals.meals[k.index]!;
-              return {
-                title: meal.title,
-                slot: meal.slot,
-                at: meal.suggestedTime,
-                eaten: "as planned",
-                ...macrosOf(meal),
-              };
-            }),
+          ...keptMeals(day, "eaten").map((meal) => ({
+            title: meal.title,
+            slot: meal.slot,
+            at: meal.suggestedTime,
+            eaten: "as planned",
+            ...macrosOf(meal),
+          })),
           ...day.intake.logged.map((log) => ({
             title: log.title,
             eaten: `logged, instead of ${replaced.get(log.id) ?? "nothing (an extra meal)"}`,
             ...macrosOf(log),
           })),
         ],
+        ...(chosen.length
+          ? {
+              chosenByUser: chosen.map((meal) => ({
+                title: meal.title,
+                slot: meal.slot,
+                ...(meal.suggestedTime ? { at: meal.suggestedTime } : {}),
+                ...macrosOf(meal),
+              })),
+            }
+          : {}),
         mealsToReplan: day.open.map((i) => {
           const meal = plan.meals.meals[i]!;
           return { slot: meal.slot, suggestedTime: meal.suggestedTime, title: meal.title };
@@ -365,12 +440,23 @@ export function checkRebalance(
   if (!result.value) return result;
   const problems = [...result.problems];
   const now = minutesOfDay(day.now) ?? 0;
+  const chosen = keptMeals(day, "chosen");
   for (const meal of result.value.meals) {
     const at = minutesOfDay(meal.suggestedTime);
     if (at !== null && at < now) {
       problems.push(
         `${meal.slot}: ${meal.suggestedTime} has already passed; it's ${day.now} now, so plan it for later`,
       );
+    }
+    for (const other of chosen) {
+      const otherAt = minutesOfDay(other.suggestedTime);
+      if (at === null || otherAt === null) continue;
+      const gap = Math.max((at < otherAt ? meal : other).eatingMinutes, 15);
+      if (Math.abs(at - otherAt) < gap) {
+        problems.push(
+          `${meal.slot} at ${meal.suggestedTime} overlaps ${other.title} at ${other.suggestedTime}, which the user chose; space them at least ${gap} minutes apart`,
+        );
+      }
     }
     const snack = isSnack(meal.slot);
     const min = snack ? MIN_SNACK_CALORIES : MIN_MEAL_CALORIES;
@@ -383,8 +469,6 @@ export function checkRebalance(
   return { ...result, problems };
 }
 
-/** Macro misses show in the preview's totals and the day's bars, so they aren't listed again. */
-const MACRO_MISS = /^meals (add up to \d+ kcal|have \d+ g )/;
 const RULE_BREAK = /^breaks the user's rules: /;
 
 interface Pending {
@@ -410,10 +494,12 @@ const countedMeal = (log: LoggedMeal): CountedMeal => ({
 });
 
 function fingerprint(store: Store, date: string): string {
-  const plan = store.plan(date);
+  const plan = planNow(store, date);
   return JSON.stringify([
     plan?.createdAt,
-    plan?.meals.meals.map((meal) => meal.title),
+    plan ? macrosOf(plan.meals.targets) : null,
+    // When a meal was swapped in tells it from one of the same name.
+    plan?.meals.meals.map((meal) => [meal.title, meal.swap?.at]),
     store.mealLogs(date).map(countedMeal),
   ]);
 }
@@ -453,12 +539,14 @@ export async function proposeRebalance(
       const meal = day.plan.meals.meals[i]!;
       return { slot: meal.slot, title: meal.title };
     }),
+    keeps: keptMeals(day, "chosen").map(({ slot, title }) => ({ slot, title })),
     left: day.left,
     aim: day.aim,
     note: day.note,
     meals: value.meals,
     rationale: value.rationale,
     warnings: planWarnings(day.profile, value),
+    // Macro misses show in the preview's totals and the day's bars, so they aren't listed again.
     issues: problems.filter((p) => !MACRO_MISS.test(p) && !RULE_BREAK.test(p)),
   };
   PENDING.set(planner, {
@@ -488,7 +576,8 @@ export const limitsOf = (g: MealLimits): MealLimits => ({
 
 /**
  * Saves an accepted rebalance: the rebalanced meals take the place of the meals still to come.
- * The logged and eaten meals and the day's targets stay as they were.
+ * The logged and eaten meals and the ones the person chose stay as they were, and so do the day's
+ * targets, unless the profile has changed them: then the day keeps the ones these meals were aimed at.
  */
 export function acceptRebalance(planner: Planner, store: Store, id: string, now: Date): DayPlan {
   const pending = PENDING.get(planner);
@@ -496,7 +585,7 @@ export function acceptRebalance(planner: Planner, store: Store, id: string, now:
     throw new RebalanceError("Those rebalanced meals are no longer available. Rebalance again.");
   }
   const { proposal } = pending;
-  const plan = store.plan(proposal.date);
+  const plan = planNow(store, proposal.date);
   const profile = store.profile;
   if (
     !plan ||
@@ -506,7 +595,7 @@ export function acceptRebalance(planner: Planner, store: Store, id: string, now:
   ) {
     PENDING.delete(planner);
     throw new RebalanceError(
-      "Today has changed since these meals were rebalanced: a meal was logged, corrected or removed, the plan was rebuilt, or the day is over. Rebalance again.",
+      "Today has changed since these meals were rebalanced: a meal was logged, corrected or removed, a planned meal was changed, the plan was rebuilt, your targets changed, or the day is over. Rebalance again.",
     );
   }
   const open = new Set(pending.open);
@@ -537,6 +626,7 @@ export function acceptRebalance(planner: Planner, store: Store, id: string, now:
       },
     },
   };
+  delete saved.meals.targetsNote;
   store.savePlan(saved);
   PENDING.delete(planner);
   return saved;
