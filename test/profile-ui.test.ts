@@ -143,6 +143,7 @@ function profileClient(base: string) {
   const elements = new Map<string, unknown>([
     ["#training-days", new Element()],
     ["#conditions", new Element()],
+    ["#due-date", new Element()],
     ["#constraints", new Element()],
     ["#profile-title", new Element()],
     ["#therapies", new Element()],
