@@ -589,6 +589,25 @@ test("after a logged meal the meals card offers a rebalance, shows it, and chang
   assert.doesNotMatch(after, /rebalance the rest of today/i, "and doesn't offer it again");
 });
 
+test("the rebalanced meals say which of the person's own meals were kept", async () => {
+  const offered = {
+    ...stateWith(planFor(TODAY), [logged({ title: "Pizza", calories: 1100 })]),
+    rebalance: { mealsToCome: [{ slot: "Dinner", title: "Dinner bowl" }] },
+  };
+  const proposal = {
+    ...proposalFor(),
+    keeps: [{ slot: "Snack", title: "Homemade flapjack" }],
+    left: { calories: -120, proteinG: 5, carbsG: -10, fatG: -2 },
+  };
+  const ui = harness(() => ({ body: proposal }));
+  ui.setState(offered);
+  ui.render();
+  await ui.button(/rebalance the rest of today/i).fire("click");
+  const shown = text(ui.card());
+  assert.match(shown, /Kept, because you chose it: Homemade flapjack\./);
+  assert.match(shown, /already 120 kcal over its target with what you chose/);
+});
+
 test("rebalanced meals can be discarded, and a refused rebalance says why", async () => {
   const plan = planFor(TODAY);
   const pizza = logged({ title: "Pizza", calories: 1100 });

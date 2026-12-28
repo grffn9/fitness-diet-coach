@@ -3191,6 +3191,7 @@ function rebalanceStatus(r) {
 /** The rebalanced meals, for the person to accept or discard. */
 function rebalanceReview(r) {
   const p = r.proposal;
+  const keeps = p.keeps ?? [];
   const total = (key) => p.meals.reduce((sum, meal) => sum + (meal[key] || 0), 0);
   const left = {
     calories: Math.max(0, p.left.calories),
@@ -3206,9 +3207,13 @@ function rebalanceReview(r) {
       "p",
       { class: "muted small" },
       `In place of ${titles(p.replaces)}. ${
+        keeps.length
+          ? `Kept, because you chose ${keeps.length === 1 ? "it" : "them"}: ${titles(keeps)}. `
+          : ""
+      }${
         p.left.calories >= 0
           ? `Left of today's targets: ${macroLine(left)}.`
-          : `Today is already ${-p.left.calories} kcal over its target.`
+          : `Today is already ${-p.left.calories} kcal over its target${keeps.length ? " with what you chose" : ""}.`
       } These meals: ${macroLine({
         calories: total("calories"),
         proteinG: total("proteinG"),
