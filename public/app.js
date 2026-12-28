@@ -489,7 +489,9 @@ function resetUserState() {
   fill($("#history"));
   shopping = null;
   shoppingRead = { status: "loading" };
+  shoppingMeals = "";
   $("#retry-shopping").hidden = true;
+  $("#update-shopping").hidden = true;
   generatingShopping = false;
   clearShoppingRows();
   fill($("#shopping-summary"));
@@ -1265,6 +1267,7 @@ function renderDashboard() {
   renderWeight();
   renderHistory();
   renderShopping();
+  checkShoppingMeals();
   renderDining();
   if (state.planning?.length && !building) pollWhilePlanning();
 }
@@ -2843,6 +2846,7 @@ function afterMealLogChange() {
   }
   renderMeals(currentPlan());
   renderHistory();
+  checkShoppingMeals();
   if (dining) loadDining();
 }
 
@@ -5361,6 +5365,19 @@ let shopping = null;
 /** How the last read of the saved list went: "loading", "done", or "failed" with its error. */
 let shoppingRead = { status: "loading" };
 let generatingShopping = false;
+/** The food in the plans when the list was last read: see plannedFood(). */
+let shoppingMeals = "";
+/** Counts the ticks and the new lists, so a read that crossed one doesn't undo it on the page. */
+let ticksMade = 0;
+let listsMade = 0;
+
+/** The food the plans on the page need, as text to compare. */
+const plannedFood = () =>
+  JSON.stringify(
+    Object.values(state.plans).map((plan) =>
+      plan?.meals.meals.map(({ ingredients, swap }) => [ingredients, swap?.kind, swap?.alsoNeeds]),
+    ),
+  );
 
 /** A new list starts on the next planned day and covers a week. */
 const shoppingStart = () => state.next;
@@ -5394,6 +5411,8 @@ function renderShopping() {
     : current.startDate === start
       ? "Regenerate"
       : `New list for ${shoppingRange(start, SHOPPING_DAYS)}`;
+  $("#update-shopping").hidden = !current?.outdated;
+  $("#update-shopping").disabled = generatingShopping;
   const unread = !current && shoppingRead.status === "failed";
   $("#retry-shopping").hidden = !unread || generatingShopping;
   if (!generatingShopping) {
@@ -5427,6 +5446,13 @@ function renderShopping() {
   if (current.placeNote) lines.push(current.placeNote);
   fill(
     $("#shopping-summary"),
+    current.outdated
+      ? h(
+          "div",
+          { class: "banner warn" },
+          "Your meals have changed, and this list doesn't match them. Update it to drop food you no longer need and add what's missing. What you've ticked off is remembered.",
+        )
+      : null,
     lines.map((l) => h("p", { class: "muted small" }, l)),
     current.warnings.length
       ? h("div", { class: "banner warn" }, list(current.warnings, "plain"))
@@ -5478,6 +5504,9 @@ function shoppingRow(startDate, item) {
     item.places?.length
       ? h("span", { class: "small muted" }, `For ${placesInWords(item.places)}`)
       : null,
+    item.had
+      ? h("span", { class: "small muted" }, `You ticked off ${item.had} before your meals changed`)
+      : null,
     item.flags.length
       ? h("span", { class: "small error" }, `May conflict: ${item.flags.join(", ")}`)
       : null,
@@ -5488,18 +5517,39 @@ function shoppingRow(startDate, item) {
 async function loadShopping() {
   const epoch = sessionEpoch;
   shoppingRead = { status: "loading" };
+  shoppingMeals = state?.plans ? plannedFood() : "";
+  const lists = listsMade;
+  const ticks = savingTicks.size ? -1 : ticksMade;
   renderShopping();
   try {
     const nextShopping = await api("GET", "/api/shopping-list/current");
     if (epoch !== sessionEpoch || !state?.profile) return;
-    shopping = nextShopping;
+    // The reply to a list made meanwhile is the newer one.
+    if (lists === listsMade) {
+      const marked = ticks === ticksMade ? null : shopping;
+      shopping = nextShopping;
+      if (marked && marked.startDate === nextShopping?.startDate) {
+        for (const { key, checked } of marked.items) {
+          markShoppingItem(marked.startDate, key, checked);
+        }
+      }
+    }
     shoppingRead = { status: "done" };
   } catch (error) {
     if (epoch !== sessionEpoch) return;
     // The list the page already has stays while it covers the day: see currentShopping().
     shoppingRead = { status: "failed", error };
+    shoppingMeals = "";
   }
   renderShopping();
+}
+
+/**
+ * Reads the list again once the plans need other food, as after a swap, a rebalance or a new plan:
+ * the server says whether the list still matches them.
+ */
+function checkShoppingMeals() {
+  if (currentShopping() && plannedFood() !== shoppingMeals) loadShopping();
 }
 
 async function retryShopping() {
@@ -5531,6 +5581,7 @@ async function buildShopping() {
   }
   if (epoch !== sessionEpoch) return;
   shopping = made;
+  listsMade++;
   const next = await refreshState().catch(() => null);
   if (epoch !== sessionEpoch) return;
   state = next ?? state;
@@ -5541,6 +5592,36 @@ async function buildShopping() {
     $("#shopping-status").textContent += ". To see any newly planned days, reload the page.";
   }
   loadModels();
+}
+
+/** Makes the list again from the meals as they are now. No day is planned, so it's quick. */
+async function updateShopping() {
+  const epoch = sessionEpoch;
+  const { startDate } = currentShopping();
+  generatingShopping = true;
+  $("#shopping-status").textContent = "Updating the list…";
+  $("#shopping-status").className = "muted small";
+  renderShopping();
+  let failed = null;
+  try {
+    const made = await api("POST", "/api/shopping-list/update", { startDate });
+    if (epoch !== sessionEpoch) return;
+    shopping = made;
+    listsMade++;
+  } catch (error) {
+    if (epoch !== sessionEpoch) return;
+    failed = error;
+  }
+  generatingShopping = false;
+  renderShopping();
+  if (failed) {
+    $("#shopping-status").textContent = `Couldn't update the list: ${failed.message}`;
+    $("#shopping-status").className = "error small";
+  }
+  // The button was off or is hidden now, which drops the keyboard's place on the page.
+  if (document.activeElement !== document.body) return;
+  const update = $("#update-shopping");
+  (update.hidden ? $("#build-shopping") : update).focus({ preventScroll: true });
 }
 
 /** Ticks being saved. Each notes whether another was on its way too, or came after it for its item. */
@@ -5561,6 +5642,7 @@ async function toggleShoppingItem(startDate, key, checked, box) {
     if (other.key === key) other.replaced = true;
   }
   savingTicks.add(tick);
+  ticksMade++;
   // Marked now, so the reply to another tick doesn't show this one undone.
   markShoppingItem(startDate, key, checked);
   try {
@@ -5776,6 +5858,7 @@ async function start() {
   $("#calendar-next").addEventListener("click", () => moveCalendar(1));
   $("#build-shopping").addEventListener("click", buildShopping);
   $("#retry-shopping").addEventListener("click", retryShopping);
+  $("#update-shopping").addEventListener("click", updateShopping);
   $("#place-select").addEventListener("change", changeDayPlace);
   $("#training-select").addEventListener("change", changeTrainingChoice);
   $("#stay-form").addEventListener("submit", saveStay);

@@ -611,6 +611,14 @@ export interface ShoppingItem {
   checked: boolean;
   /** The locations whose meals use it, set only when the list spans more than one location. */
   places?: string[];
+  /** How much was ticked off before the meals changed to need more, worded for display. */
+  had?: string;
+}
+
+/** How much of a shopping line, by its key, was bought. Null when the plans gave no amount. */
+export interface BoughtAmount {
+  key: string;
+  quantity: number | null;
 }
 
 /** A user's aggregated shopping list for a run of days, with the ticks they have made. */
@@ -645,6 +653,16 @@ export interface ShoppingList {
    * those change. Absent on lists made before, and never sent to the page.
    */
   meals?: Meal[];
+  /**
+   * What was ticked off for meals that have changed since: items that need more now, or that no
+   * meal needs. Kept so a tick comes back with its meal. Never sent to the page.
+   */
+  bought?: BoughtAmount[];
+  /**
+   * Whether the days' meals need other food than the list asks for. Worked out when the list is
+   * read, never saved, and absent once its last day is over.
+   */
+  outdated?: boolean;
 }
 
 /** Where most of a trip's food comes from. Sets how much cooking the meal plan may ask for. */
