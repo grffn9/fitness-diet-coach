@@ -2574,8 +2574,8 @@ async function readMealPhoto(event) {
   setMealLogMessage("");
   renderMeals(currentPlan());
   const { photo, error } = await mealPhotoOf(file);
-  if (error) setMealLogMessage(error, true);
   if (epoch !== sessionEpoch || readId !== mealLogReadId || mealLog !== current) return;
+  if (error) setMealLogMessage(error, true);
   current.reading = false;
   current.photo = photo ? { name: file.name, ...photo } : null;
   current.photoName = photo ? file.name : "";
@@ -4585,6 +4585,8 @@ async function changeTrainingChoice() {
   const epoch = sessionEpoch;
   const choice = $("#training-select").value;
   const msg = $("#place-msg");
+  // The other day may be on show by the time the answer comes.
+  const day = selectedDay;
   try {
     const next = await saveState("PUT", "/api/training-choice", { date: dayDate(), choice });
     if (epoch !== sessionEpoch) return;
@@ -4599,7 +4601,7 @@ async function changeTrainingChoice() {
     renderPlaces();
     return;
   }
-  placeMessage(msg, `Saved: ${CHOICE_WORDS[choice]} ${selectedDay}.`);
+  placeMessage(msg, `Saved: ${CHOICE_WORDS[choice]} ${day}.`);
   renderDashboard();
 }
 
@@ -5498,19 +5500,46 @@ async function buildShopping() {
   loadModels();
 }
 
+/** Ticks being saved. Each notes whether another was on its way too, or came after it for its item. */
+const savingTicks = new Set();
+
+/** Marks one item of the list for `startDate`, unless a new list has replaced it. */
+function markShoppingItem(startDate, key, checked) {
+  if (shopping?.startDate !== startDate) return;
+  const items = shopping.items.map((item) => (item.key === key ? { ...item, checked } : item));
+  shopping = { ...shopping, items };
+}
+
 async function toggleShoppingItem(startDate, key, checked, box) {
   const epoch = sessionEpoch;
+  const tick = { key, crossed: savingTicks.size > 0, replaced: false };
+  for (const other of savingTicks) {
+    other.crossed = true;
+    if (other.key === key) other.replaced = true;
+  }
+  savingTicks.add(tick);
+  // Marked now, so the reply to another tick doesn't show this one undone.
+  markShoppingItem(startDate, key, checked);
   try {
     const saved = await api("PUT", "/api/shopping-list/check", { startDate, key, checked });
     // A new list may have replaced this one meanwhile.
     if (epoch !== sessionEpoch || shopping?.startDate !== startDate) return;
-    shopping = saved;
+    // A reply that crossed another tick's may be from before that one was saved, so it only
+    // counts for its own item.
+    if (!tick.crossed) shopping = saved;
+    else if (!tick.replaced) markShoppingItem(startDate, key, checked);
     renderShopping();
   } catch (error) {
     if (epoch !== sessionEpoch) return;
-    box.checked = !checked;
+    if (!tick.replaced) {
+      markShoppingItem(startDate, key, !checked);
+      box.checked = !checked;
+      renderShopping();
+    }
     $("#shopping-status").textContent = `Couldn't save that: ${error.message}`;
     $("#shopping-status").className = "error small";
+  } finally {
+    savingTicks.delete(tick);
   }
 }
 
