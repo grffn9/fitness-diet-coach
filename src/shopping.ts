@@ -2,6 +2,7 @@ import { brokenRules, checkMeals, dailyFoodBudget, dietRules } from "./nutrition
 import { planPlace } from "./places.ts";
 import { addDays } from "./training.ts";
 import {
+  type BoughtAmount,
   type DayPlan,
   MAIN_PLACE_ID,
   type Meal,
@@ -188,14 +189,17 @@ function singular(name: string): string {
 }
 
 /**
- * The keys a saved item can have on a new list: its own, and the one its name is read as now.
- * Lists saved before plurals and fluid ounces were read properly have names such as "tomatoe",
- * "blueberrie" and "fl oz milk", where only the "s" was taken off.
+ * The keys a saved item can have on a new list, with its amount under each: its own, and the one
+ * its name is read as now. Lists saved before plurals and fluid ounces were read properly have
+ * names such as "tomatoe", "blueberrie" and "fl oz milk", where only the "s" was taken off.
  */
-function keysNow({ key, name, unit, quantity }: ShoppingItem): string[] {
+function readNow({ key, name, unit, quantity }: ShoppingItem): BoughtAmount[] {
   const plural = name.replace(/e(?= |$)/g, "es");
   const parsed = parseIngredient(`${quantity ?? ""} ${unit} ${plural}`);
-  return parsed ? [...new Set([key, keyOf(singular(parsed.name), parsed.unit)])] : [key];
+  const own = { key, quantity };
+  if (!parsed) return [own];
+  const now = { key: keyOf(singular(parsed.name), parsed.unit), quantity: parsed.quantity };
+  return now.key === key ? [own] : [own, now];
 }
 
 /**
@@ -227,6 +231,16 @@ function toBuy(meal: Meal) {
     const name = singular(parsed.name);
     return [{ raw, parsed, name, key: keyOf(name, parsed.unit) }];
   });
+}
+
+/** How much of each line the meals need: null when none of them gives an amount. */
+function amountsFor(meals: Meal[]): Map<string, number | null> {
+  const amounts = new Map<string, number | null>();
+  for (const { key, parsed } of meals.flatMap(toBuy)) {
+    const sum = amounts.get(key) ?? null;
+    amounts.set(key, parsed.quantity === null ? sum : (sum ?? 0) + parsed.quantity);
+  }
+  return amounts;
 }
 
 /** What a grocery list may say it's bought in: "1 jar of peanut butter". */
@@ -372,7 +386,7 @@ function checkedAgainst(profile: Profile, list: ShoppingList, meals: Meal[]): Sh
   }
   const problems = checkMeals(profile, meals.map(forChecking), { toBuy: true });
   const items = list.items.map((item) => {
-    const keys = flagsByKey.has(item.key) ? [item.key] : keysNow(item);
+    const keys = flagsByKey.has(item.key) ? [item.key] : readNow(item).map(({ key }) => key);
     const used = keys.some((key) => flagsByKey.has(key));
     const fromMeals = used
       ? keys.flatMap((key) => flagsByKey.get(key) ?? [])
@@ -420,9 +434,34 @@ function listWarnings(list: ShoppingList, dietProblems: string[]): string[] {
 }
 
 /**
+ * What a list still asks for, and what it warns about: every line that isn't ticked off or breaks
+ * a rule. Lines are named as they're read now, so an old list's names don't count as a change.
+ */
+const asksFor = ({ items }: ShoppingList) =>
+  new Map(
+    items
+      .filter((item) => !item.checked || item.flags.length)
+      .map((item) => {
+        const { key, quantity } = readNow(item).at(-1)!;
+        return [
+          key,
+          JSON.stringify([formatAmount(quantity, key.split("|").at(-1)!), [...item.flags].sort()]),
+        ];
+      }),
+  );
+
+/** Whether a list made again from `plans` would ask for other food than `list` does. */
+function isOutdated(profile: Profile, list: ShoppingList, plans: DayPlan[]): boolean {
+  const now = asksFor(buildShoppingList(profile, plans, list.startDate, list.days, list));
+  const before = asksFor(list);
+  return now.size !== before.size || [...now].some(([key, ask]) => before.get(key) !== ask);
+}
+
+/**
  * A saved list as the page shows it. Until its last day is over, its flags and warnings follow the
  * diet rules as they are now, because it's still shopped from. The saved list isn't changed.
- * `planOn` finds the plans of a list saved before lists kept their meals.
+ * It's marked outdated when its days' plans, which `planOn` finds, need other food by now, because
+ * a meal was swapped or a day planned again.
  */
 export function withCurrentLabels(
   list: ShoppingList,
@@ -432,12 +471,67 @@ export function withCurrentLabels(
 ): ShoppingList {
   let shown = list;
   if (profile && list.endDate >= today) {
-    const meals =
-      list.meals ?? list.plannedDates.flatMap((date) => planOn(date)?.meals.meals ?? []);
-    shown = checkedAgainst(profile, list, meals);
+    const plans = Array.from({ length: list.days }, (_, i) =>
+      planOn(addDays(list.startDate, i)),
+    ).filter((plan) => plan !== null);
+    // A list saved before lists kept their meals is checked by its days' plans.
+    const planned = plans.filter((plan) => list.plannedDates.includes(plan.date));
+    shown = checkedAgainst(
+      profile,
+      list,
+      list.meals ?? planned.flatMap((plan) => plan.meals.meals),
+    );
+    shown = { ...shown, outdated: isOutdated(profile, shown, plans) };
   }
   // The page has no use for the meals, which are most of the list's size.
-  return { ...shown, meals: undefined };
+  return { ...shown, meals: undefined, bought: undefined };
+}
+
+/** Whether an amount that was bought is enough for the amount needed now. */
+const covers = (bought: number | null, needed: number | null) =>
+  needed === null || (bought !== null && bought >= needed * (1 - 1e-6));
+
+/**
+ * Ticks the items `previous` had ticked, unless more is needed now than was bought. Returns what
+ * was bought and isn't ticked: an item that needs more, which says how much, or one no meal needs
+ * now. Its tick comes back if the meals do, such as when a swap is undone.
+ */
+function carryTicks(
+  items: ShoppingItem[],
+  plans: DayPlan[],
+  startDate: string,
+  days: number,
+  previous: ShoppingList,
+): BoughtAmount[] {
+  // The amounts as they're read now, where the list kept its meals.
+  const needed = amountsFor(previous.meals ?? []);
+  const had = new Map<string, number | null>();
+  for (const { key, quantity } of previous.items.filter((i) => i.checked).flatMap(readNow)) {
+    const sum = had.get(key) ?? null;
+    had.set(key, needed.get(key) ?? (quantity === null ? sum : (sum ?? 0) + quantity));
+  }
+  // Two old lines can be one now: it's only bought if both were.
+  for (const item of previous.items) {
+    if (!item.checked) for (const { key } of readNow(item)) had.delete(key);
+  }
+  const sameDays = previous.startDate === startDate && previous.days === days;
+  if (!sameDays) {
+    // Some of what was bought is for days this list doesn't have, so it can't cover an added one.
+    const added = plans.filter((p) => !previous.plannedDates.includes(p.date));
+    for (const { key } of aggregateIngredients(added)) had.delete(key);
+  } else {
+    for (const { key, quantity } of previous.bought ?? []) {
+      if (!had.has(key)) had.set(key, quantity);
+    }
+  }
+  for (const item of items) {
+    const quantity = had.get(item.key);
+    if (quantity === undefined) continue;
+    item.checked = covers(quantity, item.quantity);
+    if (item.checked) had.delete(item.key);
+    else if (sameDays && quantity !== null) item.had = formatAmount(quantity, item.unit);
+  }
+  return sameDays ? [...had].map(([key, quantity]) => ({ key, quantity })) : [];
 }
 
 /**
@@ -445,8 +539,8 @@ export function withCurrentLabels(
  * range. Quantities are summed, the cost estimate is compared with the profile's food budget,
  * and ingredients that may break a diet rule are flagged.
  *
- * A tick from `previous` carries over, even when that list started on another day, unless a day it
- * had no food for uses the item: what was bought then can't have covered that day.
+ * A tick from `previous` carries over, even when that list started on another day, unless more is
+ * needed now or a day it had no food for uses the item: what was bought then can't have covered it.
  */
 export function buildShoppingList(
   profile: Profile,
@@ -463,16 +557,7 @@ export function buildShoppingList(
   const { places, placeNote } = placesOf(profile, inRange);
   const items = aggregateIngredients(inRange, (plan) => placeOf(profile, plan));
   if (places.length < 2) for (const item of items) delete item.places;
-  if (previous) {
-    const ticked = new Set(previous.items.filter((i) => i.checked).flatMap(keysNow));
-    // Two old lines can be one now: it's only bought if both were.
-    for (const item of previous.items) {
-      if (!item.checked) for (const key of keysNow(item)) ticked.delete(key);
-    }
-    const added = inRange.filter((p) => !previous.plannedDates.includes(p.date));
-    for (const { key } of aggregateIngredients(added)) ticked.delete(key);
-    for (const item of items) item.checked = ticked.has(item.key);
-  }
+  const bought = previous ? carryTicks(items, inRange, startDate, days, previous) : [];
 
   const costs = inRange.flatMap((p) => p.meals.meals.map((m) => m.estimatedCost));
   const estimatedCost =
@@ -509,6 +594,7 @@ export function buildShoppingList(
     placeNote,
     unchosen: inRange.reduce((sum, p) => sum + (p.meals.open?.length ?? 0), 0),
     meals: inRange.flatMap((p) => p.meals.meals.map(forChecking)),
+    ...(bought.length ? { bought } : {}),
   };
   return checkedAgainst(profile, list, list.meals ?? []);
 }
